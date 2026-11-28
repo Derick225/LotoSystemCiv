@@ -1,7 +1,7 @@
 import { useEffect, useState, useRef } from 'react';
 import { useNexusStore } from '../store/useNexusStore';
 import { workerService } from '../services/workerService';
-import { lotteryService, getNextScheduledDraw } from '../services/lotteryService';
+import { lotteryService } from '../services/lotteryService';
 import { getAlgoWeights } from '../services/prediction/weightsManager';
 import { initializeLcgForDraw } from '../utils/mathUtils';
 import { initializeLotoEngineWasm } from '../services/wasm/lotoEngineBridge';
@@ -28,8 +28,7 @@ export interface WarmupState {
  * @returns WarmupState
  */
 export function useNeuralWarmup(isBooted: boolean): WarmupState {
-  const storeDrawName = useNexusStore((state) => state.drawName || state.currentDrawName);
-  const currentDrawName = storeDrawName || getNextScheduledDraw()?.name || "";
+  const currentDrawName = useNexusStore((state) => state.drawName) || "Loto 5/90";
   const [warmupState, setWarmupState] = useState<WarmupState>({
     isWarmedUp: false,
     isWarming: false,
@@ -41,7 +40,7 @@ export function useNeuralWarmup(isBooted: boolean): WarmupState {
   const warmupTriggeredRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!isBooted || !currentDrawName) return;
+    if (!isBooted) return;
 
     // Ne ré-exécuter que si le tirage actif a changé et n'a pas encore été réchauffé
     if (warmupTriggeredRef.current === currentDrawName && warmupState.isWarmedUp) {

@@ -21,7 +21,6 @@ export const useAutonomousAgent = () => {
     const drawName = useNexusStore(s => s.drawName);
     const addAgentLog = useNexusStore(s => s.addAgentLog);
     const updateGlobalWeights = useNexusStore(s => s.updateGlobalWeights);
-    const markAutonomousDrawProcessed = useNexusStore(s => s.markAutonomousDrawProcessed);
 
     // Utilisation de Ref pour éviter les problèmes de Stale Closure et le retraitement en boucle
     const isRunningRef = useRef(false);
@@ -46,45 +45,26 @@ export const useAutonomousAgent = () => {
     useEffect(() => {
         let active = true;
 
-        if (!isAutonomousAgentActive || !drawName || !drawName.trim()) {
+        if (!isAutonomousAgentActive) {
             isRunningRef.current = false;
             return;
         }
 
         isRunningRef.current = true;
-        const normalizedDrawKey = drawName.trim().toUpperCase();
-        const storageKey = `nexus_agent_last_processed_${normalizedDrawKey}`;
-        const storeProcessed = useNexusStore.getState().lastProcessedAutonomousDrawByDraw?.[normalizedDrawKey];
-        if (storeProcessed) {
-            processedSignatureRef.current = storeProcessed;
-        } else {
-            try {
-                const persisted = localStorage.getItem(storageKey);
-                if (persisted) {
-                    processedSignatureRef.current = persisted;
-                    markAutonomousDrawProcessed(drawName, persisted);
-                }
-            } catch {
-                // Ignorer si localStorage indisponible
-            }
+        const storageKey = `nexus_agent_last_processed_${drawName.trim().toUpperCase()}`;
+        try {
+            const persisted = localStorage.getItem(storageKey);
+            if (persisted) processedSignatureRef.current = persisted;
+        } catch {
+            // Ignorer si localStorage indisponible
         }
-
-        const persistProcessedDraw = (signature: string) => {
-            processedSignatureRef.current = signature;
-            markAutonomousDrawProcessed(drawName, signature);
-            try {
-                localStorage.setItem(storageKey, signature);
-            } catch {
-                // Ignorer
-            }
-        };
 
         /**
          * Cœur de l'Auto-Tune : Passe par la passerelle d'optimisation unifiée
-         * (Proof-Guard, déduplication stricte store + tirage/rapport, verrouillage prudence).
+         * (Proof-Guard, déduplication stricte tirage/rapport, verrouillage prudence).
          */
         const performAutoTune = async (isForced = false) => {
-            const { globalWeights, history, lastProcessedAutonomousDrawByDraw } = useNexusStore.getState();
+            const { globalWeights, history } = useNexusStore.getState();
             const cleanHistory = purifyHistoryForDraw(drawName, history || []);
 
             // Lecture des paramètres utilisateur
@@ -104,14 +84,13 @@ export const useAutonomousAgent = () => {
             const latestReport = currentDrawReports[0];
             const latestDraw = cleanHistory[0];
             const stateSignature = `${drawName}::${latestDraw?.id || latestDraw?.date || 'none'}::${latestReport.id || latestReport.date}`;
-            const alreadyProcessedInStore = lastProcessedAutonomousDrawByDraw?.[normalizedDrawKey] === stateSignature;
 
-            if (!isForced && (processedSignatureRef.current === stateSignature || alreadyProcessedInStore)) {
+            if (!isForced && processedSignatureRef.current === stateSignature) {
                 return;
             }
-            if (isForced && (processedSignatureRef.current === stateSignature || alreadyProcessedInStore)) {
+            if (isForced && processedSignatureRef.current === stateSignature) {
                 logAction(
-                    `Tirage/rapport déjà mémorisé dans le store (${latestReport.date}). Aucune ré-application pour éviter l'accumulation.`,
+                    `Tirage/rapport déjà traité (${latestReport.date}). Aucune ré-application pour éviter l'accumulation.`,
                     "SCAN"
                 );
                 return;
@@ -129,8 +108,13 @@ export const useAutonomousAgent = () => {
                     "WARNING"
                 );
 
-                // Mémoriser le dernier tirage traité dans le store et localStorage avant exécution pour bloquer toute boucle concurrente
-                persistProcessedDraw(stateSignature);
+                // Marquer l'observation comme traitée avant exécution pour bloquer toute boucle concurrente
+                processedSignatureRef.current = stateSignature;
+                try {
+                    localStorage.setItem(storageKey, stateSignature);
+                } catch {
+                    // Ignorer
+                }
 
                 // Voie principale : si l'historique réel suffit, déléguer à l'autopsie en boucle fermée
                 if (cleanHistory.length >= 6) {
@@ -144,14 +128,6 @@ export const useAutonomousAgent = () => {
                             auditContext: `AutonomousAgent (activation=${(activationFactor * 100).toFixed(1)}%, drift=${driftScore.toFixed(1)})`,
                         }
                     );
-
-                    if (closedLoopResult.idempotentHit) {
-                        logAction(
-                            `Idempotence confirmée sur ${drawName} (${closedLoopResult.targetDrawDate}) : tirage déjà traité, poids existants conservés.`,
-                            "SCAN"
-                        );
-                        return;
-                    }
 
                     const prudenceActive = Boolean(
                         closedLoopResult.autopsyReport.learningAudit?.prudenceModeActive
@@ -189,7 +165,12 @@ export const useAutonomousAgent = () => {
                     "META"
                 );
             } else {
-                persistProcessedDraw(stateSignature);
+                processedSignatureRef.current = stateSignature;
+                try {
+                    localStorage.setItem(storageKey, stateSignature);
+                } catch {
+                    // Ignorer
+                }
                 logAction(`Écoute spectrale active (Score: ${driftScore.toFixed(1)}). Stable.`, "SCAN");
             }
         };
@@ -234,5 +215,5 @@ export const useAutonomousAgent = () => {
             window.removeEventListener('TRIGGER_AUTONOMOUS_AUTOTUNE', handleForceTrigger);
             logAction("Agent autonome hors-ligne.", "WARNING");
         };
-    }, [isAutonomousAgentActive, drawName, addAgentLog, updateGlobalWeights, markAutonomousDrawProcessed]);
+    }, [isAutonomousAgentActive, drawName, addAgentLog, updateGlobalWeights]);
 };

@@ -814,88 +814,6 @@ export interface ClosedLoopAutoAdjustmentResult {
   causalAuditTrail: string[];
   learningRate: number;
   appliedDirectly: boolean;
-  idempotentHit?: boolean;
-}
-
-interface ProcessedAutopsyEntry {
-  optimizedWeights: AlgoWeights;
-  dnaRecord: ModelDnaRecord;
-  processedAt: string;
-}
-
-const MAX_IN_MEMORY_AUTOPSY_REGISTRY = 200;
-const MAX_LOCAL_AUTOPSY_ENTRIES_PER_DRAW = 50;
-const PROCESSED_AUTOPSY_REGISTRY = new Map<string, ProcessedAutopsyEntry>();
-
-function buildAutopsyIdempotencyKey(
-  drawName: string,
-  targetDraw: DrawResult,
-  isRetroactive: boolean
-): string {
-  const normalizedDraw = drawName.trim().toUpperCase();
-  const drawId = targetDraw.id ? String(targetDraw.id).trim() : '';
-  const drawDate = String(targetDraw.date || '').trim();
-  return `${normalizedDraw}::${drawId}::${drawDate}::${isRetroactive ? 'retro' : 'live'}`;
-}
-
-function getAutopsyIdempotencyStorageKey(drawName: string): string {
-  return `lotopro_autopsy_idempotency_${drawName.trim().toUpperCase()}`;
-}
-
-function getProcessedAutopsyEntry(
-  drawName: string,
-  idempotencyKey: string
-): ProcessedAutopsyEntry | null {
-  const inMemory = PROCESSED_AUTOPSY_REGISTRY.get(idempotencyKey);
-  if (inMemory) return inMemory;
-
-  if (typeof localStorage !== 'undefined') {
-    try {
-      const raw = localStorage.getItem(getAutopsyIdempotencyStorageKey(drawName));
-      if (raw) {
-        const parsed = JSON.parse(raw) as Record<string, ProcessedAutopsyEntry>;
-        const found = parsed?.[idempotencyKey];
-        if (found && found.optimizedWeights && found.dnaRecord) {
-          PROCESSED_AUTOPSY_REGISTRY.set(idempotencyKey, found);
-          return found;
-        }
-      }
-    } catch {
-      // Ignorer erreur de lecture localStorage
-    }
-  }
-  return null;
-}
-
-function recordProcessedAutopsyEntry(
-  drawName: string,
-  idempotencyKey: string,
-  entry: ProcessedAutopsyEntry
-): void {
-  if (PROCESSED_AUTOPSY_REGISTRY.size >= MAX_IN_MEMORY_AUTOPSY_REGISTRY) {
-    const oldestKey = PROCESSED_AUTOPSY_REGISTRY.keys().next().value;
-    if (oldestKey) PROCESSED_AUTOPSY_REGISTRY.delete(oldestKey);
-  }
-  PROCESSED_AUTOPSY_REGISTRY.set(idempotencyKey, entry);
-
-  if (typeof localStorage !== 'undefined') {
-    try {
-      const storageKey = getAutopsyIdempotencyStorageKey(drawName);
-      const raw = localStorage.getItem(storageKey);
-      const parsed: Record<string, ProcessedAutopsyEntry> = raw ? JSON.parse(raw) : {};
-      parsed[idempotencyKey] = entry;
-      const keys = Object.keys(parsed);
-      if (keys.length > MAX_LOCAL_AUTOPSY_ENTRIES_PER_DRAW) {
-        const toDrop = keys.slice(0, keys.length - MAX_LOCAL_AUTOPSY_ENTRIES_PER_DRAW);
-        for (const k of toDrop) {
-          delete parsed[k];
-        }
-      }
-      localStorage.setItem(storageKey, JSON.stringify(parsed));
-    } catch {
-      // Ignorer quota / indisponibilité localStorage
-    }
-  }
 }
 
 /**
@@ -913,7 +831,6 @@ export const executeClosedLoopAutoAdjustment = async (
     learningRateOverride?: number;
     auditContext?: string;
     timestamp?: string;
-    allowDuplicateDraw?: boolean;
   }
 ): Promise<ClosedLoopAutoAdjustmentResult> => {
   // 1. Exécuter l'autopsie complète en boucle fermée
@@ -1007,30 +924,6 @@ export const executeClosedLoopAutoAdjustment = async (
 
   // 4. Enregistrement via le Contrôleur d'Optimisation Centralisé (ou simulation pure sans effet de bord en dryRun)
   const appliedDirectly = !options?.dryRun;
-  const isRetroactive = targetDrawIndex > 0;
-  const idempotencyKey = buildAutopsyIdempotencyKey(drawName, targetDraw, isRetroactive);
-
-  if (appliedDirectly && !options?.allowDuplicateDraw) {
-    const existingEntry = getProcessedAutopsyEntry(drawName, idempotencyKey);
-    if (existingEntry) {
-      causalAuditTrail.push(
-        `Idempotence : tirage du ${targetDraw.date} déjà traité (${existingEntry.processedAt}) ; poids existants conservés sans écrasement.`
-      );
-      return {
-        drawName,
-        targetDrawDate: targetDraw.date,
-        autopsyReport,
-        previousWeights: initialNormalized,
-        optimizedWeights: existingEntry.optimizedWeights,
-        dnaRecord: existingEntry.dnaRecord,
-        causalAuditTrail,
-        learningRate: 0,
-        appliedDirectly: false,
-        idempotentHit: true,
-      };
-    }
-  }
-
   const drawDateSafe = targetDraw.date.replace(/[^a-zA-Z0-9]/g, '_');
   const deterministicTimestamp = parseDateSafely(targetDraw.date).toISOString();
   const versionId = `v_autopsy_${drawDateSafe}`;
@@ -1069,13 +962,7 @@ export const executeClosedLoopAutoAdjustment = async (
       causalAuditTrail,
       reason: `Autopsie fermée tirage ${targetDraw.date}`,
       allowCriticalDrift: false,
-      isRetroactive,
-    });
-
-    recordProcessedAutopsyEntry(drawName, idempotencyKey, {
-      optimizedWeights: optResult.appliedWeights,
-      dnaRecord: optResult.dnaRecord,
-      processedAt: new Date().toISOString(),
+      isRetroactive: targetDrawIndex > 0,
     });
 
     return {
@@ -1088,7 +975,6 @@ export const executeClosedLoopAutoAdjustment = async (
       causalAuditTrail,
       learningRate: effectiveLearningRate,
       appliedDirectly: true,
-      idempotentHit: false,
     };
   }
 
@@ -1152,7 +1038,6 @@ export const executeClosedLoopAutoAdjustment = async (
     causalAuditTrail,
     learningRate: effectiveLearningRate,
     appliedDirectly: false,
-    idempotentHit: false,
   };
 };
 
