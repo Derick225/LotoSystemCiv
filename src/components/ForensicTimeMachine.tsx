@@ -1,21 +1,18 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useNexusStore } from "../store/useNexusStore";
 import {
   Clock,
   Play,
   Pause,
   Calendar,
-  Network,
   TrendingUp,
-  AlertTriangle,
-  FastForward,
   Sliders,
   ShieldCheck,
   Target,
-  Sparkles,
   Cpu,
+  RotateCcw,
 } from "lucide-react";
-import { AlgoWeights, DrawResult } from "../types";
+import { AlgoKey, AlgoWeights, DrawResult, ScoreBreakdown } from "../types";
 import { useToast } from "./ui/Toast";
 import { audioEngine } from "../utils/audioEngine";
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
@@ -29,6 +26,7 @@ import {
   computeRobustHurst,
   calculateShannonEntropy,
 } from "../services/mathCore";
+import { applyOptimizedWeights } from "../services/prediction/optimizationController";
 
 interface ForensicTimeMachineProps {
   drawName: string;
@@ -36,13 +34,55 @@ interface ForensicTimeMachineProps {
   currentWeights: AlgoWeights;
 }
 
-// Taille d'échantillon minimale pour une estimation de régime (Hurst/entropie) :
-// alignée sur le seuil interne de computeRobustHurst (N < 10 => retour neutre 0,5).
-const MIN_REGIME_SAMPLE = 10;
+const H0_MEAN_HITS = 5.0 / 18.0;
+const H0_HIT_RATE_PCT = (1.0 - (85 * 84 * 83 * 82 * 81) / (90 * 89 * 88 * 87 * 86)) * 100;
+const H0_BRIER = (5.0 / 90.0) * (85.0 / 90.0);
+const H0_LOG_LOSS =
+  -((5.0 / 90.0) * Math.log(5.0 / 90.0) + (85.0 / 90.0) * Math.log(85.0 / 90.0));
+const BETA0_5_90 = Math.log(5.0 / 85.0);
+const GAMMA_5_90 = Math.log(85.0 / 5.0);
 
-// Impact mesuré ou 0 : garde typée qui ne masque jamais un 0 légitime (contrairement à `||`).
-const measuredImpact = (v: unknown): number =>
-  typeof v === "number" && Number.isFinite(v) ? v : 0;
+function computeStepProperScores(
+  breakdown: Record<number, ScoreBreakdown> | undefined,
+  weights: AlgoWeights,
+  actualWinners: number[]
+): { brier: number; logLoss: number } {
+  const actualSet = new Set(actualWinners);
+  const scores = new Float64Array(91);
+  let sumS = 0;
+  for (let n = 1; n <= 90; n++) {
+    const bd = breakdown?.[n];
+    let weightedSum = 0;
+    let weightTotal = 0;
+    if (bd) {
+      for (const [k, rawVal] of Object.entries(bd)) {
+        if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+          const w = Number(weights[k as AlgoKey]);
+          const safeW = Number.isFinite(w) && w > 0 ? w : 0;
+          if (safeW > 0) {
+            weightedSum += safeW * (rawVal / 100.0);
+            weightTotal += safeW;
+          }
+        }
+      }
+    }
+    const s = weightTotal > 0 ? weightedSum / weightTotal : 5.0 / 90.0;
+    scores[n] = s;
+    sumS += s;
+  }
+  const meanS = sumS / 90.0;
+  let brierSum = 0;
+  let logLossSum = 0;
+  for (let n = 1; n <= 90; n++) {
+    const z = BETA0_5_90 + GAMMA_5_90 * (scores[n] - meanS);
+    const p = 1.0 / (1.0 + Math.exp(-Math.min(30, Math.max(-30, z))));
+    const pClamped = Math.min(1.0 - 1e-9, Math.max(1e-9, p));
+    const y = actualSet.has(n) ? 1.0 : 0.0;
+    brierSum += (p - y) * (p - y);
+    logLossSum -= y * Math.log(pClamped) + (1.0 - y) * Math.log(1.0 - pClamped);
+  }
+  return { brier: brierSum / 90.0, logLoss: logLossSum / 90.0 };
+}
 
 export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
   drawName,
@@ -67,6 +107,15 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
   const [isWalkForwarding, setIsWalkForwarding] = useState(false);
   const [playbackSpeed, setPlaybackSpeed] = useState<number>(1000); // ms per step
   const [isCalibrating, setIsCalibrating] = useState(false);
+  const [sandboxWeights, setSandboxWeights] = useState<AlgoWeights | null>(null);
+  const simulationSeqRef = useRef<number>(0);
+
+  const activeWeights = sandboxWeights ?? currentWeights;
+
+  useEffect(() => {
+    setSandboxWeights(null);
+    setWalkForwardStats(null);
+  }, [drawName]);
 
   const [simulationResult, setSimulationResult] = useState<{
     accuracy: number;
@@ -74,8 +123,9 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
     predicted: number[];
     actual: number[];
     confidence: number;
+    brierScore: number;
+    logLoss: number;
     xapExp?: any[];
-    nearMisses?: { predicted: number; actual: number; distance: number }[];
     forensicReport?: any;
   } | null>(null);
 
@@ -85,6 +135,8 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
       date: string;
       hits: number;
       accuracy: number;
+      brierScore: number;
+      logLoss: number;
       predicted: number[];
       actual: number[];
     }[];
@@ -100,7 +152,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
     return drawHistory.slice(historicalIndex + 1);
   }, [drawHistory, historicalIndex]);
 
-  const computeTimeTravelPrediction = async () => {
+  const computeTimeTravelPrediction = useCallback(async (overrideWeights?: AlgoWeights) => {
     if (!targetDraw || pastHistory.length < 5) {
       showToast(
         "Profondeur d'historique insuffisante dans le passé (minimum 5 requis).",
@@ -108,13 +160,15 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
       );
       return;
     }
+    const seqId = ++simulationSeqRef.current;
+    const weightsToUse = overrideWeights ?? activeWeights;
     setIsSimulating(true);
     try {
       const pred = await generateMasterPrediction(
         drawName,
         pastHistory,
         temporalDepth,
-        currentWeights,
+        weightsToUse,
         undefined,
         undefined,
         true,
@@ -123,6 +177,8 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         isForensicOptimized,
       );
 
+      if (seqId !== simulationSeqRef.current) return;
+
       const actualGagnants = Array.isArray(targetDraw?.gagnants) ? targetDraw.gagnants : [];
       const hits = pred.suggestedNumbers.filter((n) =>
         actualGagnants.includes(n),
@@ -130,31 +186,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
       const accuracy = actualGagnants.length > 0
         ? Math.round((hits.length / actualGagnants.length) * 100)
         : 0;
-
-      // Compute topological near-misses (distance 1 or 2 on domain 1-90)
-      const nearMisses: {
-        predicted: number;
-        actual: number;
-        distance: number;
-      }[] = [];
-      const safePredNumbers = Array.isArray(pred.suggestedNumbers) ? pred.suggestedNumbers : [];
-      safePredNumbers.forEach((predNum) => {
-        if (!actualGagnants.includes(predNum)) {
-          actualGagnants.forEach((winNum) => {
-            const dist = Math.min(
-              Math.abs(predNum - winNum),
-              90 - Math.abs(predNum - winNum),
-            );
-            if (dist <= 2) {
-              nearMisses.push({
-                predicted: predNum,
-                actual: winNum,
-                distance: dist,
-              });
-            }
-          });
-        }
-      });
+      const { brier, logLoss } = computeStepProperScores(pred.breakdown, weightsToUse, actualGagnants);
 
       // Run instant forensic autopsy for this past draw step
       let forensicReport: any = null;
@@ -174,14 +206,17 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         console.warn("Forensic autopsy step warning:", err);
       }
 
+      if (seqId !== simulationSeqRef.current) return;
+
       setSimulationResult({
         accuracy,
         hits,
         predicted: pred.suggestedNumbers,
         actual: targetDraw.gagnants,
         confidence: pred.confidence,
+        brierScore: brier,
+        logLoss,
         xapExp: pred.xapExp,
-        nearMisses,
         forensicReport,
       });
 
@@ -198,6 +233,8 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
                 date: targetDraw.date,
                 hits: hits.length,
                 accuracy,
+                brierScore: brier,
+                logLoss,
                 predicted: pred.suggestedNumbers,
                 actual: targetDraw.gagnants,
               },
@@ -205,33 +242,33 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
           };
         });
       }
-    } catch (err) {
-      showToast("Erreur lors de la simulation temporelle", "error");
+    } catch {
+      if (seqId === simulationSeqRef.current) {
+        showToast("Erreur lors de la simulation temporelle", "error");
+      }
     } finally {
-      setIsSimulating(false);
+      if (seqId === simulationSeqRef.current) {
+        setIsSimulating(false);
+      }
     }
-  };
+  }, [targetDraw, pastHistory, activeWeights, drawName, temporalDepth, isForensicOptimized, isWalkForwarding, showToast]);
 
   useEffect(() => {
     computeTimeTravelPrediction();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [historicalIndex]);
+  }, [computeTimeTravelPrediction]);
 
   useEffect(() => {
-    let interval: ReturnType<typeof setInterval>;
-    if (isWalkForwarding) {
-      interval = setInterval(() => {
-        setHistoricalIndex((prev) => {
-          if (prev > 0) return prev - 1;
-          setIsWalkForwarding(false);
-          if (walkForwardStats)
-            setWalkForwardStats((s) => (s ? { ...s, isActive: false } : null));
-          return 0;
-        });
-      }, playbackSpeed);
-    }
-    return () => clearInterval(interval);
-  }, [isWalkForwarding, walkForwardStats, playbackSpeed]);
+    if (!isWalkForwarding || isSimulating) return;
+    const timer = setTimeout(() => {
+      setHistoricalIndex((prev) => {
+        if (prev > 0) return prev - 1;
+        setIsWalkForwarding(false);
+        setWalkForwardStats((s) => (s ? { ...s, isActive: false } : null));
+        return 0;
+      });
+    }, playbackSpeed);
+    return () => clearTimeout(timer);
+  }, [isWalkForwarding, isSimulating, playbackSpeed]);
 
   const toggleWalkForward = () => {
     if (!isWalkForwarding) {
@@ -258,7 +295,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         algo: string;
         impact: number;
       }[];
-      const newWeights = { ...currentWeights };
+      const newWeights = { ...activeWeights };
       let adjustedCount = 0;
 
       // 1. Calcul de la norme RMS du vecteur d'impact pour un pas d'apprentissage AdaGrad déterministe
@@ -269,7 +306,6 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
       const rmsImpact = Math.sqrt(
         sumSquaredImpact / Math.max(1, divergences.length),
       );
-      // Pas d'apprentissage continu adaptatif : inversement proportionnel à la variance du signal
       const adaptiveLearningRate = 0.1 / (1.0 + rmsImpact / 50.0);
 
       (divergences || []).forEach((div) => {
@@ -282,10 +318,8 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         }
       });
 
-      // 2. Normalisation L1 stricte avec bornes topologiques
       let calibratedWeights = normalizeWeights(newWeights);
 
-      // 3. Modulation par le régime stochastique local (Hurst & Entropie) à T-historicalIndex
       const historySub = drawHistory.slice(historicalIndex + 1);
       if (historySub.length >= 10) {
         const recentDrawNumbers = historySub
@@ -307,53 +341,17 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
       }
 
       if (adjustedCount > 0) {
-        updateGlobalWeights(calibratedWeights, drawName);
+        // Isolation bac à sable : applique uniquement en simulation locale Time Machine
+        // (zéro écrasement des poids de production depuis un tirage passé unique).
+        setSandboxWeights(calibratedWeights);
         audioEngine.play("success");
         showToast(
-          `Calibration forensique appliquée sur ${adjustedCount} algorithmes à T-${historicalIndex} (Régime continu)`,
+          `Poids calibrés en bac à sable Time Machine sur ${adjustedCount} algorithmes (T-${historicalIndex}).`,
           "success",
         );
-
-        // 4. Ré-exécution immédiate déterministe de la simulation sur le tirage sélectionné
-        const pastContextHistory = drawHistory.slice(historicalIndex + 1);
-        if (pastContextHistory.length >= 5 && targetDraw) {
-          const reSimMaster = await generateMasterPrediction(
-            drawName,
-            pastContextHistory,
-            pastContextHistory.length,
-            calibratedWeights,
-          );
-          if (reSimMaster) {
-            const hits = reSimMaster.suggestedNumbers.filter((n) =>
-              targetDraw.gagnants.includes(n),
-            );
-            const accuracy = Math.round((hits.length / 5) * 100);
-            const reReport = await runForensicAutopsy(
-              drawName,
-              targetDraw.date,
-              reSimMaster.suggestedNumbers,
-              targetDraw.gagnants,
-              reSimMaster.breakdown,
-              `tm_calib_${targetDraw.id}`,
-              targetDraw.id,
-              true,
-              pastContextHistory,
-            );
-
-            setSimulationResult({
-              accuracy,
-              hits,
-              predicted: reSimMaster.suggestedNumbers,
-              actual: targetDraw.gagnants,
-              confidence: Math.round(reSimMaster.confidence * 100),
-              xapExp: reSimMaster.xapExp,
-              forensicReport: reReport,
-            });
-          }
-        }
       }
-    } catch (err) {
-      showToast("Échec de la calibration.", "error");
+    } catch {
+      showToast("Échec de la calibration locale.", "error");
     } finally {
       setIsCalibrating(false);
     }
@@ -363,13 +361,56 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
     if (!walkForwardStats || walkForwardStats.history.length === 0) return null;
     const len = walkForwardStats.history.length;
     const totalHits = walkForwardStats.history.reduce((a, b) => a + b.hits, 0);
-    const avgHits = (totalHits / len).toFixed(2);
+    const meanBrier =
+      walkForwardStats.history.reduce((a, b) => a + b.brierScore, 0) / len;
+    const meanLogLoss =
+      walkForwardStats.history.reduce((a, b) => a + b.logLoss, 0) / len;
+    const brierSkillVsH0 = H0_BRIER > 0 ? (1.0 - meanBrier / H0_BRIER) * 100 : 0;
+    const avgHits = (totalHits / len).toFixed(3);
     const successRate = (
       (walkForwardStats.history.filter((h) => h.hits >= 1).length / len) *
       100
     ).toFixed(1);
-    return { len, avgHits, successRate };
+    return {
+      len,
+      avgHits,
+      successRate,
+      meanBrier: meanBrier.toFixed(5),
+      meanLogLoss: meanLogLoss.toFixed(5),
+      brierSkillVsH0: brierSkillVsH0.toFixed(2),
+      canPromote: len >= 10 && brierSkillVsH0 > 0,
+    };
   }, [walkForwardStats]);
+
+  const handlePromoteSandboxWeights = async () => {
+    if (!sandboxWeights || !walkForwardSummary?.canPromote) return;
+    setIsCalibrating(true);
+    try {
+      const optRes = await applyOptimizedWeights({
+        drawName,
+        weights: sandboxWeights,
+        origin: "SGD_CYBERNETIC",
+        performance: {
+          brierScore: Number(walkForwardSummary.meanBrier),
+          relativeGain: Number(walkForwardSummary.brierSkillVsH0) / 100,
+        },
+        causalAuditTrail: [
+          `Time Machine Walk-Forward OOS sur ${drawName} (N=${walkForwardSummary.len} tirages)`,
+          `Brier OOS=${walkForwardSummary.meanBrier} (BSS vs H0: ${walkForwardSummary.brierSkillVsH0}%)`,
+        ],
+        reason: `Promotion Time Machine OOS (N=${walkForwardSummary.len})`,
+        history: drawHistory,
+      });
+      updateGlobalWeights(optRes.appliedWeights, drawName);
+      setSandboxWeights(null);
+      audioEngine.play("success");
+      showToast("Poids promus via la passerelle ADN sécurisée.", "success");
+    } catch {
+      showToast("Promotion bloquée par la passerelle ADN.", "error");
+    } finally {
+      setIsCalibrating(false);
+    }
+  };
 
   if (!targetDraw) {
     return (
@@ -471,16 +512,27 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
             )}
           </div>
 
-          <button
-            onClick={handleCalibrateWeightsFromHistoryWindow}
-            disabled={isCalibrating || !simulationResult}
-            className="px-3.5 py-1.5 bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-black text-[10px] uppercase rounded-xl border border-fuchsia-400/30 shadow-lg transition-all flex items-center gap-2 disabled:opacity-50"
-          >
-            <Sliders size={12} />
-            {isCalibrating
-              ? "Calibration..."
-              : "Calibrer les Poids à ce Tirage"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {sandboxWeights && (
+              <button
+                onClick={() => setSandboxWeights(null)}
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-[10px] uppercase rounded-xl border border-slate-700 transition-all flex items-center gap-1.5"
+              >
+                <RotateCcw size={12} />
+                Réinitialiser Bac à Sable
+              </button>
+            )}
+            <button
+              onClick={handleCalibrateWeightsFromHistoryWindow}
+              disabled={isCalibrating || !simulationResult}
+              className="px-3.5 py-1.5 bg-fuchsia-600 hover:bg-fuchsia-500 text-white font-black text-[10px] uppercase rounded-xl border border-fuchsia-400/30 shadow-lg transition-all flex items-center gap-2 disabled:opacity-50"
+            >
+              <Sliders size={12} />
+              {isCalibrating
+                ? "Calibration..."
+                : "Tester Calibration (Bac à Sable)"}
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
@@ -525,31 +577,29 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
           )}
         </div>
 
-        {/* TOPOLOGICAL NEAR-MISSES & FORENSIC DIVERGENCE */}
+        {/* PROPER SCORING (BRIER & LOG-LOSS VS H0) & FORENSIC DIVERGENCE */}
         {simulationResult && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-4 border-t border-slate-800/60">
-            <div className="bg-slate-950/60 p-4 rounded-2xl border border-slate-800/80">
-              <span className="text-[10px] font-black uppercase tracking-wider text-amber-400 flex items-center gap-1.5 mb-2">
-                <Target size={12} /> Voisins Topologiques Proches (Écart ≤ 2)
+            <div className="bg-slate-950/60 p-4 rounded-2xl border border-slate-800/80 space-y-2">
+              <span className="text-[10px] font-black uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                <Target size={12} /> Calibration Probabiliste OOS (vs H₀)
               </span>
-              {simulationResult.nearMisses &&
-              simulationResult.nearMisses.length > 0 ? (
-                <div className="flex flex-wrap gap-2 text-[10px] font-mono">
-                  {simulationResult.nearMisses.map((nm, i) => (
-                    <span
-                      key={i}
-                      className="px-2.5 py-1 bg-amber-500/10 border border-amber-500/20 text-amber-300 rounded-lg"
-                    >
-                      Suggéré {nm.predicted} → Gagnant {nm.actual} (dist:{" "}
-                      {nm.distance})
-                    </span>
-                  ))}
+              <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
+                <div className="px-2.5 py-1.5 bg-slate-900/80 border border-slate-800 rounded-lg">
+                  <span className="text-slate-400 block text-[9px]">Brier Score</span>
+                  <strong className={simulationResult.brierScore < H0_BRIER ? "text-emerald-400" : "text-amber-300"}>
+                    {simulationResult.brierScore.toFixed(5)}
+                  </strong>
+                  <span className="text-slate-500 text-[9px] block">H₀ : {H0_BRIER.toFixed(5)}</span>
                 </div>
-              ) : (
-                <span className="text-[10px] text-slate-500 italic">
-                  Aucune déviation sous ±2 numéros.
-                </span>
-              )}
+                <div className="px-2.5 py-1.5 bg-slate-900/80 border border-slate-800 rounded-lg">
+                  <span className="text-slate-400 block text-[9px]">Log-Loss 5/90</span>
+                  <strong className={simulationResult.logLoss < H0_LOG_LOSS ? "text-emerald-400" : "text-amber-300"}>
+                    {simulationResult.logLoss.toFixed(5)}
+                  </strong>
+                  <span className="text-slate-500 text-[9px] block">H₀ : {H0_LOG_LOSS.toFixed(5)}</span>
+                </div>
+              </div>
             </div>
 
             <div className="bg-slate-950/60 p-4 rounded-2xl border border-slate-800/80">
@@ -586,20 +636,37 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
       {/* WALK-FORWARD AGGREGATE SUMMARY */}
       {walkForwardSummary && (
         <div className="bg-slate-900/30 p-6 rounded-[2rem] border border-slate-800/80">
-          <div className="flex justify-between items-center mb-4">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
             <h3 className="text-md font-black text-white uppercase tracking-wider flex items-center gap-2">
               <TrendingUp size={16} className="text-fuchsia-400" /> Walk-Forward
-              Analysis
+              Analysis (vs H₀)
             </h3>
-            <button
-              onClick={() => setWalkForwardStats(null)}
-              className="px-2.5 py-1 bg-slate-800 text-slate-300 border border-slate-700 rounded-lg text-[9px] font-bold uppercase transition-all"
-            >
-              Réinitialiser
-            </button>
+            <div className="flex items-center gap-2">
+              {sandboxWeights && (
+                <button
+                  onClick={handlePromoteSandboxWeights}
+                  disabled={!walkForwardSummary.canPromote || isCalibrating}
+                  className="px-3 py-1 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 rounded-lg text-[9px] font-bold uppercase transition-all flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
+                  title={
+                    walkForwardSummary.canPromote
+                      ? "Promouvoir les poids bac à sable via la passerelle ADN"
+                      : "Requiert N ≥ 10 tirages OOS et un Brier Skill Score > 0% vs H₀"
+                  }
+                >
+                  <ShieldCheck size={12} />
+                  Promouvoir (Garde ADN)
+                </button>
+              )}
+              <button
+                onClick={() => setWalkForwardStats(null)}
+                className="px-2.5 py-1 bg-slate-800 text-slate-300 border border-slate-700 rounded-lg text-[9px] font-bold uppercase transition-all"
+              >
+                Réinitialiser
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-4 mb-6">
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
             <div className="bg-slate-950/40 p-4 rounded-2xl border border-slate-900">
               <span className="text-[9px] font-black uppercase text-slate-500">
                 Tirages Simulés
@@ -610,7 +677,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
             </div>
             <div className="bg-slate-950/40 p-4 rounded-2xl border border-slate-900">
               <span className="text-[9px] font-black uppercase text-slate-500">
-                Espérance Hits
+                Hits Moyens (H₀: {H0_MEAN_HITS.toFixed(3)})
               </span>
               <span className="text-2xl font-black text-fuchsia-400 mt-1 block font-mono">
                 {walkForwardSummary.avgHits}
@@ -618,10 +685,21 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
             </div>
             <div className="bg-slate-950/40 p-4 rounded-2xl border border-slate-900">
               <span className="text-[9px] font-black uppercase text-slate-500">
-                Taux Succès (≥1)
+                Taux ≥1 Hit (H₀: {H0_HIT_RATE_PCT.toFixed(1)}%)
               </span>
               <span className="text-2xl font-black text-emerald-400 mt-1 block font-mono">
                 {walkForwardSummary.successRate}%
+              </span>
+            </div>
+            <div className="bg-slate-950/40 p-4 rounded-2xl border border-slate-900">
+              <span className="text-[9px] font-black uppercase text-slate-500">
+                Brier Skill vs H₀
+              </span>
+              <span className={`text-2xl font-black mt-1 block font-mono ${Number(walkForwardSummary.brierSkillVsH0) >= 0 ? "text-cyan-400" : "text-amber-400"}`}>
+                {Number(walkForwardSummary.brierSkillVsH0) >= 0 ? `+${walkForwardSummary.brierSkillVsH0}%` : `${walkForwardSummary.brierSkillVsH0}%`}
+              </span>
+              <span className="text-[9px] text-slate-500 font-mono">
+                Brier {walkForwardSummary.meanBrier}
               </span>
             </div>
           </div>

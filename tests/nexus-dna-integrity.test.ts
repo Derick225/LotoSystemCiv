@@ -7,6 +7,7 @@ import {
 } from "../src/components/NexusEngine";
 import { generateMasterPredictionCore } from "../src/services/prediction/predictionFacade";
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS } from "../src/shared/prediction.types";
+import { useNexusStore } from "../src/store/useNexusStore";
 import type { AlgoWeights, DrawResult, Prediction } from "../src/types";
 
 const buildDeterministicDrawHistory = (
@@ -362,6 +363,58 @@ describe("Vérification d'intégrité des gènes de l'ADN algorithmique (NexusEn
     expect(
       isolationReport.discrepancyReasons.some((r) =>
         r.includes("HISTORY_CROSS_DRAW_CONTAMINATION"),
+      ),
+    ).toBe(true);
+  });
+
+  it("purge immédiatement lastPrediction lors d'un changement de tirage (Benediction -> Prestige) et bloque les écritures inter-tirages", async () => {
+    const benedictionHistory = buildDeterministicDrawHistory("Benediction", 15, true);
+    const benedictionPred = await generateMasterPredictionCore(
+      "Benediction",
+      benedictionHistory,
+      15,
+      weights,
+      undefined,
+      undefined,
+      true,
+      false,
+      undefined,
+      false,
+      true,
+      undefined,
+      undefined,
+      "optimal_selection",
+    );
+
+    const store = useNexusStore.getState();
+    store.setDrawName("Benediction");
+    store.setLastPrediction(benedictionPred);
+    expect(useNexusStore.getState().lastPrediction?.drawName).toBe("Benediction");
+
+    // Changement de tirage vers Prestige : la prédiction précédente doit être purgée immédiatement
+    useNexusStore.getState().setDrawName("Prestige");
+    expect(useNexusStore.getState().drawName).toBe("Prestige");
+    expect(useNexusStore.getState().lastPrediction).toBeNull();
+
+    // Une écriture asynchrone tardive de Benediction ne doit pas polluer Prestige
+    useNexusStore.getState().setLastPrediction(benedictionPred);
+    expect(useNexusStore.getState().lastPrediction).toBeNull();
+
+    // L'invariant direct reste strict si une prédiction étrangère est soumise au vérificateur
+    const prestigeHistory = buildDeterministicDrawHistory("Prestige", 15, true);
+    const mismatchReport = await verifyPredictionDnaGeneIntegrity({
+      prediction: benedictionPred,
+      drawName: "Prestige",
+      history: prestigeHistory,
+      weights,
+      temporalDepth: 15,
+      skipTraining: true,
+    });
+    expect(mismatchReport.valid).toBe(false);
+    expect(mismatchReport.status).toBe("INVARIANT_VIOLATION");
+    expect(
+      mismatchReport.discrepancyReasons.some((r) =>
+        r.includes("DRAW_ISOLATION_MISMATCH"),
       ),
     ).toBe(true);
   });

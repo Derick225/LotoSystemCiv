@@ -3,6 +3,7 @@ import { AlgoKey } from '../shared/prediction.types';
 import { calculateShannonEntropy, calculateMedian, gaussianPDF, sigmoid } from './prediction/deterministicCore';
 import { calculateInterDrawVector, getInterDrawMorphologicalTarget } from './interDrawService';
 import { Z95_GAUSS } from './interDrawPatternService';
+import { purifyHistoryForDraw } from '../utils/arrayUtils';
 
 // ============================================================================
 // STATISTIQUES ROBUSTES (Zéro sensibilité aux Outliers)
@@ -160,11 +161,12 @@ const calculateQuantumVector = (spectral: SpectralMetric[]): { number: number; s
  * Intègre la résonance inter-tirages étanche lorsque drawName est spécifié.
  */
 const calculateOracleVector = (
-  history: DrawResult[],
+  rawHistory: DrawResult[],
   lastPrediction: Prediction | null,
   dna: AlgoWeights,
   drawName?: string
 ): { number: number; score: number }[] => {
+  const history = drawName ? purifyHistoryForDraw(drawName, rawHistory) : rawHistory;
   if (history.length < 3) return [];
   
   const associationScores = new Float32Array(91);
@@ -263,7 +265,7 @@ const calculateOracleVector = (
 };
 
 export const calculateFusion = (
-  history: DrawResult[],
+  rawHistory: DrawResult[],
   _stats: { number: number; count: number }[],
   spectral: SpectralMetric[],
   lastPrediction: Prediction | null,
@@ -272,6 +274,7 @@ export const calculateFusion = (
   selectionMethod: 'map' | 'balanced' | 'harmonic_consensus' | 'quantum_bayesian' = 'map',
   drawName?: string
 ): FusionResult => {
+  const history = drawName ? purifyHistoryForDraw(drawName, rawHistory) : rawHistory;
   const vPython = calculatePythonVector(history);
   const vQuantum = calculateQuantumVector(spectral);
   const vOracle = calculateOracleVector(history, lastPrediction, weights, drawName);
@@ -439,7 +442,8 @@ export const calculateFusion = (
   }
 
   // 4. Modulation morphologique continue basée sur la projection de la somme cible (barycentre) et de la parité inter-tirages
-  const morphTarget = drawName ? getInterDrawMorphologicalTarget(history, drawName) : null;
+  const allowInterDrawMorph = (weights[AlgoKey.INTER_DRAW_RESONANCE] ?? 0) > 0;
+  const morphTarget = (drawName && allowInterDrawMorph) ? getInterDrawMorphologicalTarget(history, drawName) : null;
   if (morphTarget) {
     const theoreticalMeanSum = 227.5; // 5 × 45.5 : espérance exacte de la somme
     // Amplitude de modulation dérivée : demi-largeur de la bande résiduelle de projection

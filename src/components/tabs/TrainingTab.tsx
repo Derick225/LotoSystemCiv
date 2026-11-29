@@ -12,11 +12,11 @@ import {
 } from "../../services/prediction/predictionFacade";
 import { applyOptimizedWeights } from "../../services/prediction/optimizationController";
 import {
-  evaluateDnaGeneSequencerWalkForward,
   evaluateNetworkWalkForward,
   type DnaGeneWalkForwardResult,
   type NetworkWalkForwardResult,
 } from "../../services/prediction/dnaGeneSequenceService";
+import { evaluateDnaGeneSequencerWalkForwardAsync } from "../../services/prediction/epigenomeWalkForwardLauncher";
 import { getDrawNetworkId, INTER_DRAW_NETWORKS } from "../../constants";
 import { fetchResults, LOTTERY_CONSTANTS } from "../../services/lotteryService";
 import { useNexusStore } from "../../store/useNexusStore";
@@ -471,7 +471,7 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       try {
         const { getLocalForensicReports } = await import("../../services/postPredictionAnalysisService");
         const allReports = await getLocalForensicReports().catch(() => []);
-        wfRes = await evaluateDnaGeneSequencerWalkForward({
+        wfRes = await evaluateDnaGeneSequencerWalkForwardAsync({
           drawName,
           history: cleanHistory,
           currentWeights: safeWeights,
@@ -661,7 +661,7 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
     try {
       const { getLocalForensicReports } = await import("../../services/postPredictionAnalysisService");
       const allReports = await getLocalForensicReports().catch(() => []);
-      const wfRes = await evaluateDnaGeneSequencerWalkForward({
+      const wfRes = await evaluateDnaGeneSequencerWalkForwardAsync({
         drawName,
         history: sourceHistory,
         currentWeights: weightsOverride ?? liveWeights,

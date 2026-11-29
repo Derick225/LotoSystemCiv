@@ -48,6 +48,10 @@ export interface NeuralOptimizationResult {
   lossReductionPct: number;
   validationLossInitial?: number;
   validationLossFinal?: number;
+  validationBrierInitial?: number;
+  validationBrierFinal?: number;
+  validationPValue?: number;
+  validationPassesStatisticalGate: boolean;
   initialAccuracy: number;
   finalAccuracy: number;
   accuracyGain: number;
@@ -110,7 +114,8 @@ const normalizeChannel90 = (arr: Float64Array): Float64Array => {
   }
   const out = new Float64Array(91);
   const span = maxVal - minVal;
-  if (span <= 1e-12) return out;
+  const scaleFloor = 1e-7 * Math.max(1.0, Math.abs(maxVal));
+  if (!Number.isFinite(span) || span <= scaleFloor) return out;
   for (let b = 1; b <= 90; b++) {
     const v = Number.isFinite(arr[b]) ? arr[b] : minVal;
     out[b] = (v - minVal) / span;
@@ -669,22 +674,72 @@ interface FeatureTensorSample {
   features: Record<number, Record<AlgoKey, number>>;
 }
 
+const P0_5_90 = 5.0 / 90.0;
+const BETA0_5_90 = Math.log(P0_5_90 / (1.0 - P0_5_90));
+const GAMMA_5_90 = Math.log((1.0 - P0_5_90) / P0_5_90);
+
+const computeValidationSignFlipPValue = (diffs: number[]): number => {
+  const N = diffs.length;
+  if (N === 0) return 1.0;
+  let obsSum = 0;
+  for (let i = 0; i < N; i++) obsSum += diffs[i];
+  const obsMean = obsSum / N;
+  if (obsMean <= 1e-12) return 1.0;
+
+  if (N <= 16) {
+    const totalPerms = 1 << N;
+    const signs = new Int8Array(N).fill(1);
+    let currentSum = obsSum;
+    let exceed = 1;
+    for (let step = 1; step < totalPerms; step++) {
+      const lsb = step & -step;
+      const bit = Math.clz32(lsb) ^ 31;
+      signs[bit] = -signs[bit];
+      currentSum += 2 * signs[bit] * diffs[bit];
+      if (currentSum / N >= obsMean - 1e-12) exceed++;
+    }
+    return exceed / totalPerms;
+  }
+
+  let lcgState = 0x517cc1b7;
+  const nextBit = () => {
+    lcgState = (Math.imul(lcgState, 1664525) + 1013904223) >>> 0;
+    return lcgState < 0x80000000 ? -1 : 1;
+  };
+  const numMc = 1999;
+  let exceed = 1;
+  for (let b = 0; b < numMc; b++) {
+    let pSum = 0;
+    for (let i = 0; i < N; i++) pSum += nextBit() * diffs[i];
+    if (pSum / N >= obsMean - 1e-12) exceed++;
+  }
+  return exceed / (numMc + 1);
+};
+
 const evaluateSampleSet = (
   samples: FeatureTensorSample[],
   w: Record<AlgoKey, number>,
   validKeys: AlgoKey[]
-): { accuracy: number; meanLoss: number; meanEntropy: number } => {
+): {
+  accuracy: number;
+  meanLoss: number;
+  meanBrier: number;
+  meanEntropy: number;
+  perSampleLoss: number[];
+} => {
   if (samples.length === 0) {
-    return { accuracy: 0, meanLoss: 0, meanEntropy: 0 };
+    return { accuracy: 0, meanLoss: 0, meanBrier: 0, meanEntropy: 0, perSampleLoss: [] };
   }
 
   let totalHits = 0;
   let totalLoss = 0;
+  let totalBrier = 0;
   let totalEntropy = 0;
+  const perSampleLoss: number[] = [];
 
   for (const { targetGagnants, features } of samples) {
-    const logits = new Float64Array(91);
-    let maxLogit = -Infinity;
+    const scores = new Float64Array(91);
+    let sumScore = 0;
     for (let b = 1; b <= 90; b++) {
       let s = 0;
       for (const k of validKeys) {
@@ -693,34 +748,42 @@ const evaluateSampleSet = (
           s += wk * (features[b]?.[k] || 0);
         }
       }
-      logits[b] = s;
-      if (s > maxLogit) maxLogit = s;
+      scores[b] = s;
+      sumScore += s;
     }
+    const meanScore = sumScore / 90.0;
 
     const probs = new Float64Array(91);
-    let sumExp = 0;
-    for (let b = 1; b <= 90; b++) {
-      probs[b] = Math.exp(Math.min(30, Math.max(-30, logits[b] - maxLogit)));
-      sumExp += probs[b];
-    }
+    let probSum = 0;
+    let drawLoss = 0;
+    let drawBrier = 0;
 
     for (let b = 1; b <= 90; b++) {
-      probs[b] /= sumExp || 1.0;
-      if (probs[b] > 0) {
-        totalEntropy -= probs[b] * Math.log2(probs[b]);
-      }
+      const z = BETA0_5_90 + GAMMA_5_90 * (scores[b] - meanScore);
+      const p = 1.0 / (1.0 + Math.exp(-Math.min(30, Math.max(-30, z))));
+      probs[b] = p;
+      probSum += p;
+
+      const y = targetGagnants.has(b) ? 1.0 : 0.0;
+      const pClamped = Math.min(1.0 - 1e-9, Math.max(1e-9, p));
+      drawLoss -= y * Math.log(pClamped) + (1.0 - y) * Math.log(1.0 - pClamped);
+      drawBrier += (p - y) * (p - y);
     }
 
-    const targetCount = targetGagnants.size || 5;
-    targetGagnants.forEach((winningBall) => {
-      if (winningBall >= 1 && winningBall <= 90) {
-        // Perte Cross-Entropy normalisée par `targetCount` (cohérente avec le gradient p_b - 1/targetCount)
-        totalLoss -= (1.0 / targetCount) * Math.log(Math.max(1e-9, probs[winningBall]));
+    const stepLoss = drawLoss / 90.0;
+    perSampleLoss.push(stepLoss);
+    totalLoss += stepLoss;
+    totalBrier += drawBrier / 90.0;
+
+    for (let b = 1; b <= 90; b++) {
+      const pNorm = probs[b] / (probSum || 1.0);
+      if (pNorm > 0) {
+        totalEntropy -= pNorm * Math.log2(pNorm);
       }
-    });
+    }
 
     const top5 = Array.from({ length: 90 }, (_, i) => i + 1)
-      .sort((a, b) => logits[b] - logits[a] || a - b)
+      .sort((a, b) => scores[b] - scores[a] || a - b)
       .slice(0, 5);
     totalHits += top5.filter((n) => targetGagnants.has(n)).length;
   }
@@ -728,7 +791,9 @@ const evaluateSampleSet = (
   return {
     accuracy: (totalHits / (samples.length * 5)) * 100,
     meanLoss: totalLoss / samples.length,
+    meanBrier: totalBrier / samples.length,
     meanEntropy: totalEntropy / (samples.length * Math.log2(90)),
+    perSampleLoss,
   };
 };
 
@@ -787,6 +852,7 @@ export const runNeuralSelfOptimization = (
       initialLoss: 1.0,
       finalLoss: 1.0,
       lossReductionPct: 0,
+      validationPassesStatisticalGate: false,
       initialAccuracy: 0,
       finalAccuracy: 0,
       accuracyGain: 0,
@@ -872,8 +938,8 @@ export const runNeuralSelfOptimization = (
     for (let t = 0; t < trainTensors.length; t++) {
       const { targetGagnants, features } = trainTensors[t];
 
-      const logits = new Float64Array(91);
-      let maxLogit = -Infinity;
+      const scores = new Float64Array(91);
+      let sumScore = 0;
       for (let b = 1; b <= 90; b++) {
         let s = 0;
         for (const k of validKeys) {
@@ -881,39 +947,43 @@ export const runNeuralSelfOptimization = (
             s += currentW[k] * (features[b]?.[k] || 0);
           }
         }
-        logits[b] = s;
-        if (s > maxLogit) maxLogit = s;
+        scores[b] = s;
+        sumScore += s;
       }
+      const meanScore = sumScore / 90.0;
 
       const probs = new Float64Array(91);
-      let sumExp = 0;
+      const errors = new Float64Array(91);
+      let probSum = 0;
+      let drawLoss = 0;
+      let meanError = 0;
+
       for (let b = 1; b <= 90; b++) {
-        probs[b] = Math.exp(Math.min(30, Math.max(-30, logits[b] - maxLogit)));
-        sumExp += probs[b];
+        const z = BETA0_5_90 + GAMMA_5_90 * (scores[b] - meanScore);
+        const p = 1.0 / (1.0 + Math.exp(-Math.min(30, Math.max(-30, z))));
+        probs[b] = p;
+        probSum += p;
+
+        const y = targetGagnants.has(b) ? 1.0 : 0.0;
+        const pClamped = Math.min(1.0 - 1e-9, Math.max(1e-9, p));
+        drawLoss -= y * Math.log(pClamped) + (1.0 - y) * Math.log(1.0 - pClamped);
+
+        const err = p - y;
+        errors[b] = err;
+        meanError += err;
       }
+      meanError /= 90.0;
+      epochLoss += drawLoss / 90.0;
 
       for (let b = 1; b <= 90; b++) {
-        probs[b] /= sumExp || 1.0;
-        if (probs[b] > 0) {
-          epochEntropySum -= probs[b] * Math.log2(probs[b]);
+        const pNorm = probs[b] / (probSum || 1.0);
+        if (pNorm > 0) {
+          epochEntropySum -= pNorm * Math.log2(pNorm);
         }
-      }
-
-      const targetCount = targetGagnants.size || 5;
-      targetGagnants.forEach((winningBall) => {
-        if (winningBall >= 1 && winningBall <= 90) {
-          epochLoss -=
-            (1.0 / targetCount) * Math.log(Math.max(1e-9, probs[winningBall]));
-        }
-      });
-
-      for (let b = 1; b <= 90; b++) {
-        const y_b = targetGagnants.has(b) ? 1.0 / targetCount : 0.0;
-        const error_b = probs[b] - y_b;
-
+        const centeredErr = (GAMMA_5_90 / 90.0) * (errors[b] - meanError);
         for (const k of validKeys) {
           if (currentW[k] > 0) {
-            gradients[k] += error_b * (features[b]?.[k] || 0);
+            gradients[k] += centeredErr * (features[b]?.[k] || 0);
           }
         }
       }
@@ -1091,6 +1161,22 @@ export const runNeuralSelfOptimization = (
   const lossReductionPct =
     initialLoss > 0 ? ((initialLoss - finalLoss) / initialLoss) * 100 : 0;
 
+  let validationPValue: number | undefined;
+  let validationPassesStatisticalGate = false;
+
+  if (isValidationAvailable && initialValEval && finalValEval) {
+    const valLossDiffs = initialValEval.perSampleLoss.map(
+      (l0, idx) => l0 - (finalValEval.perSampleLoss[idx] ?? l0)
+    );
+    validationPValue = parseFloat(computeValidationSignFlipPValue(valLossDiffs).toFixed(4));
+    validationPassesStatisticalGate =
+      valTensors.length >= 6 &&
+      bestEpoch > 0 &&
+      finalValEval.meanLoss < initialValEval.meanLoss - 1e-6 &&
+      finalValEval.meanBrier <= initialValEval.meanBrier + 1e-6 &&
+      validationPValue <= 0.10;
+  }
+
   let convergenceStatus: NeuralOptimizationResult['convergenceStatus'] = 'PLATEAU';
   if (!isValidationAvailable) {
     convergenceStatus = 'INSUFFICIENT_VALIDATION';
@@ -1101,7 +1187,7 @@ export const runNeuralSelfOptimization = (
         : 0;
     const rolledBackFromOverfit =
       bestEpoch < epochHistory.length && lastObservedValLoss > bestValLoss + 1e-6;
-    if (valReductionPct > 0.25 && bestEpoch > 0) {
+    if (valReductionPct > 0.25 && bestEpoch > 0 && validationPassesStatisticalGate) {
       convergenceStatus = 'CONVERGED';
     } else if (rolledBackFromOverfit) {
       convergenceStatus = 'OVERFIT_ROLLED_BACK';
@@ -1122,6 +1208,14 @@ export const runNeuralSelfOptimization = (
     validationLossFinal: finalValEval
       ? parseFloat(finalValEval.meanLoss.toFixed(5))
       : undefined,
+    validationBrierInitial: initialValEval
+      ? parseFloat(initialValEval.meanBrier.toFixed(6))
+      : undefined,
+    validationBrierFinal: finalValEval
+      ? parseFloat(finalValEval.meanBrier.toFixed(6))
+      : undefined,
+    validationPValue,
+    validationPassesStatisticalGate,
     initialAccuracy: initialValEval ? parseFloat(initialValEval.accuracy.toFixed(2)) : 0,
     finalAccuracy: finalValEval ? parseFloat(finalValEval.accuracy.toFixed(2)) : 0,
     accuracyGain:

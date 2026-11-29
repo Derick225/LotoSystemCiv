@@ -201,30 +201,10 @@ export async function generatePlatinumPredictionCore(
     const breakdowns = masterPred.breakdown || {};
     const localFeatures = await extractFeatures(drawName, history);
 
-    // Extraction du Tamis de l'ADN Algorithmique Actuel (t) et du Tirage Précédent (t-1)
+    // Télémétrie ADN en lecture seule (zéro altération des scores Platinum ni du classement des scénarios)
     const dnaReport = calculateDnaSieveWeights(history, weights, drawName);
-    const prevDnaReport = history.length > 1 
-        ? calculateDnaSieveWeights(history.slice(1), weights, drawName) 
-        : dnaReport;
-
-    const { multipliers: dnaMultipliers, affinityPercent: dnaAffinity, dominantAlgos, stdDevDna, meanDna } = dnaReport;
-    const prevMultipliers = prevDnaReport.multipliers;
-
-    // Calcul de l'accélération de tamisage différentiable ΔM_n = M_n(t) - M_n(t-1)
-    const rawDeltaSieve = new Float64Array(MAX_NUM + 1);
-    let maxDeltaSieve = 1e-6;
-    for (let i = 1; i <= MAX_NUM; i++) {
-        const delta = (dnaMultipliers[i] ?? 1.0) - (prevMultipliers[i] ?? 1.0);
-        const positiveDelta = Math.max(0, delta);
-        rawDeltaSieve[i] = positiveDelta;
-        if (positiveDelta > maxDeltaSieve) maxDeltaSieve = positiveDelta;
-    }
-    const stdDeltaSieve = standardizeVector(rawDeltaSieve);
-    
-    // Intensité continue du tamisage dérivée du SNR de l'ADN
-    const snrDna = (stdDevDna || 0.1) / (meanDna || 1.0);
-    const dynamicSieveIntensity = sigmoid(1.5 * ((snrDna * 10.0) - 1.0));
-    const sieveIntensityPercent = Math.round(dynamicSieveIntensity * 100);
+    const { affinityPercent: dnaAffinity, dominantAlgos } = dnaReport;
+    const sieveIntensityPercent = 0;
 
     // 2. VECTORISATION STANDARDISÉE DE L'ENSEMBLE DES TENSEURS ALGORITHMIQUES DU REGISTRE
     const allAlgoKeys = Object.values(AlgoKey);
@@ -336,11 +316,8 @@ export async function generatePlatinumPredictionCore(
             score *= (1.0 + symbioticContext.forestVotes[i]);
         }
 
-        // Tamisage différentiable continu par l'ADN algorithmique actif
-        const dnaMult = dnaMultipliers[i] ?? 1.0;
-        const sievedScore = score * ((1.0 - dynamicSieveIntensity * 0.6) + dynamicSieveIntensity * 0.6 * dnaMult);
-
-        consensusVector[i] = sievedScore;
+        // Mode gènes purs : consensus direct sans distorsion post-hoc du tamis ADN
+        consensusVector[i] = score;
     }
 
     // Fallback de sécurité invariant
@@ -435,7 +412,14 @@ export async function generatePlatinumPredictionCore(
             { key: 'TEMPORAL_HAWKES', name: 'Temporel & Hawkes', getVal: (n: number) => stdMomentum[n] },
             { key: 'SPECTRAL_FOURIER', name: 'Spectral & Harmonique', getVal: (n: number) => stdSpectral[n] },
             { key: 'SPATIAL_FRACTAL', name: 'Spatial & Fractal', getVal: (n: number) => (stdSpatial[n] + stdFractal[n]) / 2.0 },
-            { key: 'MACHINE_BAYES', name: 'Machine & Bayes', getVal: (n: number) => (stdBayes[n] + 0.5 * (rawDeltaSieve[n] / maxDeltaSieve)) }
+            {
+              key: 'MACHINE_BAYES',
+              name: 'Machine & Bayes',
+              getVal: (n: number) =>
+                (weights[AlgoKey.MACHINE_TRANSFER] ?? 0) > 0
+                  ? (stdBayes[n] + stdVectors[AlgoKey.MACHINE_TRANSFER][n]) / 2.0
+                  : stdBayes[n]
+            }
         ];
         
         let totalEnergy = 0;
@@ -455,12 +439,17 @@ export async function generatePlatinumPredictionCore(
         }));
     };
 
-    // SCÉNARIO ALPHA : ALPHA CORE (Pondération stricte sur les gènes à fort MRR)
+    // SCÉNARIO ALPHA : ALPHA CORE (Pondération directe sur les gènes fondamentaux actifs)
     const alphaVector = new Float64Array(MAX_NUM + 1);
+    const wFreqAlpha = Math.max(0, weights[AlgoKey.FREQUENCY] ?? 0);
+    const wMarkovAlpha = Math.max(0, weights[AlgoKey.MARKOV] ?? 0);
+    const wGapsAlpha = Math.max(0, weights[AlgoKey.GAPS] ?? 0);
+    const wSumAlpha = wFreqAlpha + wMarkovAlpha + wGapsAlpha;
     for (let i = 1; i <= MAX_NUM; i++) {
-        const dnaAffScore = (dnaAffinity[i] ?? 50) / 100.0;
-        const mrrPriors = (stdFreq[i] * 1.3 + stdMarkov[i] * 1.2 + stdGap[i] * 1.1) / 3.6;
-        alphaVector[i] = (normalizedVector[i] * 0.4) + ((mrrPriors + 2.0) * 0.3 * (1.0 + dnaAffScore * 0.5));
+        const corePriors = wSumAlpha > 1e-9
+            ? (stdFreq[i] * wFreqAlpha + stdMarkov[i] * wMarkovAlpha + stdGap[i] * wGapsAlpha) / wSumAlpha
+            : (stdFreq[i] + stdMarkov[i] + stdGap[i]) / 3.0;
+        alphaVector[i] = (normalizedVector[i] * 0.5) + (corePriors * 0.5);
     }
     const normAlpha = normalizeVector(alphaVector);
     const alphaNumbers = greedyDeterministicSelection(normAlpha, DRAW_SIZE, 0, entropyScore);
@@ -468,13 +457,12 @@ export async function generatePlatinumPredictionCore(
     scenarioDrafts.push({
         id: 'alpha',
         name: 'Alpha Core',
-        description: 'Convergence maximale. Pondération stricte sur les gènes à fort MRR et pic de résonance invariant.',
+        description: 'Convergence maximale. Pondération directe des gènes fondamentaux actifs sans distorsion post-hoc.',
         numbers: alphaNumbers,
         relativeIndex: alphaIndex,
         color: '#10b981',
         genomicProfile: {
-            focus: 'Pondération stricte sur les gènes à fort MRR',
-            mrrBoost: 1.45,
+            focus: 'Gènes purs Fréquence, Markov et Écarts pondérés par l\'ADN actif',
             entropyRegimeAdaptive: false,
             macroFingerprint: computeScenarioMacroFingerprint(alphaNumbers)
         }
@@ -502,12 +490,19 @@ export async function generatePlatinumPredictionCore(
         }
     });
 
-    // SCÉNARIO GAMMA : GAMMA BURST (Amplification sur les numéros à forte accélération de tamisage ΔM_n > 0)
+    // SCÉNARIO GAMMA : GAMMA BURST (Gènes cinétiques purs : Momentum, Tendance d'écart & Hawkes)
     const gammaVector = new Float64Array(MAX_NUM + 1);
+    const wMomGamma = Math.max(0, weights[AlgoKey.MOMENTUM] ?? 0);
+    const wTrendGamma = Math.max(0, weights[AlgoKey.GAP_TREND] ?? 0);
+    const wTempGamma = Math.max(0, weights[AlgoKey.TEMPORAL] ?? 0);
+    const wSumGamma = wMomGamma + wTrendGamma + wTempGamma;
+    const stdGapTrend = stdVectors[AlgoKey.GAP_TREND];
+    const stdTemporal = stdVectors[AlgoKey.TEMPORAL];
     for (let i = 1; i <= MAX_NUM; i++) {
-        const momentumComp = (stdMomentum[i] + 2.0) * gammaRatio;
-        const sieveAccComp = (stdDeltaSieve[i] + 2.0) * 1.5; // Amplification directe de l'accélération de tamisage ΔM_n > 0
-        gammaVector[i] = (normalizedVector[i] * (1.0 - gammaRatio) * 0.4) + (momentumComp * 0.3) + (sieveAccComp * 0.3);
+        const kineticGene = wSumGamma > 1e-9
+            ? (stdMomentum[i] * wMomGamma + stdGapTrend[i] * wTrendGamma + stdTemporal[i] * wTempGamma) / wSumGamma
+            : (stdMomentum[i] + stdGapTrend[i] + stdTemporal[i]) / 3.0;
+        gammaVector[i] = (normalizedVector[i] * (1.0 - gammaRatio)) + (kineticGene * gammaRatio);
     }
     const normGamma = normalizeVector(gammaVector);
     const gammaNumbers = greedyDeterministicSelection(normGamma, DRAW_SIZE, 2, entropyScore);
@@ -515,13 +510,12 @@ export async function generatePlatinumPredictionCore(
     scenarioDrafts.push({
         id: 'gamma',
         name: 'Gamma Burst',
-        description: 'Amplification sur les numéros à forte accélération de tamisage (ΔM_n > 0) et momentum pur.',
+        description: 'Dynamique cinétique pilotée par les gènes purs Momentum, Tendance d\'Écart et Temporel.',
         numbers: gammaNumbers,
         relativeIndex: gammaIndex,
         color: '#f43f5e',
         genomicProfile: {
-            focus: 'Amplification cinétique sur accélération de tamisage ΔM_n > 0',
-            sieveAccelerationDelta: parseFloat(maxDeltaSieve.toFixed(3)),
+            focus: 'Dynamique cinétique sur gènes purs (Momentum, Tendance, Temporel)',
             entropyRegimeAdaptive: false,
             macroFingerprint: computeScenarioMacroFingerprint(gammaNumbers)
         }
@@ -549,50 +543,79 @@ export async function generatePlatinumPredictionCore(
         }
     });
 
-    // SCÉNARIO EPSILON : EPSILON FORENSIC (Correction Agentique Résiduelle)
+    // SCÉNARIO EPSILON : EPSILON FORENSIC (Repondération génomique causale isolée au tirage, sans biais near-miss)
     const epsilonVector = new Float64Array(MAX_NUM + 1);
-    for (let i = 1; i <= MAX_NUM; i++) {
-        epsilonVector[i] = normalizedVector[i] * 0.4;
-    }
-    
+    const geneForensicDelta: Record<string, number> = {};
+    allAlgoKeys.forEach((k) => { geneForensicDelta[k] = 0; });
+    let isolatedReportsCount = 0;
+
     try {
         onProgress?.(90, "Calcul des corrections agentiques (Epsilon)...");
-        const forensicReports = preloadedForensicReports || await getLocalForensicReports() || [];
-        const recentReports = forensicReports.slice(0, 10);
+        const rawForensicReports = preloadedForensicReports || await getLocalForensicReports() || [];
+        const normalizedTargetDraw = drawName.trim().toLowerCase();
+        const recentReports = rawForensicReports
+            .filter((r: ForensicReport) => (r.drawName || '').trim().toLowerCase() === normalizedTargetDraw)
+            .slice(0, 10);
+        isolatedReportsCount = recentReports.length;
         const gain = opts.forensicGain;
+        const halfLife = Math.max(1.0, recentReports.length / 2.0);
 
         recentReports.forEach((report: ForensicReport, index: number) => {
-            const recencyWeight = safeExp(-0.25 * index);
-            
-            report.missedOpportunities?.forEach((miss: any) => {
-                if (miss.number >= 1 && miss.number <= MAX_NUM) {
-                    epsilonVector[miss.number] += 40.0 * recencyWeight * gain;
+            const recencyWeight = Math.exp((-Math.LN2 * index) / halfLife);
+
+            report.proposedAdjustments?.forEach((adj) => {
+                if (adj.algo && Object.prototype.hasOwnProperty.call(geneForensicDelta, adj.algo)) {
+                    const delta = Number.isFinite(adj.proposedWeightChange) ? adj.proposedWeightChange : 0;
+                    geneForensicDelta[adj.algo] += delta * recencyWeight * gain;
                 }
             });
-            
-            report.nearMisses?.forEach((nm: any) => {
-                if (nm.actual >= 1 && nm.actual <= MAX_NUM) {
-                    epsilonVector[nm.actual] += 30.0 * recencyWeight * gain;
-                    const left = nm.actual > 1 ? nm.actual - 1 : MAX_NUM;
-                    const right = nm.actual < MAX_NUM ? nm.actual + 1 : 1;
-                    epsilonVector[left] += 12.0 * recencyWeight * gain;
-                    epsilonVector[right] += 12.0 * recencyWeight * gain;
-                }
-            });
-            
-            report.algorithmicDrift?.forEach((drift: any) => {
-                const driftScore = drift.driftScore || 0;
-                const driftActivation = sigmoid(0.2 * (driftScore - 15.0));
-                for (let i = 1; i <= MAX_NUM; i++) {
-                    const deterministicGain = (1.0 + sigmoid(driftScore - 10.0));
-                    const correction = driftActivation * deterministicGain * recencyWeight * gain;
-                    if (drift.direction === 'underestimating') epsilonVector[i] += correction;
-                    else if (drift.direction === 'overestimating') epsilonVector[i] -= correction * 0.5;
+
+            report.algorithmicDrift?.forEach((drift) => {
+                if (drift.algo && Object.prototype.hasOwnProperty.call(geneForensicDelta, drift.algo)) {
+                    const driftScore = Number.isFinite(drift.driftScore) ? Math.abs(drift.driftScore) : 0;
+                    const normalizedIntensity = Math.tanh(driftScore / 100.0);
+                    const signedDelta = drift.direction === 'underestimating'
+                        ? normalizedIntensity
+                        : -normalizedIntensity;
+                    geneForensicDelta[drift.algo] += signedDelta * recencyWeight * gain;
                 }
             });
         });
     } catch (e) {
         console.error("Forensic integration failed", e);
+    }
+
+    const forensicGeneWeights: Record<string, number> = {};
+    let totalForensicGeneWeight = 0;
+    allAlgoKeys.forEach((k) => {
+        const baseW = Math.max(0, weights[k] ?? 0);
+        if (baseW <= 0) {
+            forensicGeneWeights[k] = 0;
+            return;
+        }
+        const modulation = 2.0 * sigmoid(geneForensicDelta[k]);
+        const modulatedW = baseW * modulation;
+        forensicGeneWeights[k] = modulatedW;
+        totalForensicGeneWeight += modulatedW;
+    });
+
+    const blendAlpha = isolatedReportsCount > 0 && totalForensicGeneWeight > 1e-9
+        ? Math.tanh((opts.forensicGain * isolatedReportsCount) / 10.0) * 0.5
+        : 0.0;
+
+    for (let i = 1; i <= MAX_NUM; i++) {
+        let forensicProj = 0;
+        if (totalForensicGeneWeight > 1e-9) {
+            allAlgoKeys.forEach((k) => {
+                const fw = forensicGeneWeights[k] / totalForensicGeneWeight;
+                if (fw > 0) {
+                    forensicProj += stdVectors[k][i] * fw;
+                }
+            });
+        } else {
+            forensicProj = normalizedVector[i];
+        }
+        epsilonVector[i] = normalizedVector[i] * (1.0 - blendAlpha) + forensicProj * blendAlpha;
     }
 
     const normEpsilon = normalizeVector(epsilonVector);
@@ -601,31 +624,32 @@ export async function generatePlatinumPredictionCore(
     scenarioDrafts.push({
         id: 'epsilon',
         name: 'Epsilon Forensic',
-        description: 'Adaptation Agentique & Forensic. Corrige la dérive de l\'ADN algorithmique sur les cycles récents.',
+        description: 'Adaptation génomique isolée au tirage : réajuste continûment les gènes AlgoKey selon les dérives mesurées.',
         numbers: epsilonNumbers,
         relativeIndex: epsilonIndex,
         color: '#8b5cf6',
         genomicProfile: {
-            focus: 'Correction agentique médico-légale et compensation des dérives',
+            focus: 'Repondération causale des gènes AlgoKey par dérives post-mortem',
             entropyRegimeAdaptive: false,
             macroFingerprint: computeScenarioMacroFingerprint(epsilonNumbers)
         }
     });
 
-    // SCÉNARIO ZETA : ZETA ADVERSARIAL (Exploitation des gènes contre-cycliques en régime de haute entropie & Anti-Consensus)
+    // SCÉNARIO ZETA : ZETA ADVERSARIAL (Gènes contre-cycliques purs en haute entropie & Anti-Consensus)
     const zetaVector = new Float64Array(MAX_NUM + 1);
     const { mean: meanNorm, stdDev: stdNorm } = statsVector;
     
-    // Inverse temperature thermodynamique dérivée de l'entropie de Shannon du vecteur de consensus
+    // Température inverse thermodynamique dérivée de l'entropie de Shannon du vecteur de consensus
     const inverseTempBeta = (1.0 / (stdNorm || 1.0)) * (1.0 + Math.tanh(2.5 * (entropyScore - 0.5)));
     const entropyModulator = 1.0 + Math.tanh(2.0 * Math.max(0, entropyScore - 0.40));
     const meanGapVal = statsGap.mean || (MAX_NUM / 5.0);
+    const stdShadowGene = stdVectors[AlgoKey.SHADOW_PROBABILITY];
 
     for (let i = 1; i <= MAX_NUM; i++) {
         const zCons = (normalizedVector[i] - meanNorm) / (stdNorm || 1.0);
         
-        // 1. Inversion continue de Boltzmann tempérée par l'entropie
-        const boltzmannAntiConsensus = safeExp(-inverseTempBeta * zCons * (1.0 - 0.4 * entropyScore)) * entropyModulator;
+        // 1. Inversion continue de Boltzmann bornée et tempérée par l'entropie
+        const boltzmannAntiConsensus = sigmoid(-inverseTempBeta * zCons * (1.0 - 0.4 * entropyScore)) * entropyModulator;
         
         // 2. Projection en sous-espace orthogonal (résonance spectrale/fractale cachée vs consensus fréquence/markov)
         const orthogonalSignal = ((stdSpectral[i] + stdFractal[i] + stdSpatial[i]) / 3.0) - ((stdFreq[i] + stdMarkov[i]) / 2.0);
@@ -633,18 +657,17 @@ export async function generatePlatinumPredictionCore(
         
         // 3. Restitution contre-cyclique continue des écarts
         const zGap = (normalizedGap[i] - statsGap.mean) / (statsGap.stdDev || 1.0);
-        const counterCyclicRestoration = sigmoid(1.5 * zGap);
+        const counterCyclicRestoration = sigmoid(zGap);
         
-        // 4. Affinité d'ombre (Shadow affinity continue)
-        const affVal = (dnaAffinity[i] ?? 50) / 100.0;
-        const shadowAffinity = safeExp(-1.5 * affVal);
+        // 4. Gène officiel SHADOW_PROBABILITY (mode gènes purs, sans tamis ADN)
+        const shadowGene = (stdShadowGene[i] ?? 50.0) / 100.0;
 
         // 5. Amortissement harmonique de second ordre ζ (Inertie du système)
         const currentGap = localFeatures.gapsMap[i] || 0;
         const dampingPhase = (currentGap / (meanGapVal + Number.EPSILON)) * Math.PI;
-        const harmonicDampingZeta = safeExp(-entropyScore * (currentGap / (meanGapVal + Number.EPSILON))) * (1.0 + Math.cos(dampingPhase));
+        const harmonicDampingZeta = safeExp(-entropyScore * (currentGap / (meanGapVal + Number.EPSILON))) * (1.0 + Math.cos(dampingPhase)) * 0.5;
         
-        zetaVector[i] = (boltzmannAntiConsensus * 1.4) + (orthogonalResonance * 1.1) + (counterCyclicRestoration * 1.0) + (shadowAffinity * 0.8) + (harmonicDampingZeta * 0.7);
+        zetaVector[i] = (boltzmannAntiConsensus + orthogonalResonance + counterCyclicRestoration + shadowGene + harmonicDampingZeta) / 5.0;
     }
 
     const normZeta = normalizeVector(zetaVector);
@@ -730,7 +753,7 @@ export async function generatePlatinumPredictionCore(
         regime,
         entropy: entropyScore,
         dnaSieveInfo: {
-            active: true,
+            active: false,
             dominantAlgos,
             dnaConcordanceMean,
             sieveIntensityPercent,
@@ -801,7 +824,7 @@ export const performPlatinumAudit = (
     const verdict = bestHits >= 3
         ? "Succès Majeur (≥3)"
         : bestHits === 2
-        ? "Alignement Supérieur au Hasard (2)"
+        ? "Coïncidence Non Significative (2 hits — ~13% sur 6 grilles au hasard)"
         : bestHits === 1
         ? "Bruit de Fond Indiscernable (1 hit attendu à 83% au hasard)"
         : "Divergence Complète (0)";

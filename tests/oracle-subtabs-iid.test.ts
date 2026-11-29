@@ -98,6 +98,16 @@ describe('Audit des 5 Sous-Onglets de l\'Oracle — Validation sur Bruit i.i.d.'
       expect(auditZeroHit.syncScore).toBe(0);
       expect(auditZeroHit.verdict).toContain('Divergence Complète');
 
+      // 2 hits (~13.3% sur 6 grilles sous hasard pur — pas d'alignement supérieur revendiqué)
+      const auditTwoHits = performPlatinumAudit(mockResult, {
+        id: 'draw-2h',
+        drawName: 'NATIONAL',
+        date: '2026-01-02',
+        gagnants: [10, 20, 80, 81, 82],
+      } as DrawResult);
+      expect(auditTwoHits.bestScore).toBe(2);
+      expect(auditTwoHits.verdict).toContain('Coïncidence Non Significative');
+
       // 3 hits (statistiquement significatif, p < 0.01)
       const auditThreeHits = performPlatinumAudit(mockResult, {
         id: 'draw-3',
@@ -116,12 +126,71 @@ describe('Audit des 5 Sous-Onglets de l\'Oracle — Validation sur Bruit i.i.d.'
       const res1 = await generatePlatinumPredictionCore('NATIONAL', dummyHistory);
       const res2 = await generatePlatinumPredictionCore('NATIONAL', dummyHistory);
 
-      // Déterminisme strict
+      // Déterminisme strict & télémétrie tamis ADN en lecture seule
       expect(res1.id).toBe(res2.id);
       expect(res1.id).toMatch(/^platinum_pred_/);
       expect(res1.id).not.toContain('NaN');
       expect(res1.scenarios.length).toBe(6);
       expect(res1.scenarios[0].numbers).toEqual(res2.scenarios[0].numbers);
+      expect(res1.dnaSieveInfo?.active).toBe(false);
+      expect(res1.dnaSieveInfo?.sieveIntensityPercent).toBe(0);
+    });
+
+    it('Epsilon Forensic isole strictement les rapports au tirage actif et ignore les near-misses ±1', async () => {
+      const dummyHistory = generateIidHistory(20);
+
+      const baseline = await generatePlatinumPredictionCore(
+        'NATIONAL',
+        dummyHistory,
+        undefined,
+        null,
+        null,
+        undefined,
+        undefined,
+        20,
+        false,
+        []
+      );
+
+      const pollutedReports = [
+        // Rapport étranger (ESPOIR) à ignorer complètement
+        {
+          id: 'foreign-espoir',
+          drawName: 'ESPOIR',
+          date: '2026-01-19',
+          matches: [],
+          missedOpportunities: [{ number: 77, algo: 'frequency', score: 90 } as any],
+          scoreDivergence: [],
+          proposedAdjustments: [{ algo: 'frequency', proposedWeightChange: 0.4, reason: 'foreign' }],
+        },
+        // Rapport NATIONAL contenant uniquement des near-misses ±1 sans dérive génomique
+        {
+          id: 'nat-nearmiss',
+          drawName: 'NATIONAL',
+          date: '2026-01-20',
+          matches: [],
+          missedOpportunities: [{ number: 88, algo: 'bayes', score: 85 } as any],
+          nearMisses: [{ predicted: 41, actual: 42, distance: 1 }],
+          scoreDivergence: [],
+        },
+      ] as any;
+
+      const withPolluted = await generatePlatinumPredictionCore(
+        'NATIONAL',
+        dummyHistory,
+        undefined,
+        null,
+        null,
+        undefined,
+        undefined,
+        20,
+        false,
+        pollutedReports
+      );
+
+      const epsBase = baseline.scenarios.find(s => s.id === 'epsilon');
+      const epsPolluted = withPolluted.scenarios.find(s => s.id === 'epsilon');
+      expect(epsBase?.numbers).toEqual(epsPolluted?.numbers);
     });
   });
 

@@ -112,13 +112,7 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
 
   const canApplyOptimizedWeights = useMemo(() => {
     if (!optimizationResult) return false;
-    if (!optimizationResult.isValidationAvailable) return false;
-    if ((optimizationResult.validationSampleCount ?? 0) <= 0) return false;
-    if (optimizationResult.bestEpoch <= 0) return false;
-    const vInit = optimizationResult.validationLossInitial;
-    const vFinal = optimizationResult.validationLossFinal;
-    if (vInit === undefined || vFinal === undefined) return false;
-    return vFinal < vInit - 1e-6;
+    return Boolean(optimizationResult.validationPassesStatisticalGate);
   }, [optimizationResult]);
 
   // Application des poids optimisés via la passerelle unifiée (dérive, version ADN, audit)
@@ -128,7 +122,9 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
       showToast(
         !optimizationResult.isValidationAvailable
           ? "Application bloquée : échantillon de validation insuffisant (< 4 tirages)."
-          : "Application bloquée : la perte de validation hors-échantillon n'a pas diminué.",
+          : (optimizationResult.validationSampleCount ?? 0) < 6
+          ? "Application bloquée : puissance OOS insuffisante (minimum 6 tirages de validation requis)."
+          : "Application bloquée : amélioration OOS non significative (Brier/LogLoss ou test de permutation p > 0.10).",
         "info"
       );
       return;
@@ -253,8 +249,8 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
                   !optimizationResult.isValidationAvailable
                     ? "Validation indisponible (< 4 tirages)"
                     : !canApplyOptimizedWeights
-                    ? "Bloqué : la perte de validation hors-échantillon n'a pas diminué"
-                    : "Appliquer les poids retenus au meilleur point de contrôle de validation"
+                    ? `Bloqué : validation OOS non significative (N=${optimizationResult.validationSampleCount ?? 0}, p=${optimizationResult.validationPValue?.toFixed(3) ?? "1.000"})`
+                    : "Appliquer les poids validés hors-échantillon (test de permutation & Brier)"
                 }
                 className={`px-4 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all shadow-lg ${
                   canApplyOptimizedWeights
@@ -420,15 +416,23 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
             </div>
 
             <div className="p-4 bg-slate-900/60 rounded-2xl border border-white/10 flex flex-col justify-between">
-              <span className="text-[10px] font-black uppercase text-slate-400">Split Walk-Forward</span>
+              <span className="text-[10px] font-black uppercase text-slate-400">Split Walk-Forward & Brier OOS</span>
               <div className="flex items-baseline gap-1.5 mt-1">
                 <span className="text-2xl font-black font-mono text-indigo-400">
                   {optimizationResult.trainingSampleCount ?? optimizationResult.batchSize}
                 </span>
                 <span className="text-[10px] font-mono text-slate-400">
                   train / {optimizationResult.validationSampleCount ?? 0} val
+                  {optimizationResult.validationPValue !== undefined
+                    ? ` · p=${optimizationResult.validationPValue.toFixed(3)}`
+                    : ""}
                 </span>
               </div>
+              {optimizationResult.validationBrierFinal !== undefined && (
+                <span className="text-[10px] font-mono text-slate-400 mt-0.5">
+                  Brier OOS : {optimizationResult.validationBrierInitial?.toFixed(5)} → {optimizationResult.validationBrierFinal.toFixed(5)}
+                </span>
+              )}
             </div>
 
             <div className="p-4 bg-slate-900/60 rounded-2xl border border-white/10 flex flex-col justify-between">
@@ -447,7 +451,7 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
               <div className="flex items-center gap-2">
                 <TrendingDown size={16} className="text-cyan-400" />
                 <h3 className="text-xs font-black uppercase tracking-wider text-white">
-                  Courbe de Convergence de Perte Cross-Entropy
+                  Courbe de Convergence Log-Loss 5/90 Multi-Labels
                 </h3>
               </div>
               <span className="text-[10px] font-mono text-slate-400">

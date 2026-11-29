@@ -12,6 +12,7 @@ import { audioEngine } from '../utils/audioEngine';
 
 import { packHistory } from '../services/workers/zeroCopy';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
+import { normalizeDrawName } from '../constants';
 import { Prediction } from '../types';
 import { AlgoWeights } from '../types';
 
@@ -57,7 +58,7 @@ export const usePredictionGenerator = (drawName: string) => {
 
     const isIsolated = useMemo(() => {
         if (!drawName) return false;
-        if (storeDrawName && storeDrawName !== drawName) {
+        if (storeDrawName && normalizeDrawName(storeDrawName) !== normalizeDrawName(drawName)) {
             return false;
         }
         return true;
@@ -160,17 +161,29 @@ export const usePredictionGenerator = (drawName: string) => {
     useEffect(() => {
         let isMounted = true;
         const currentPred = useNexusStore.getState().lastPrediction;
-        
+        const predMismatched =
+            !currentPred ||
+            (Boolean(currentPred.drawName) &&
+                normalizeDrawName(currentPred.drawName!) !== normalizeDrawName(drawName));
+
         // Ne réinitialiser que si la prédiction active ne correspond pas au tirage courant
-        if (!currentPred || currentPred.drawName !== drawName) {
+        if (predMismatched) {
             lastInferenceStateRef.current = null;
+            if (currentPred) {
+                setLastPrediction(null);
+            }
 
             // Chargement instantané de la dernière prédiction en cache local (Offline Fallback & Restauration Instantanée)
             if (drawName) {
                 getLatestPredictionForDraw(drawName).then((cached) => {
-                    if (isMounted && cached) {
+                    if (!isMounted) return;
+                    const activeStoreDraw = useNexusStore.getState().drawName;
+                    if (activeStoreDraw && normalizeDrawName(activeStoreDraw) !== normalizeDrawName(drawName)) {
+                        return;
+                    }
+                    if (cached && (!cached.drawName || normalizeDrawName(cached.drawName) === normalizeDrawName(drawName))) {
                         setLastPrediction(cached);
-                    } else if (isMounted && (!currentPred || currentPred.drawName !== drawName)) {
+                    } else {
                         setLastPrediction(null);
                     }
                 }).catch(e => {
@@ -288,7 +301,10 @@ export const usePredictionGenerator = (drawName: string) => {
                 'optimal_selection'
             );
             
-            setLastPrediction(res);
+            const activeStoreDraw = useNexusStore.getState().drawName;
+            if (!activeStoreDraw || normalizeDrawName(activeStoreDraw) === normalizeDrawName(drawName)) {
+                setLastPrediction(res);
+            }
             
             try {
                 await savePredictionToHistory(drawName, res, undefined, metrics, activeHistory);
@@ -392,7 +408,10 @@ export const usePredictionGenerator = (drawName: string) => {
                 }, [packed.historyBuffer]);
             });
 
-            setLastPrediction(aggregatedPred);
+            const activeStoreDraw = useNexusStore.getState().drawName;
+            if (!activeStoreDraw || normalizeDrawName(activeStoreDraw) === normalizeDrawName(drawName)) {
+                setLastPrediction(aggregatedPred);
+            }
             
             try {
                 await savePredictionToHistory(drawName, aggregatedPred, undefined, metrics, activeHistory);

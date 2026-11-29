@@ -18,6 +18,7 @@ import {
   NeuralFeedbackLog,
 } from "../types";
 import { getNextScheduledDraw, fetchResults, syncHistoryToRustStore } from "../services/lotteryService";
+import { normalizeDrawName } from "../constants";
 import {
   getAlgoWeights,
   saveAlgoWeights,
@@ -40,6 +41,7 @@ interface NexusState {
   globalWeights: AlgoWeights;
   isForensicOptimized: boolean;
   isAutonomousAgentActive: boolean;
+  lastProcessedAutonomousDrawByDraw: Record<string, string>;
   agentLogs: {
     id: string;
     timestamp: Date;
@@ -89,6 +91,7 @@ interface NexusState {
   setGlobalWeights: (weights: AlgoWeights, targetDrawName?: string) => void;
   setForensicOptimized: (opt: boolean) => void;
   setAutonomousAgentActive: (active: boolean) => void;
+  markAutonomousDrawProcessed: (drawName: string, signature: string) => void;
   addAgentLog: (log: {
     id: string;
     timestamp: Date;
@@ -141,6 +144,7 @@ export const useNexusStore = create<NexusState>()(
       globalWeights: {} as AlgoWeights, // Will be initialized by initialize or getAlgoWeights
       isForensicOptimized: false,
       isAutonomousAgentActive: typeof window !== "undefined" && window.localStorage && window.localStorage.getItem("nexus_enable_bg_autolearn") === "true" ? true : false,
+      lastProcessedAutonomousDrawByDraw: {},
       useSpatioTemporalHawkes: false,
       agentLogs: [],
       neuralFeedbackLogs: [],
@@ -279,14 +283,34 @@ export const useNexusStore = create<NexusState>()(
       },
 
       setDrawName: (name) => {
-        set({ drawName: name, currentDrawName: name });
+        const prevDraw = get().drawName;
+        const currentPred = get().lastPrediction;
+        const drawChanged = normalizeDrawName(name) !== normalizeDrawName(prevDraw);
+        const predMismatched =
+          Boolean(currentPred?.drawName) &&
+          normalizeDrawName(currentPred!.drawName!) !== normalizeDrawName(name);
+        set({
+          drawName: name,
+          currentDrawName: name,
+          ...(drawChanged || predMismatched ? { lastPrediction: null } : {}),
+        });
         if (name) {
           getAlgoWeights(name).then((weights) => {
-            if (get().drawName === name) {
+            if (normalizeDrawName(get().drawName) === normalizeDrawName(name)) {
               set({ globalWeights: weights });
             }
           }).catch(() => {});
         }
+      },
+      markAutonomousDrawProcessed: (name, signature) => {
+        const normalized = (name || "").trim().toUpperCase();
+        if (!normalized || !signature) return;
+        set((state) => ({
+          lastProcessedAutonomousDrawByDraw: {
+            ...state.lastProcessedAutonomousDrawByDraw,
+            [normalized]: signature,
+          },
+        }));
       },
       setInspectingNumber: (num) => set({ inspectingNumber: num }),
       setHoveredNumber: (num) => set({ hoveredNumber: num }),
@@ -373,7 +397,18 @@ export const useNexusStore = create<NexusState>()(
       },
       setForcedOutsiderCount: (count) =>
         set({ forcedOutsiderCount: Math.max(0, Math.min(5, Math.round(count))) }),
-      setLastPrediction: (pred) => set({ lastPrediction: pred }),
+      setLastPrediction: (pred) => {
+        if (pred && pred.drawName) {
+          const activeDraw = get().drawName;
+          if (
+            activeDraw &&
+            normalizeDrawName(pred.drawName) !== normalizeDrawName(activeDraw)
+          ) {
+            return;
+          }
+        }
+        set({ lastPrediction: pred });
+      },
       setSmartInsights: (insights) => set({ smartInsights: insights }),
       setCalibration: (cal) => set({ calibration: cal }),
       setEmpiricalCalibration: (cal) => set({ empiricalCalibration: cal }),
@@ -395,7 +430,18 @@ export const useNexusStore = create<NexusState>()(
       setLoading: (loading) => set({ loading }),
 
       refreshData: async (name, force) => {
-        set({ loading: true, drawName: name, currentDrawName: name });
+        const prevDraw = get().drawName;
+        const currentPred = get().lastPrediction;
+        const drawChanged = normalizeDrawName(name) !== normalizeDrawName(prevDraw);
+        const predMismatched =
+          Boolean(currentPred?.drawName) &&
+          normalizeDrawName(currentPred!.drawName!) !== normalizeDrawName(name);
+        set({
+          loading: true,
+          drawName: name,
+          currentDrawName: name,
+          ...(drawChanged || predMismatched ? { lastPrediction: null } : {}),
+        });
         try {
           const { data } = await fetchResults(name, force);
           const historyData = data || [];
@@ -482,6 +528,7 @@ export const useNexusStore = create<NexusState>()(
         interDrawMatrixScope: state.interDrawMatrixScope,
         activeStrategicPosture: state.activeStrategicPosture,
         forcedOutsiderCount: state.forcedOutsiderCount,
+        lastProcessedAutonomousDrawByDraw: state.lastProcessedAutonomousDrawByDraw,
       }),
       storage:
         typeof window !== "undefined"
@@ -509,6 +556,8 @@ export const useNexusIsFocusMode = () => useNexusStore((s) => s.isFocusMode);
 export const useNexusGlobalWeights = () => useNexusStore((s) => s.globalWeights);
 export const useNexusIsForensicOptimized = () => useNexusStore((s) => s.isForensicOptimized);
 export const useNexusIsAutonomousAgentActive = () => useNexusStore((s) => s.isAutonomousAgentActive);
+export const useNexusLastProcessedAutonomousDraws = () =>
+  useNexusStore((s) => s.lastProcessedAutonomousDrawByDraw);
 export const useNexusAgentLogs = () => useNexusStore((s) => s.agentLogs);
 export const useNexusNeuralFeedbackLogs = () => useNexusStore((s) => s.neuralFeedbackLogs);
 export const useNexusVocalContext = () => useNexusStore((s) => s.vocalContext);
@@ -552,6 +601,7 @@ export const useNexusActions = () =>
     setGlobalWeights: s.setGlobalWeights,
     setForensicOptimized: s.setForensicOptimized,
     setAutonomousAgentActive: s.setAutonomousAgentActive,
+    markAutonomousDrawProcessed: s.markAutonomousDrawProcessed,
     addAgentLog: s.addAgentLog,
     addNeuralFeedbackLogs: s.addNeuralFeedbackLogs,
     setVocalContext: s.setVocalContext,

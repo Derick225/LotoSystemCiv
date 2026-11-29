@@ -1335,7 +1335,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
     }
   }
   const epistaticCoherenceScore = parseFloat(
-    Math.max(0, Math.min(100, 50 + 50 * Math.tanh(weightedEpistasisSum * K * 2.0))).toFixed(1)
+    Math.max(0, Math.min(100, 100 * Math.tanh(Math.max(0, weightedEpistasisSum) * K * 2.0))).toFixed(1)
   );
 
   const finalDriftMetrics = calculateWeightDriftMetrics(initialWeights, optimizedWeights);
@@ -1823,7 +1823,7 @@ function computeStepLogLoss(probs90: Float64Array, actualSet: Set<number>): numb
  * - Évalue Hedge + Fixed-Share en parallèle
  * - Tranche le verdict par test de permutation apparié exact (N <= 20) / Monte-Carlo seedé (N > 20)
  */
-export async function evaluateDnaGeneSequencerWalkForward(input: {
+export interface DnaGeneWalkForwardInput {
   drawName: string;
   history: DrawResult[];
   currentWeights?: AlgoWeights;
@@ -1831,7 +1831,18 @@ export async function evaluateDnaGeneSequencerWalkForward(input: {
   autopsyReports?: ClosedLoopAutopsyReport[];
   dnaLineage?: ModelDnaRecord[];
   maxSteps?: number;
-}): Promise<DnaGeneWalkForwardResult> {
+  useWorker?: boolean;
+}
+
+export async function evaluateDnaGeneSequencerWalkForward(
+  input: DnaGeneWalkForwardInput
+): Promise<DnaGeneWalkForwardResult> {
+  return evaluateDnaGeneSequencerWalkForwardCore(input);
+}
+
+export async function evaluateDnaGeneSequencerWalkForwardCore(
+  input: DnaGeneWalkForwardInput
+): Promise<DnaGeneWalkForwardResult> {
   const {
     drawName,
     history: rawHistory,
@@ -2449,34 +2460,24 @@ export async function evaluateDnaGeneSequencerWalkForward(input: {
   };
 
   // Verdict STATISTIQUE avec correction de multiplicité de Bonferroni sur m = 2 tests appariés (hits & Brier) :
-  // α_corr = 0.05 / 2 = 0.025 => requiert N >= 6 (1/2^6 = 0.0156 <= 0.025) pour déclarer une surperformance.
+  // α_corr = 0.05 / 2 = 0.025 ; requiert N >= 10 pas OOS et cohérence jointe hits / calibration probabiliste (Brier & LogLoss).
   const alphaBonferroni = 0.05 / 2;
+  const minVerdictDraws = 10;
+  const hitsWin =
+    permutationTest.ciLower95 > 0 && permutationTest.pValueOneSidedPositive <= alphaBonferroni;
+  const hitsLose =
+    permutationTest.ciUpper95 < 0 && permutationTest.pValueTwoSided <= alphaBonferroni;
+  const brierWin =
+    brierPermutationTest.ciLower95 > 0 && brierPermutationTest.pValueOneSidedPositive <= alphaBonferroni;
+  const brierLose =
+    brierPermutationTest.ciUpper95 < 0 && brierPermutationTest.pValueTwoSided <= alphaBonferroni;
+  const probNonRegressing =
+    brierSkillScoreVsBaseline >= -1e-4 && logLossSkillScoreVsBaseline >= -1e-4;
+
   let verdict: DnaGeneWalkForwardVerdict = 'PARITY_WITH_BASELINE';
-  if (
-    N >= 6 &&
-    permutationTest.ciLower95 > 0 &&
-    permutationTest.pValueOneSidedPositive <= alphaBonferroni
-  ) {
+  if (N >= minVerdictDraws && ((hitsWin && probNonRegressing) || (brierWin && deltaMeanHitsTop5 >= -1e-6))) {
     verdict = 'OUTPERFORMS_BASELINE';
-  } else if (
-    N >= 6 &&
-    permutationTest.ciUpper95 < 0 &&
-    permutationTest.pValueTwoSided <= alphaBonferroni
-  ) {
-    verdict = 'UNDERPERFORMS_BASELINE';
-  } else if (
-    N >= 6 &&
-    Math.abs(deltaMeanHitsTop5) <= 1e-6 &&
-    brierPermutationTest.ciLower95 > 0 &&
-    brierPermutationTest.pValueOneSidedPositive <= alphaBonferroni
-  ) {
-    verdict = 'OUTPERFORMS_BASELINE';
-  } else if (
-    N >= 6 &&
-    Math.abs(deltaMeanHitsTop5) <= 1e-6 &&
-    brierPermutationTest.ciUpper95 < 0 &&
-    brierPermutationTest.pValueTwoSided <= alphaBonferroni
-  ) {
+  } else if (N >= minVerdictDraws && (hitsLose || brierLose)) {
     verdict = 'UNDERPERFORMS_BASELINE';
   }
 

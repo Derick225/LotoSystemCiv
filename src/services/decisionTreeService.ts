@@ -4,7 +4,7 @@ import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { packMatrix, packArray } from './workers/zeroCopy';
 import { calculateDnaSieveWeights } from './temporalAnalysisService';
 import { getAlgoWeights } from './prediction/weightsManager';
-import type { AlgoWeights } from '../shared/prediction.types';
+import { AlgoKey, DEFAULT_ALGO_WEIGHTS, type AlgoWeights } from '../shared/prediction.types';
 import { LCG } from '../utils/mathUtils';
 import { getMirrorNumber, getComplement90 } from '../config/networks';
 
@@ -650,13 +650,16 @@ export const runDecisionForest = async (
         return;
       }
 
-      // Calcul du Tamis de l'ADN Algorithmique Actuel (Tamis ADN Actif - ZÉRO NOMBRE MAGIQUE, CONTINU & DÉTERMINISTE)
-      const dnaReport = calculateDnaSieveWeights(history, resolvedWeights, inferredDrawName || undefined);
-      const { multipliers: dnaMultipliers, affinityPercent: dnaAffinity, dominantAlgos, stdDevDna, meanDna } = dnaReport;
-
-      // Intensité du tamisage différentiable continu basée sur le SNR de l'ADN
-      const snrDna = (stdDevDna || 0.1) / (meanDna || 1.0);
-      const dynamicSieveIntensity = 2.0 * (1.0 / (1.0 + Math.exp(-snrDna * Math.PI)) - 0.5);
+      // Télémétrie ADN en lecture seule (zéro altération des scores, strictement isolée au tirage choisi)
+      const baseForestWeights: AlgoWeights = resolvedWeights && Object.keys(resolvedWeights).length > 0
+        ? resolvedWeights
+        : DEFAULT_ALGO_WEIGHTS;
+      const dnaReport = calculateDnaSieveWeights(
+        history,
+        { ...baseForestWeights, [AlgoKey.INTER_DRAW_RESONANCE]: 0 },
+        inferredDrawName || undefined
+      );
+      const { affinityPercent: dnaAffinity, dominantAlgos } = dnaReport;
 
       // Calcul des distances de Mahalanobis pour le Mode Ombre
       const mahalanobisMap = computeMahalanobisDistances(candidates, dataset);
@@ -666,32 +669,19 @@ export const runDecisionForest = async (
         const cand = candidates.find(c => c.number === num);
         const mDist = mahalanobisMap[num] || 0;
         const rawScore = Math.round(v.score);
-        const dnaMult = dnaMultipliers[num] ?? 1.0;
         const dnaAff = dnaAffinity[num] ?? 50.0;
-
-        // Tamisage différentiable continu par l'ADN algorithmique du moment
-        // Modulation continue dérivée du SNR de l'ADN sans seuil arbitraire :
-        const sievedScore = Math.max(
-          0,
-          Math.min(
-            100,
-            Math.round(rawScore * ((1.0 - dynamicSieveIntensity * 0.6) + dynamicSieveIntensity * 0.6 * dnaMult))
-          )
-        );
-        // Activation douce probabiliste pour l'affichage visuel
-        const dominanceProbability = 1.0 / (1.0 + Math.exp(-Math.PI * (dnaMult - 1.0)));
-        const isDnaBoosted = dominanceProbability > 0.55;
+        const pureScore = Math.max(0, Math.min(100, rawScore));
 
         // Génération du chemin de décision sur l'arbre primaire
         const pathTrace = buildTreeDecisionPath(primaryTree, cand ? cand.features : [], activeFeatures);
 
         return {
           candidate: num,
-          score: sievedScore,
+          score: pureScore,
           rawScore,
           dnaAffinity: Math.round(dnaAff),
-          dnaMultiplier: parseFloat(dnaMult.toFixed(2)),
-          isDnaBoosted,
+          dnaMultiplier: 1.0,
+          isDnaBoosted: false,
           votes: { temporal: Math.round(mDist * 10), spatial: 0, structural: 0 },
           decisionPath: pathTrace,
           features: { 
@@ -726,11 +716,7 @@ export const runDecisionForest = async (
           baseAffinity = (1.0 / (1.0 + Math.exp(-0.5 * zScore))) * (1.0 + Math.log1p(mDist)); 
         }
 
-        const dnaMult = v.dnaMultiplier ?? 1.0;
-        // Tamisage de l'affinité de classement par l'ADN algorithmique
-        const sievedAffinity = baseAffinity * ((1.0 - dynamicSieveIntensity * 0.6) + dynamicSieveIntensity * 0.6 * dnaMult);
-
-        return { vote: v, affinity: sievedAffinity };
+        return { vote: v, affinity: baseAffinity };
       });
 
       const sortedByAffinity = affinityArray
@@ -763,16 +749,15 @@ export const runDecisionForest = async (
         sumDnaAffinity += dnaAffinity[n] ?? 50;
       }
       const dnaConcordanceMean = Math.round(sumDnaAffinity / 90);
-      const sieveIntensityPercent = Math.round(dynamicSieveIntensity * 100);
 
       resolve({ 
         votes: sortedByAffinity.slice(0, 20), 
         dataset: formattedDataset,
         dnaSieveInfo: {
-          active: true,
+          active: false,
           dominantAlgos,
           dnaConcordanceMean,
-          sieveIntensityPercent,
+          sieveIntensityPercent: 0,
           entropyBits: dnaReport.entropyBits
         }
       });    

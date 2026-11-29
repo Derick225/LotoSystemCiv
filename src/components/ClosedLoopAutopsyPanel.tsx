@@ -202,13 +202,20 @@ export const ClosedLoopAutopsyPanel: React.FC<{ drawName: string }> = ({
         globalWeights
       );
       setLastAdjustmentResult(result);
-      setGlobalWeights(result.optimizedWeights, drawName);
-      setApplied(true);
-      showToast(
-        `ADN Recalibré ! Nouvelle version ${result.dnaRecord.version} enregistrée`,
-        "success"
-      );
-      audioEngine.play("success");
+      if (result.idempotentHit) {
+        showToast(
+          `Tirage du ${result.targetDrawDate} déjà traité (idempotence active) — poids conservés.`,
+          "info"
+        );
+      } else {
+        setGlobalWeights(result.optimizedWeights, drawName);
+        setApplied(true);
+        showToast(
+          `ADN Recalibré ! Nouvelle version ${result.dnaRecord.version} enregistrée`,
+          "success"
+        );
+        audioEngine.play("success");
+      }
     } catch (e: any) {
       showToast(e?.message || "Erreur lors de l'application de la correction", "error");
     } finally {

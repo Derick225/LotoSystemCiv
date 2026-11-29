@@ -16,7 +16,6 @@ import { useToast } from "../ui/Toast";
 import { audioEngine } from "../../utils/audioEngine";
 import {
   runUnifiedDnaGeneSequencer,
-  evaluateDnaGeneSequencerWalkForward,
   evaluateNetworkWalkForward,
   CHROMOSOMAL_ARM_LABELS,
   type ChromosomalArm,
@@ -26,6 +25,7 @@ import {
   type DnaGeneWalkForwardResult,
   type NetworkWalkForwardResult,
 } from "../../services/prediction/dnaGeneSequenceService";
+import { evaluateDnaGeneSequencerWalkForwardAsync } from "../../services/prediction/epigenomeWalkForwardLauncher";
 import { getDrawNetworkId, INTER_DRAW_NETWORKS } from "../../constants";
 import { fetchResults } from "../../services/lotteryService";
 import type { DrawResult } from "../../types";
@@ -116,7 +116,7 @@ export const DnaGeneSequencerPanel: React.FC<{
     try {
       setWfLoading(true);
       audioEngine.play("scan");
-      const wf = await evaluateDnaGeneSequencerWalkForward({
+      const wf = await evaluateDnaGeneSequencerWalkForwardAsync({
         drawName,
         history,
         currentWeights: globalWeights,

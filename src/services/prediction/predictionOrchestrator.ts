@@ -182,7 +182,7 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
   const denoised = await applyPredictionDenoising(context, rescored, weights, enhancedMetrics);
   await yieldToUi();
 
-  context.onProgress?.(93, "Tamisage différentiable de l'ADN Algorithmique actif (DnaSieve)...");
+  context.onProgress?.(93, "Profilage télémétrique de l'ADN Algorithmique actif (gènes purs)...");
   const { sievedScores, dnaSieveMetrics } = applyPredictionDnaSieve(context, denoised, weights);
   await yieldToUi();
 
@@ -244,7 +244,7 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     subHistory
   );
 
-  context.onProgress?.(85, "Tamisage essentiel de l'ADN Algorithmique...");
+  context.onProgress?.(85, "Profilage de l'ADN Algorithmique (gènes purs)...");
   await yieldToUi();
   const { sievedScores, dnaSieveMetrics } = applyPredictionDnaSieve(context, baseScores, weights);
 
@@ -468,34 +468,21 @@ export const applyPredictionDnaSieve = (
   const safeStdDevDna = typeof stdDevDna === "number" && Number.isFinite(stdDevDna) ? stdDevDna : 0;
   const safeMeanDna = typeof meanDna === "number" && meanDna > 1e-9 ? meanDna : 1.0;
   const snr = safeStdDevDna / safeMeanDna;
-  
-  // Pondération dynamique (sans constantes fixes) selon la qualité du signal (SNR)
-  const signalWeight = 2.0 * (1.0 / (1.0 + Math.exp(-snr * Math.PI)) - 0.5);
-  const rawInertiaWeight = 1.0 - signalWeight;
 
-  // Modulation différentiable par la calibration d'inertie persistée du tirage (Tirage Isolation & AGENTS.md)
+  // Mode gènes purs : le tamis ADN n'altère plus les scores ni les probabilités calculés par les
+  // véritables gènes AlgoKey (zéro double-comptage, zéro distorsion post-hoc).
+  // L'inertie et la télémétrie restent exposées en lecture seule pour le Radar Macro et l'intégrité NexusEngine.
   const inertiaCalib = context.drawName
     ? getPersistedInertiaCalibration(context.drawName)
     : DEFAULT_INERTIA_CALIBRATION;
-  const dampingRatio = typeof inertiaCalib?.dampingRatio === "number" && Number.isFinite(inertiaCalib.dampingRatio)
-    ? inertiaCalib.dampingRatio
-    : 0.5;
-  const dampingModulator = Math.max(0.2, Math.min(1.8, 2.0 * dampingRatio));
-  let effectiveInertiaWeight = Math.min(1.0, Math.max(0.0, rawInertiaWeight * dampingModulator));
-  if (context.predictionStrategy === 'hybrid_inference') {
-    const boundedHistory = context.history.slice(0, context.validTemporalDepth);
-    const { excursion } = computeContinuousRegimeExcursion(boundedHistory);
-    effectiveInertiaWeight *= Math.exp(-excursion);
-  }
-  const effectiveSignalWeight = 1.0 - effectiveInertiaWeight;
+  void inertiaCalib;
 
   const sievedScores = scores.map(sn => {
     const num = sn.num;
     const dnaMult = multipliers[num] ?? 1.0;
     const dnaAff = affinityPercent[num] ?? 50.0;
     sumAffinity += dnaAff;
-    
-    // Détection douce (soft-clustering) sans seuil booléen dur
+
     const dominanceProbability = 1.0 / (1.0 + Math.exp(-Math.PI * (dnaMult - 1.0)));
     if (dominanceProbability > 0.6) elitesCount += dominanceProbability;
     else if (dominanceProbability < 0.4) shadowsCount += (1.0 - dominanceProbability);
@@ -503,13 +490,9 @@ export const applyPredictionDnaSieve = (
     multipliersRecord[num] = parseFloat(dnaMult.toFixed(3));
     affinityRecord[num] = Math.round(dnaAff);
 
-    // Tamisage différentiable continu par l'ADN algorithmique du moment modulé par l'inertie
-    const modulationFactor = effectiveInertiaWeight + effectiveSignalWeight * dnaMult;
-    const modulatedScore = sn.score * modulationFactor;
-
     return {
       ...sn,
-      score: modulatedScore,
+      score: sn.score,
       breakdown: {
         ...sn.breakdown
       }
@@ -517,8 +500,6 @@ export const applyPredictionDnaSieve = (
   });
 
   const dnaConcordanceMean = Math.round(sumAffinity / Math.max(1, scores.length));
-  
-  // Mapping continu du rapport Signal-sur-Bruit (SNR) sur [10, 100] sans seuillage
   const logisticSnr = 1.0 / (1.0 + Math.exp(-snr * Math.PI * 2.0));
   const sieveIntensitySNR = parseFloat((10.0 + 90.0 * (logisticSnr - 0.5) * 2.0).toFixed(1));
   const retentionRatePct = parseFloat(((elitesCount / 90) * 100).toFixed(1));

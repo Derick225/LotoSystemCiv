@@ -731,7 +731,7 @@ export const NexusEngine: React.FC = () => {
     let mounted = true;
     const initConfig = async () => {
       const weights = await getAlgoWeights(drawName);
-      if (mounted && useNexusStore.getState().drawName === drawName) {
+      if (mounted && normalizeDrawName(useNexusStore.getState().drawName) === normalizeDrawName(drawName)) {
         const current = useNexusStore.getState().globalWeights;
         if (JSON.stringify(current) !== JSON.stringify(weights)) {
           useNexusStore.setState({ globalWeights: weights });
@@ -826,7 +826,11 @@ export const NexusEngine: React.FC = () => {
         const currentPred = useNexusStore.getState().lastPrediction;
 
         // Génération automatique si aucune prédiction active ou si la configuration/données ont évolué
-        if (!currentPred || currentPred.drawName !== drawName || lastComputedDrawKeyRef.current !== currentDataKey) {
+        const hasMatchingCurrentPred =
+          Boolean(currentPred) &&
+          (!currentPred?.drawName ||
+            normalizeDrawName(currentPred.drawName) === normalizeDrawName(drawName));
+        if (!hasMatchingCurrentPred || lastComputedDrawKeyRef.current !== currentDataKey) {
           lastComputedDrawKeyRef.current = currentDataKey;
           const prediction = await generateMasterPrediction(
             drawName,
@@ -848,7 +852,11 @@ export const NexusEngine: React.FC = () => {
             useSpatioTemporalHawkes,
             useCloudEngine,
           );
-          if (mounted) {
+          if (
+            mounted &&
+            normalizeDrawName(useNexusStore.getState().drawName) ===
+              normalizeDrawName(drawName)
+          ) {
             const integrityReport = await verifyPredictionDnaGeneIntegrity({
               prediction,
               drawName,
@@ -921,6 +929,16 @@ export const NexusEngine: React.FC = () => {
       return;
     }
 
+    // Lors d'une transition rapide de tirage, une prédiction du tirage précédent peut subsister
+    // transitoirement dans le store avant la réévaluation : on la purge au lieu de lever une fausse alerte.
+    if (
+      lastPrediction.drawName &&
+      normalizeDrawName(lastPrediction.drawName) !== normalizeDrawName(drawName)
+    ) {
+      setLastPrediction(null);
+      return;
+    }
+
     const activeChecksum = computePredictionDnaGeneChecksum(lastPrediction);
     const verificationKey = `${drawName}|${history.length}|${lastPrediction.timestamp}|${activeChecksum.predictionChecksum}`;
     if (lastVerifiedPredictionSignatureRef.current === verificationKey) {
@@ -945,7 +963,13 @@ export const NexusEngine: React.FC = () => {
         baselineRegistry: deterministicBaselineRegistryRef.current,
       });
 
-      if (!mounted) return;
+      if (
+        !mounted ||
+        normalizeDrawName(useNexusStore.getState().drawName) !==
+          normalizeDrawName(drawName)
+      ) {
+        return;
+      }
       if (!report.valid) {
         logError(
           new AppError(
@@ -993,6 +1017,7 @@ export const NexusEngine: React.FC = () => {
     useSpatioTemporalHawkes,
     useCloudEngine,
     addAgentLog,
+    setLastPrediction,
   ]);
 
   // 4. Calibration & Forensic Automator (Dépendant de l'historique uniquement)

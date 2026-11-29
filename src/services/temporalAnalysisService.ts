@@ -2,7 +2,7 @@ import type { DrawResult, MonthStats, NumberRegularity } from '../types';
 import { calculateRegularity, calculateFractalIndex, calculateShannonEntropy } from './mathService';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { AlgoWeights, AlgoKey, DEFAULT_ALGO_WEIGHTS } from '../shared/prediction.types';
-import { calculateInterDrawVector, calculateInterDrawMonthlyCoupling } from './interDrawService';
+import { calculateInterDrawVector } from './interDrawService';
 import { drawHasMachineNumbers } from '../constants';
 
 // --- HELPERS STATISTIQUES ---
@@ -408,15 +408,11 @@ export const calculateDnaSieveWeights = (
     const halfLife = Math.max(5.0, 15.0 * (1.0 + (hurst - 0.5)));
     const decayFactor = Math.log(2.0) / halfLife;
 
-    // 1. Fréquence adaptative pondérée par déclin continu
+    // 1. Fréquence adaptative pondérée par déclin continu (strictement isolée aux gagnants)
     const freq = new Float32Array(91);
     sample.forEach((d, idx) => {
         const w = Math.exp(-decayFactor * idx);
         d.gagnants.forEach(n => { if (n >= 1 && n <= N) freq[n] += w; });
-        if (Array.isArray(d.machine)) {
-            // Couplage machine/gagnants pondéré de façon continue
-            d.machine.forEach(n => { if (n >= 1 && n <= N) freq[n] += w * 0.5; });
-        }
     });
     const maxFreq = Math.max(...Array.from(freq), 1e-6);
 
@@ -568,7 +564,10 @@ export const calculateDnaSieveWeights = (
     const dominantAlgos = activeGenesBreakdown.slice(0, 3).map(g => g.label);
 
     // 10. Calcul du vecteur d'affinité inter-tirages déterministe (Familles étanches)
-    const interDrawVec = calculateInterDrawVector(history, drawName);
+    // Isolation stricte : seul le gène INTER_DRAW_RESONANCE actif a le droit de lire le réseau.
+    const interDrawVec = (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] ?? 0) > 0
+        ? calculateInterDrawVector(history, drawName)
+        : new Float32Array(91).fill(5.0 / 90.0);
 
     // 11. Matrice de composition génomique différentiable continue
     const compositeDna = new Float32Array(91);
@@ -584,29 +583,30 @@ export const calculateDnaSieveWeights = (
         const sHawkes = hawkes[n] / maxHawkes;
         const sSpectral = spectral[n] / maxSpectral;
         const sBayes = (sFreq * 0.6 + sMarkov * 0.4);
-        const sSpatial = 1.0 / (1.0 + Math.exp(-Math.abs(n - 45.5) / 15.0));
+        // Prior spatial neutre 5/90 (aucun biais de bord |n - 45.5| sur un tirage échangeable)
+        const sSpatial = 5.0 / 90.0;
         const sFractal = 0.5 + 0.5 * Math.tanh((sFreq - 0.5) * 2.0);
         const sInterDraw = interDrawVec[n] || (5 / 90);
         const sMonthly = (sSpectral * 0.5 + sHawkes * 0.5);
 
         let geneSum = 0;
-        geneSum += (activeWeightsMap[AlgoKey.FREQUENCY] || 1.0) * sFreq;
-        geneSum += (activeWeightsMap[AlgoKey.MARKOV] || 1.0) * sMarkov;
-        geneSum += (activeWeightsMap[AlgoKey.GAPS] || 1.0) * sGap;
-        geneSum += (activeWeightsMap[AlgoKey.MOMENTUM] || 1.0) * sMom;
-        geneSum += (activeWeightsMap[AlgoKey.MACHINE_TRANSFER] || 1.0) * sMachine;
-        geneSum += (activeWeightsMap[AlgoKey.AFFINITY] || 1.0) * sAff;
-        geneSum += (activeWeightsMap[AlgoKey.TEMPORAL] || 1.0) * sHawkes;
-        geneSum += (activeWeightsMap[AlgoKey.SPECTRAL] || 1.0) * sSpectral;
-        geneSum += (activeWeightsMap[AlgoKey.BAYES] || 1.0) * sBayes;
-        geneSum += (activeWeightsMap[AlgoKey.SPATIAL] || 1.0) * sSpatial;
-        geneSum += (activeWeightsMap[AlgoKey.FRACTAL] || 1.0) * sFractal;
-        geneSum += (activeWeightsMap[AlgoKey.GAP_SEQUENCE] || 1.0) * sGap;
-        geneSum += (activeWeightsMap[AlgoKey.GAP_CADENCE] || 1.0) * sGap;
-        geneSum += (activeWeightsMap[AlgoKey.GAP_TREND] || 1.0) * sMom;
-        geneSum += (activeWeightsMap[AlgoKey.SHADOW_PROBABILITY] || 1.0) * (1.0 - sFreq);
-        geneSum += (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] || 1.0) * sInterDraw;
-        geneSum += (activeWeightsMap[AlgoKey.INTER_MONTHLY_RESONANCE] || 1.0) * sMonthly;
+        geneSum += (activeWeightsMap[AlgoKey.FREQUENCY] ?? 1.0) * sFreq;
+        geneSum += (activeWeightsMap[AlgoKey.MARKOV] ?? 1.0) * sMarkov;
+        geneSum += (activeWeightsMap[AlgoKey.GAPS] ?? 1.0) * sGap;
+        geneSum += (activeWeightsMap[AlgoKey.MOMENTUM] ?? 1.0) * sMom;
+        geneSum += (activeWeightsMap[AlgoKey.MACHINE_TRANSFER] ?? 1.0) * sMachine;
+        geneSum += (activeWeightsMap[AlgoKey.AFFINITY] ?? 1.0) * sAff;
+        geneSum += (activeWeightsMap[AlgoKey.TEMPORAL] ?? 1.0) * sHawkes;
+        geneSum += (activeWeightsMap[AlgoKey.SPECTRAL] ?? 1.0) * sSpectral;
+        geneSum += (activeWeightsMap[AlgoKey.BAYES] ?? 1.0) * sBayes;
+        geneSum += (activeWeightsMap[AlgoKey.SPATIAL] ?? 1.0) * sSpatial;
+        geneSum += (activeWeightsMap[AlgoKey.FRACTAL] ?? 1.0) * sFractal;
+        geneSum += (activeWeightsMap[AlgoKey.GAP_SEQUENCE] ?? 1.0) * sGap;
+        geneSum += (activeWeightsMap[AlgoKey.GAP_CADENCE] ?? 1.0) * sGap;
+        geneSum += (activeWeightsMap[AlgoKey.GAP_TREND] ?? 1.0) * sMom;
+        geneSum += (activeWeightsMap[AlgoKey.SHADOW_PROBABILITY] ?? 1.0) * (1.0 - sFreq);
+        geneSum += (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] ?? 1.0) * sInterDraw;
+        geneSum += (activeWeightsMap[AlgoKey.INTER_MONTHLY_RESONANCE] ?? 1.0) * sMonthly;
 
         const val = geneSum / totalWeight;
         compositeDna[n] = val;
@@ -801,30 +801,10 @@ export const calculateCrossMonthResonance = (rawHistory: DrawResult[], drawName?
         }
     });
 
-    // 5b. Couplage cyclique Inter-Tirages au sein de la famille étanche
-    if (drawName) {
-        const interCoupling = calculateInterDrawMonthlyCoupling(history, drawName);
-        if (interCoupling.familyId) {
-            const interVec = interCoupling.vector;
-            for (let n = 1; n <= 90; n++) {
-                // Modulation douce et continue sans rupture (gain [0.85, 1.25])
-                rawCompositeProjection[n] = rawCompositeProjection[n] * (0.85 + 0.30 * interVec[n]);
-            }
-        }
-    }
-
-    // 6. Application du Tamis de l'ADN Algorithmique Actuel (DnaSieve)
-    const { multipliers, stdDevDna } = calculateDnaSieveWeights(history, weights, drawName);
-
-    // L'intensité du tamisage génomique lambda_sieve est dérivée du ratio signal/bruit de l'ADN actif
-    const snrDna = (stdDevDna || 0.1) / 0.1;
-    const sieveIntensity = 1.0 / (1.0 + Math.exp(-1.5 * (snrDna - 1.0))); // Entre ~0.30 et ~0.85 continu
-
+    // 6. Isolation stricte au tirage cible : la résonance temporelle inter-mensuelle n'utilise
+    // exclusivement que l'historique du tirage choisi (seul INTER_DRAW_RESONANCE exploite le réseau).
     for (let n = 1; n <= 90; n++) {
-        const raw = rawCompositeProjection[n];
-        const mult = multipliers[n] || 1.0;
-        // Tamisage différentiable continu sans nombre magique arbitraire
-        resonance[n] = raw * ((1.0 - sieveIntensity) + sieveIntensity * mult);
+        resonance[n] = rawCompositeProjection[n];
     }
 
     return resonance;
@@ -1037,16 +1017,20 @@ export const getCrossMonthResonanceAnalysis = (
         result.sourceMonthName = monthsFr[bestSourceMonth];
         result.correlation = maxCorr;
 
-        // Calcul du tamis de l'ADN algorithmique actuel (Tamis ADN Actif)
-        const dnaReport = calculateDnaSieveWeights(history, weights, drawName);
-        const { multipliers, affinityPercent, dominantAlgos, entropyBits, activeGenesBreakdown, stdDevDna } = dnaReport;
-        
-        const snrDna = (stdDevDna || 0.1) / 0.1;
-        const sieveIntensity = 1.0 / (1.0 + Math.exp(-1.5 * (snrDna - 1.0)));
+        // Télémétrie ADN en lecture seule (aucune modulation des scores temporels, isolée au tirage choisi)
+        const baseDnaWeights: AlgoWeights = weights && Object.keys(weights).length > 0
+            ? weights
+            : DEFAULT_ALGO_WEIGHTS;
+        const dnaReport = calculateDnaSieveWeights(
+            history,
+            { ...baseDnaWeights, [AlgoKey.INTER_DRAW_RESONANCE]: 0 },
+            drawName
+        );
+        const { affinityPercent, dominantAlgos, entropyBits, activeGenesBreakdown } = dnaReport;
 
         result.dnaSieveInfo.dominantAlgos = dominantAlgos;
         result.dnaSieveInfo.entropyBits = entropyBits;
-        result.dnaSieveInfo.sieveIntensityPercent = Math.round(sieveIntensity * 100);
+        result.dnaSieveInfo.sieveIntensityPercent = 0;
         result.dnaSieveInfo.activeGenesBreakdown = activeGenesBreakdown;
 
         // Projections brutes de la cohorte source dominante
@@ -1056,7 +1040,7 @@ export const getCrossMonthResonanceAnalysis = (
         }
         const maxRaw = Math.max(...Array.from(rawMonthlyProjections), 1e-6);
 
-        // Projections tamisées (via calculateCrossMonthResonance)
+        // Projections temporelles directes (sans tamis multiplicatif)
         const sievedResonance = calculateCrossMonthResonance(history, drawName, weights);
         const maxSieved = Math.max(...Array.from(sievedResonance), 1e-6);
 
@@ -1068,8 +1052,6 @@ export const getCrossMonthResonanceAnalysis = (
                 const sievedNorm = Math.round((sievedResonance[n] / maxSieved) * 100);
                 const rawNorm = Math.round((rawMonthlyProjections[n] / maxRaw) * 100);
                 const dnaCompat = affinityPercent[n] || 50;
-                const isBoosted = (multipliers[n] || 1.0) > 1.03;
-                const delta = sievedNorm - rawNorm;
 
                 if (sievedNorm > 0) {
                     sumConcordance += dnaCompat;
@@ -1081,8 +1063,8 @@ export const getCrossMonthResonanceAnalysis = (
                     score: sievedNorm,
                     rawScore: rawNorm,
                     dnaCompatibility: dnaCompat,
-                    isDnaBoosted: isBoosted,
-                    sieveDeltaPercent: delta
+                    isDnaBoosted: false,
+                    sieveDeltaPercent: 0
                 };
             })
             .filter(item => item.score > 0 || item.rawScore > 0)
@@ -1096,22 +1078,6 @@ export const getCrossMonthResonanceAnalysis = (
 
         result.topNumbers = numbersScores.slice(0, 12);
         result.dnaSieveInfo.dnaConcordanceMean = countSieved > 0 ? Math.round(sumConcordance / countSieved) : null;
-    }
-
-    if (drawName) {
-        const interCoupling = calculateInterDrawMonthlyCoupling(history, drawName, bestSourceMonth !== -1 ? bestSourceMonth : undefined, currentMonth);
-        if (interCoupling.familyId) {
-            result.interDrawInfo = {
-                hasFamily: true,
-                familyId: interCoupling.familyId,
-                familyName: interCoupling.familyName,
-                shortName: interCoupling.shortName,
-                predecessorName: interCoupling.predecessorName,
-                successorName: interCoupling.successorName,
-                carryOverLift: interCoupling.carryOverLift,
-                harmonicCount: interCoupling.harmonicCount
-            };
-        }
     }
 
     return result;

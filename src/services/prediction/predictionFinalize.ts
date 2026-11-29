@@ -241,7 +241,7 @@ export const finalizePredictionPayload = async (
   } else if (shrinkageApplied) {
     analysisText = `${strategyPrefix} générée sous tension algorithmique élevée. Les scores étant très serrés, un shrinkage a été appliqué pour régulariser les probabilités.`;
   } else if (dnaSieveMetrics && dnaSieveMetrics.dominantAlgos.length > 0) {
-    analysisText = `${strategyPrefix} filtrée à travers le Tamis de l'ADN Algorithmique (${dnaSieveMetrics.dominantAlgos.slice(0, 2).join(' • ')} — Concordance: ${dnaSieveMetrics.dnaConcordanceMean}%). Phase : ${cyclicPhaseProfile.phaseLabel}.`;
+    analysisText = `${strategyPrefix} pilotée par les gènes de l'ADN Algorithmique (${dnaSieveMetrics.dominantAlgos.slice(0, 2).join(' • ')} — Concordance: ${dnaSieveMetrics.dnaConcordanceMean}%). Phase : ${cyclicPhaseProfile.phaseLabel}.`;
   } else {
     analysisText = `${strategyPrefix} (${cyclicPhaseProfile.phaseLabel}) générée à partir de l'ADN Algorithmique du moment.`;
   }
