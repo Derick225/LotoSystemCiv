@@ -1,6 +1,6 @@
 import { packHistory } from '../workers/zeroCopy';
-import { DrawResult, Prediction, AlgoWeights, SymbioticContext, ForensicReport } from "../../types";
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, classifyAlgoChannelType } from "../../shared/prediction.types";
+import { DrawResult, Prediction, AlgoWeights, SymbioticContext, ForensicReport, MarginalRuptureVector, ConformalRuptureMeta } from "../../types";
+import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, classifyAlgoChannelType, ScoreBreakdown } from "../../shared/prediction.types";
 import { getAlgoWeights, normalizeWeights, computeChronologicalAlgoReinforcement } from "./weightsManager";
 import { extractFeatures, ExtractedFeatures } from "./featureExtractor";
 import { calculateScores, applyPCADenoising, ScoredNumber } from "./scoringEngine";
@@ -187,7 +187,8 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
   await yieldToUi();
 
   context.onProgress?.(95, "Formulation finale et sélection des combinaisons...");
-  const { selection, candidates, shrinkageApplied, shrinkageFactor } = await selectPredictionNumbers(context, sievedScores, features);
+  const { selection, candidates, marginalRuptureVectors, conformalMeta, shrinkageApplied, shrinkageFactor } =
+    await selectPredictionNumbers(context, sievedScores, features, enhancedMetrics);
   await yieldToUi();
 
   context.onProgress?.(100, "Convergence de l'ADN algorithmique atteinte !");
@@ -201,7 +202,9 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
     features,
     shrinkageApplied,
     shrinkageFactor,
-    dnaSieveMetrics
+    dnaSieveMetrics,
+    marginalRuptureVectors,
+    conformalMeta
   );
 };
 
@@ -250,7 +253,8 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
 
   context.onProgress?.(90, "Formulation finale et sélection (Mode Secours)...");
   await yieldToUi();
-  const { selection, candidates, shrinkageApplied, shrinkageFactor } = await selectPredictionNumbers(context, sievedScores, features);
+  const { selection, candidates, marginalRuptureVectors, conformalMeta, shrinkageApplied, shrinkageFactor } =
+    await selectPredictionNumbers(context, sievedScores, features, advancedMetrics);
 
   context.onProgress?.(100, "Calcul de secours achevé avec succès !");
   await yieldToUi();
@@ -264,7 +268,9 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     features,
     shrinkageApplied,
     shrinkageFactor,
-    dnaSieveMetrics
+    dnaSieveMetrics,
+    marginalRuptureVectors,
+    conformalMeta
   );
 };
 
@@ -558,10 +564,13 @@ export const applyPredictionDnaSieve = (
 export const selectPredictionNumbers = async (
   context: PredictionRuntimeContext,
   denoisedScores: ScoredNumber[],
-  features: ExtractedFeatures
+  features: ExtractedFeatures,
+  enhancedMetrics?: EnhancedMetrics
 ): Promise<{
   selection: number[];
   candidates: number[];
+  marginalRuptureVectors: MarginalRuptureVector[];
+  conformalMeta: ConformalRuptureMeta;
   shrinkageApplied: boolean;
   shrinkageFactor: number;
 }> => {
@@ -661,18 +670,31 @@ export const selectPredictionNumbers = async (
     strategyOptions
   );
 
+  const breakdownsMap = new Map<number, ScoreBreakdown>();
+  sortedScores.forEach((s) => {
+    if (s.breakdown) breakdownsMap.set(s.num, s.breakdown);
+  });
+
   const conformalSet = computeConformalCandidateSet(
     sortedScores,
     selection,
     thermoRegime.entropy,
     thermoRegime.hurst,
-    structuralDrift.confidence
+    structuralDrift.confidence,
+    {
+      affinityMap: features.affinityMap,
+      gapsMap: features.gapsMap,
+      hawkesMap: enhancedMetrics?.hawkes as Record<number, number> | undefined,
+      breakdownsMap,
+    }
   );
   const candidates = conformalSet.candidates;
 
   return {
     selection,
     candidates,
+    marginalRuptureVectors: conformalSet.candidateDetails,
+    conformalMeta: conformalSet.meta,
     shrinkageApplied,
     shrinkageFactor,
   };

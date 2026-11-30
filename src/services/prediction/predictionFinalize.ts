@@ -1,4 +1,4 @@
-import { DrawResult, Prediction, AlgoWeights } from "../../types";
+import { DrawResult, Prediction, AlgoWeights, MarginalRuptureVector, ConformalRuptureMeta } from "../../types";
 import { AlgoKey } from "../../shared/prediction.types";
 import { ExtractedFeatures } from "./featureExtractor";
 import { EnhancedMetrics } from "./metrics.types";
@@ -197,7 +197,9 @@ export const finalizePredictionPayload = async (
       currentWeightPct: number;
       sieveEnergyPct: number;
     }[];
-  }
+  },
+  marginalRuptureVectors?: MarginalRuptureVector[],
+  conformalMeta?: ConformalRuptureMeta
 ): Promise<Prediction> => {
   const sortedScores = [...denoisedScores].sort((a, b) => b.score - a.score);
   
@@ -462,6 +464,8 @@ export const finalizePredictionPayload = async (
     expectedLift,
     suggestedNumbers: selection,
     candidates,
+    marginalRuptureVectors,
+    conformalMeta,
     confidence: finalConfidence,
     confidenceNote,
     analysis: analysisText,

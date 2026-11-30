@@ -42,8 +42,8 @@ export const runBayesianOptimization = async (
         initialSamples: Math.max(numFeatures, Math.ceil(numFeatures * (1.0 + entropy))),
         // Iterations scale with sqrt of history depth
         bayesianIterations: Math.ceil(Math.sqrt(fullHistory.length) * 2),
-        // Gamma (exploration scale) increases with entropy
-        gamma: 1.0 + (2.0 * entropy),
+        // Gamma TPE (quantile des meilleures observations) borné dans [0.15, 0.40] selon l'entropie
+        gamma: parseFloat((0.15 + 0.25 * (1.0 - entropy)).toFixed(4)),
         // Safe historical depth calculated via signal persistence and state space scale
         historyDepth: Math.max(numFeatures, Math.floor(fullHistory.length * (1.0 - Math.abs(h - 0.5))))
     };
@@ -123,6 +123,7 @@ export const runBayesianOptimization = async (
                     totalCols: packed.totalCols,
                     currentWeights,
                     config,
+                    regimeMetrics: { hurst: h, entropy },
                     memoryObservations,
                     timeSignature: `${drawName}_${fullHistory.length}`
                 }

@@ -1,4 +1,4 @@
-import type { DrawResult, PredictionHistoryItem } from "../../../types";
+import type { DrawResult, PredictionHistoryItem, MarginalRuptureVector, ConformalRuptureMeta } from "../../../types";
 import type { XAPExplanation } from "../../../services/training/DNAOptimizer";
 import type { DrawException } from "../../../services/drawScheduleExceptionService";
 
@@ -45,6 +45,8 @@ export interface InferenceHyperparameters {
 export interface InferencePrediction {
   suggestedNumbers: number[];
   candidates: number[];
+  marginalRuptureVectors?: MarginalRuptureVector[];
+  conformalMeta?: ConformalRuptureMeta;
   confidence: number;
   analysis: string;
   mathModelSummary: string;

@@ -772,48 +772,134 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
             <div className="space-y-6">
               <div className="bg-slate-900/40 p-6 rounded-[2rem] border border-slate-800/80 shadow-xl relative overflow-hidden h-full">
                 <div className="absolute top-0 right-0 w-32 h-32 bg-fuchsia-500/5 rounded-full blur-2xl pointer-events-none" />
-                <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-1.5 mb-2">
-                  <Target size={12} className="text-fuchsia-400" />
-                  Vecteurs de Rupture Marginale
-                </h3>
-                <p className="text-[11px] text-slate-500 mb-6">
-                  Candidats résiduels exploitant le delta d'entropie locale
+                <div className="flex items-start justify-between gap-2 mb-2">
+                  <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-1.5">
+                    <Target size={12} className="text-fuchsia-400" />
+                    Vecteurs de Rupture Marginale
+                  </h3>
+                  {prediction.conformalMeta && (
+                    <span className="text-[9px] font-mono font-bold text-fuchsia-300 bg-fuchsia-500/10 border border-fuchsia-500/20 px-2 py-0.5 rounded-md shrink-0">
+                      1-α {Math.round((1 - prediction.conformalMeta.coverageAlpha) * 100)}%
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 mb-4">
+                  Sélection conforme MMR maximisant l'orthogonalité de profil, la pression de rupture 5/90 et le lift avec le ticket principal.
                 </p>
 
-                <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-2 gap-3">
+                {prediction.conformalMeta && (
+                  <div className="grid grid-cols-3 gap-2 mb-5 p-3 rounded-2xl bg-slate-950/60 border border-slate-800/70 text-[9px] font-mono">
+                    <div>
+                      <span className="text-slate-500 block">Orthog. moy.</span>
+                      <span className="text-indigo-300 font-black">
+                        {prediction.conformalMeta.avgOrthogonalityPct}%
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Décades</span>
+                      <span className="text-emerald-300 font-black">
+                        {prediction.conformalMeta.decadeCoverageCount}/10
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500 block">Pool Conforme</span>
+                      <span className="text-fuchsia-300 font-black">
+                        {prediction.conformalMeta.conformalPoolSize} vect.
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2.5">
                   {prediction.candidates.map((num, idx) => {
                     const isEven = num % 2 === 0;
+                    const detail = prediction.marginalRuptureVectors?.find((d) => d.number === num);
+                    const driverLabelMap: Record<string, { label: string; cls: string }> = {
+                      RUPTURE_CYCLE: {
+                        label: "Cycle Rupture",
+                        cls: "text-amber-300 bg-amber-500/10 border-amber-500/20",
+                      },
+                      ORTHOGONAL_SHIFT: {
+                        label: "Orthogonal",
+                        cls: "text-indigo-300 bg-indigo-500/10 border-indigo-500/20",
+                      },
+                      SYNERGY_BRIDGE: {
+                        label: "Synergie Ticket",
+                        cls: "text-emerald-300 bg-emerald-500/10 border-emerald-500/20",
+                      },
+                      CONFORMAL_TAIL: {
+                        label: "Masse Conforme",
+                        cls: "text-fuchsia-300 bg-fuchsia-500/10 border-fuchsia-500/20",
+                      },
+                    };
+                    const driverInfo = detail
+                      ? driverLabelMap[detail.dominantDriver] || driverLabelMap.CONFORMAL_TAIL
+                      : null;
+
                     return (
                       <div
                         key={`cand-${num}`}
-                        className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 hover:border-slate-700 hover:bg-slate-950 transition-all flex items-center justify-between"
+                        className="bg-slate-950/60 p-3 rounded-xl border border-slate-800/80 hover:border-slate-700 hover:bg-slate-950 transition-all space-y-2"
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="w-7 h-7 bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 rounded-lg text-xs font-black flex items-center justify-center">
-                            {num}
-                          </span>
-                          <span className="text-[9px] font-mono text-slate-500">
-                            {isEven ? "Pair" : "Impair"}
-                          </span>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2.5">
+                            <span className="w-7 h-7 bg-indigo-500/10 text-indigo-300 border border-indigo-500/25 rounded-lg text-xs font-black flex items-center justify-center shrink-0">
+                              {num}
+                            </span>
+                            <div>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[9px] font-mono text-slate-400">
+                                  {isEven ? "Pair" : "Impair"} · D{Math.floor(num / 10)}
+                                </span>
+                                {driverInfo && (
+                                  <span
+                                    className={`text-[8px] font-black uppercase px-1.5 py-0.5 rounded border ${driverInfo.cls}`}
+                                  >
+                                    {driverInfo.label}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <span className="text-[10px] font-mono font-black text-white block">
+                              {detail ? `${detail.ruptureScore}%` : `C-${idx + 1}`}
+                            </span>
+                            <span className="text-[8px] font-mono text-slate-500 uppercase">
+                              {detail ? `V-${idx + 1}` : "Rang"}
+                            </span>
+                          </div>
                         </div>
-                        <span className="text-[8px] font-black text-slate-600">
-                          C-{idx + 1}
-                        </span>
+
+                        {detail && (
+                          <div className="space-y-1">
+                            <div className="w-full h-1 bg-slate-900 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-gradient-to-r from-indigo-500 to-fuchsia-500 rounded-full"
+                                style={{ width: `${Math.min(100, detail.ruptureScore)}%` }}
+                              />
+                            </div>
+                            <div className="flex justify-between text-[8.5px] font-mono text-slate-400">
+                              <span>Orth {detail.orthogonalityPct}%</span>
+                              <span>Bris {detail.gapBreakoutPct}%</span>
+                              <span>Lift {detail.cooccurrenceLift.toFixed(2)}×</span>
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
                 </div>
 
-                <div className="mt-8 p-4 bg-fuchsia-500/5 border border-fuchsia-500/10 rounded-2xl flex items-start gap-3">
+                <div className="mt-6 p-4 bg-fuchsia-500/5 border border-fuchsia-500/10 rounded-2xl flex items-start gap-3">
                   <CheckCircle2
                     size={16}
                     className="text-fuchsia-400 flex-shrink-0 mt-0.5"
                   />
                   <p className="text-[10px] text-fuchsia-300/90 leading-relaxed">
-                    <strong>Intégration Modulaire</strong> : Intégrez ces
-                    candidats de gisement pour composer des formulaires de
-                    couverture s'appuyant sur l'analyse de régularisation
-                    continue.
+                    <strong>Couverture Marginale MMR</strong> : Ces vecteurs optimisent la
+                    complémentarité orthogonale, la tension de cycle 5/90 et le lift
+                    conditionnel autour de votre sélection primaire.
                   </p>
                 </div>
               </div>

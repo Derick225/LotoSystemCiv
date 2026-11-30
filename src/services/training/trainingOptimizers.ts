@@ -1,56 +1,72 @@
 import { AlgoWeights } from "../../types";
-import { AlgoKey } from "../../shared/prediction.types";
+import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
 import { evaluateGenomeFitness } from "./trainingEvaluation";
 import { normalizeWeights } from "../prediction/weightsManager";
 import { runContinuousGradientOptimizer } from "./trainingContinuousGradient";
+import {
+  normalizeSimplexWeights,
+  solveGaussianLinearSystem,
+} from "../workers/sharedOptimizerCore";
 
 export { runContinuousGradientOptimizer };
 
-// Résolveur de système linéaire robuste via Élimination de Gauss avec pivotement partiel
-function solveLinearSystem(A: number[][], B: number[]): number[] {
-  const n = B.length;
-  const a = A.map(row => [...row]);
-  const b = [...B];
-
-  for (let i = 0; i < n; i++) {
-    let maxEl = Math.abs(a[i][i]);
-    let maxRow = i;
-    for (let k = i + 1; k < n; k++) {
-      if (Math.abs(a[k][i]) > maxEl) {
-        maxEl = Math.abs(a[k][i]);
-        maxRow = k;
-      }
-    }
-
-    // Permutation des lignes
-    const tempRow = a[maxRow];
-    a[maxRow] = a[i];
-    a[i] = tempRow;
-    const tempVal = b[maxRow];
-    b[maxRow] = b[i];
-    b[i] = tempVal;
-
-    // Élimination des coefficients inférieurs
-    for (let k = i + 1; k < n; k++) {
-      const factor = a[k][i] / (a[i][i] || 1e-9);
-      for (let j = i; j < n; j++) {
-        a[k][j] -= factor * a[i][j];
-      }
-      b[k] -= factor * b[i];
+const getMaskedKeys = (
+  currentWeights: AlgoWeights,
+  algoKeys: AlgoKey[]
+): Set<string> => {
+  const masked = new Set<string>(RETIRED_ALGO_WEIGHT_KEYS);
+  if (currentWeights[AlgoKey.MACHINE_TRANSFER] === 0) {
+    masked.add(AlgoKey.MACHINE_TRANSFER);
+  }
+  for (const k of algoKeys) {
+    if (RETIRED_ALGO_WEIGHT_KEYS.has(k)) {
+      masked.add(k);
     }
   }
+  return masked;
+};
 
-  // Substitution inverse
-  const x = new Array(n).fill(0);
-  for (let i = n - 1; i >= 0; i--) {
-    let sum = 0;
-    for (let k = i + 1; k < n; k++) {
-      sum += a[i][k] * x[k];
-    }
-    x[i] = (b[i] - sum) / (a[i][i] || 1e-9);
+const getActiveAlgoKeys = (
+  algoKeys: AlgoKey[],
+  maskedKeys: ReadonlySet<string>
+): AlgoKey[] => {
+  const active = algoKeys.filter((k) => !maskedKeys.has(k));
+  return active.length > 0 ? active : algoKeys.filter((k) => !RETIRED_ALGO_WEIGHT_KEYS.has(k));
+};
+
+const projectWeightsToSimplex = (
+  raw: Record<string, number>,
+  maskedKeys: ReadonlySet<string>,
+  entropy: number
+): AlgoWeights => {
+  const withAllKeys: Record<string, number> = { ...raw };
+  for (const mk of maskedKeys) {
+    withAllKeys[mk] = 0;
   }
-  return x;
-}
+  const simplex = normalizeSimplexWeights(withAllKeys, entropy, maskedKeys);
+  return normalizeWeights(simplex as AlgoWeights);
+};
+
+const sampleSimplexWeights = (
+  algoKeys: AlgoKey[],
+  maskedKeys: ReadonlySet<string>,
+  rand: () => number,
+  entropy: number
+): AlgoWeights => {
+  const w: Record<string, number> = {};
+  for (const k of algoKeys) {
+    w[k] = maskedKeys.has(k) ? 0 : Math.max(1e-6, rand());
+  }
+  return projectWeightsToSimplex(w, maskedKeys, entropy);
+};
+
+const computeSimplexDiversity = (weights: AlgoWeights): number => {
+  const sumSq = Object.values(weights).reduce(
+    (sum, w) => sum + (Number.isFinite(w) ? w * w : 0),
+    0
+  );
+  return Math.max(0, 1.0 - sumSq);
+};
 
 /**
  * Algorithme Évolutif de Convergence Darwinienne Adaptatif.
@@ -67,34 +83,23 @@ export const runGeneticOptimizer = async (
   rand: () => number,
   onTelemetry?: (data: any) => void
 ): Promise<AlgoWeights> => {
-  // Taille de population modulée de façon continue selon le chaos
+  const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
+  const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
   const popSize = Math.round(20 + 20 * entropy);
-  
+
   // Taux et amplitude de mutation continûment adaptés (AGENTS.md)
   const mutationRate = 0.1 * (1.0 + entropy);
   const mutationAmplitude = 0.05 * (1.5 - hurstExponent);
   const elitistsCount = Math.max(2, Math.round(popSize * 0.2 * hurstExponent));
 
-  const generateRandomWeights = (): AlgoWeights => {
-    const w: any = {};
-    let sum = 0;
-    algoKeys.forEach((k) => {
-      const val = rand();
-      w[k] = val;
-      sum += val;
-    });
-    algoKeys.forEach((k) => {
-      w[k] = w[k] / (sum || 1);
-    });
-    return w;
-  };
-
   let population: AlgoWeights[] = [
-    normalizeWeights(currentWeights),
-    ...Array.from({ length: popSize - 1 }, () => generateRandomWeights()),
+    projectWeightsToSimplex(currentWeights as Record<string, number>, maskedKeys, entropy),
+    ...Array.from({ length: popSize - 1 }, () =>
+      sampleSimplexWeights(algoKeys, maskedKeys, rand, entropy)
+    ),
   ];
 
-  let bestGenome = { ...currentWeights };
+  let bestGenome = { ...population[0] };
 
   for (let gen = 1; gen <= generations; gen++) {
     const evaluated = population
@@ -105,7 +110,7 @@ export const runGeneticOptimizer = async (
           breakdownsByDraw,
           actualWinnersByDraw,
           hurstExponent,
-          algoKeys
+          activeKeys
         ),
       }))
       .sort((a, b) => b.eval.fitness - a.eval.fitness);
@@ -114,11 +119,6 @@ export const runGeneticOptimizer = async (
     bestGenome = bestOfGen.genome;
 
     if (onTelemetry) {
-      const sumSquaredWeights = Object.values(bestGenome).reduce(
-        (sum, w) => sum + w * w,
-        0
-      );
-      const diversity = Math.max(0.01, 1.0 - sumSquaredWeights);
       onTelemetry({
         gen,
         bestFitness: parseFloat(bestOfGen.eval.fitness.toFixed(3)),
@@ -127,41 +127,42 @@ export const runGeneticOptimizer = async (
             evaluated.reduce((acc, x) => acc + x.eval.fitness, 0) / popSize
           ).toFixed(3)
         ),
-        diversity,
+        diversity: computeSimplexDiversity(bestGenome),
         bestGenome,
         source: "genetic",
       });
     }
 
-    // Sélection élitiste adaptative
     const survivors = evaluated.slice(0, elitistsCount).map((x) => x.genome);
     const nextPop: AlgoWeights[] = [...survivors];
 
     while (nextPop.length < popSize) {
-      // Parents probabilistes mais déterministes (via LCG seedée)
       const idx1 = Math.floor(rand() * survivors.length) % survivors.length;
       const idx2 = Math.floor(rand() * survivors.length) % survivors.length;
       const parent1 = survivors[idx1] || bestGenome;
       const parent2 = survivors[idx2] || bestGenome;
 
-      const child: any = {};
-      const beta = rand(); // Croisement continu arithmétique
-      algoKeys.forEach((k) => {
-        child[k] = parent1[k] * beta + parent2[k] * (1.0 - beta);
-        // Mutation adaptative continue
-        if (rand() < mutationRate) {
-          child[k] += (rand() - 0.5) * mutationAmplitude;
+      const child: Record<string, number> = {};
+      const beta = rand();
+      for (const k of algoKeys) {
+        if (maskedKeys.has(k)) {
+          child[k] = 0;
+          continue;
         }
-        child[k] = Math.max(0.001, child[k]);
-      });
+        let val = (parent1[k] || 0) * beta + (parent2[k] || 0) * (1.0 - beta);
+        if (rand() < mutationRate) {
+          val += (rand() - 0.5) * mutationAmplitude;
+        }
+        child[k] = Math.max(0, val);
+      }
 
-      nextPop.push(normalizeWeights(child));
+      nextPop.push(projectWeightsToSimplex(child, maskedKeys, entropy));
     }
     population = nextPop;
-    await new Promise((resolve) => setTimeout(resolve, 0)); // Non-blocking yield
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  return normalizeWeights(bestGenome);
+  return projectWeightsToSimplex(bestGenome as Record<string, number>, maskedKeys, entropy);
 };
 
 /**
@@ -179,29 +180,19 @@ export const runPSOOptimizer = async (
   rand: () => number,
   onTelemetry?: (data: any) => void
 ): Promise<AlgoWeights> => {
+  const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
+  const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
   const swarmSize = Math.round(20 + 20 * entropy);
-  const M = algoKeys.length;
-
-  const generateRandomWeights = (): AlgoWeights => {
-    const w: any = {};
-    let sum = 0;
-    algoKeys.forEach((k) => {
-      const val = rand();
-      w[k] = val;
-      sum += val;
-    });
-    algoKeys.forEach((k) => {
-      w[k] = w[k] / (sum || 1);
-    });
-    return w;
-  };
+  const M = Math.max(1, activeKeys.length);
 
   const particles = Array.from({ length: swarmSize }, () => {
-    const pos = generateRandomWeights();
-    const vel: any = {};
-    algoKeys.forEach((k) => {
-      vel[k] = (rand() - 0.5) * (1.0 / M) * 0.1 * (1.0 - hurstExponent);
-    });
+    const pos = sampleSimplexWeights(algoKeys, maskedKeys, rand, entropy);
+    const vel: Record<string, number> = {};
+    for (const k of algoKeys) {
+      vel[k] = maskedKeys.has(k)
+        ? 0
+        : (rand() - 0.5) * (1.0 / M) * 0.1 * (1.0 - hurstExponent);
+    }
     return {
       position: pos,
       velocity: vel,
@@ -210,14 +201,17 @@ export const runPSOOptimizer = async (
     };
   });
 
-  let gBestPosition = normalizeWeights(currentWeights);
+  let gBestPosition = projectWeightsToSimplex(
+    currentWeights as Record<string, number>,
+    maskedKeys,
+    entropy
+  );
   let gBestFitness = -Infinity;
 
-  // Inertie de base dérivée de la persistance (Hurst)
   const w_base = Math.tanh(hurstExponent);
 
   for (let gen = 1; gen <= generations; gen++) {
-    const ratioProgress = gen / generations;
+    const ratioProgress = gen / Math.max(1, generations);
     let fitnessSum = 0;
 
     for (let i = 0; i < swarmSize; i++) {
@@ -227,7 +221,7 @@ export const runPSOOptimizer = async (
         breakdownsByDraw,
         actualWinnersByDraw,
         hurstExponent,
-        algoKeys
+        activeKeys
       );
       fitnessSum += evalResult.fitness;
 
@@ -242,50 +236,46 @@ export const runPSOOptimizer = async (
       }
     }
 
-    // Amortissement de l'inertie et calcul cinématique continu des accélérations cognitive et sociale
     const omega = w_base * Math.exp(-entropy * ratioProgress);
     const c1 = 2.0 * (1.0 - hurstExponent) * (1.0 + Math.tanh(entropy));
     const c2 = 2.0 * hurstExponent * (2.0 - Math.tanh(entropy));
+    const maxV = (1.0 / M) * (1.0 + entropy);
 
     for (let i = 0; i < swarmSize; i++) {
       const p = particles[i];
-      const nextPos: any = {};
-      algoKeys.forEach((k) => {
+      const nextPos: Record<string, number> = {};
+      for (const k of algoKeys) {
+        if (maskedKeys.has(k)) {
+          p.velocity[k] = 0;
+          nextPos[k] = 0;
+          continue;
+        }
         const r1 = rand();
         const r2 = rand();
         p.velocity[k] =
           omega * p.velocity[k] +
-          c1 * r1 * (p.bestPosition[k] - p.position[k]) +
-          c2 * r2 * (gBestPosition[k] - p.position[k]);
-
-        // Borne maximale cinématique
-        const maxV = (1.0 / M) * (1.0 + entropy);
+          c1 * r1 * ((p.bestPosition[k] || 0) - (p.position[k] || 0)) +
+          c2 * r2 * ((gBestPosition[k] || 0) - (p.position[k] || 0));
         p.velocity[k] = Math.max(-maxV, Math.min(maxV, p.velocity[k]));
-
-        nextPos[k] = Math.max(0.001, p.position[k] + p.velocity[k]);
-      });
-      p.position = normalizeWeights(nextPos);
+        nextPos[k] = Math.max(0, (p.position[k] || 0) + p.velocity[k]);
+      }
+      p.position = projectWeightsToSimplex(nextPos, maskedKeys, entropy);
     }
 
     if (onTelemetry) {
-      const sumSquaredWeights = Object.values(gBestPosition).reduce(
-        (sum, w) => sum + w * w,
-        0
-      );
-      const diversity = Math.max(0.01, 1.0 - sumSquaredWeights);
       onTelemetry({
         gen,
         bestFitness: parseFloat(gBestFitness.toFixed(3)),
         avgFitness: parseFloat((fitnessSum / swarmSize).toFixed(3)),
-        diversity,
+        diversity: computeSimplexDiversity(gBestPosition),
         bestGenome: gBestPosition,
         source: "pso",
       });
     }
-    await new Promise((resolve) => setTimeout(resolve, 0)); // Non-blocking yield
+    await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  return normalizeWeights(gBestPosition);
+  return projectWeightsToSimplex(gBestPosition as Record<string, number>, maskedKeys, entropy);
 };
 
 /**
@@ -304,7 +294,13 @@ export const runBayesianOptimizer = async (
   rand: () => number,
   onTelemetry?: (data: any) => void
 ): Promise<AlgoWeights> => {
-  const normCurrent = normalizeWeights(currentWeights);
+  const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
+  const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
+  const normCurrent = projectWeightsToSimplex(
+    currentWeights as Record<string, number>,
+    maskedKeys,
+    entropy
+  );
   const samples: { x: AlgoWeights; y: number }[] = [];
 
   const evalPoint = (w: AlgoWeights) => {
@@ -313,54 +309,57 @@ export const runBayesianOptimizer = async (
       breakdownsByDraw,
       actualWinnersByDraw,
       hurstExponent,
-      algoKeys
+      activeKeys
     );
     return ev.fitness;
   };
 
-  // Échantillonnage de départ : le point courant + perturbations déterministes
   samples.push({ x: normCurrent, y: evalPoint(normCurrent) });
 
-  const numInitialSamples = 6;
-  for (let sIdx = 1; sIdx < numInitialSamples; sIdx++) {
-    const perturbed: any = {};
-    algoKeys.forEach((k) => {
+  const numInitialSamples = Math.max(5, Math.ceil(Math.sqrt(Math.max(1, activeKeys.length))));
+  for (let sIdx = 1; sIdx <= numInitialSamples; sIdx++) {
+    const perturbed: Record<string, number> = {};
+    for (const k of algoKeys) {
+      if (maskedKeys.has(k)) {
+        perturbed[k] = 0;
+        continue;
+      }
       const noise = (rand() - 0.5) * 0.15 * (1.0 + entropy);
-      perturbed[k] = Math.max(0.001, (normCurrent[k] || 0) + noise);
-    });
-    const normP = normalizeWeights(perturbed);
+      perturbed[k] = Math.max(0, (normCurrent[k] || 0) + noise);
+    }
+    const normP = projectWeightsToSimplex(perturbed, maskedKeys, entropy);
     samples.push({ x: normP, y: evalPoint(normP) });
   }
 
   let bestGenome = { ...normCurrent };
   let bestFitness = samples[0].y;
-  samples.forEach(s => {
+  for (const s of samples) {
     if (s.y > bestFitness) {
       bestFitness = s.y;
       bestGenome = s.x;
     }
-  });
+  }
 
   const gamma = 1.0;
-  const lambda = 1e-4; // Régularisation stable
+  const lambda = 1e-4;
+  const numCandidates = Math.max(40, activeKeys.length * 4);
 
   for (let iter = 1; iter <= generations; iter++) {
     const numSamples = samples.length;
 
-    // Matrice de covariance augmentée pour inclure le terme de dérive constante (Kriging simple)
-    const Phi: number[][] = Array.from({ length: numSamples + 1 }, () => new Array(numSamples + 1).fill(0));
+    const Phi: number[][] = Array.from({ length: numSamples + 1 }, () =>
+      new Array(numSamples + 1).fill(0)
+    );
     const targetY = new Array(numSamples + 1).fill(0);
 
     for (let i = 0; i < numSamples; i++) {
       for (let j = 0; j < numSamples; j++) {
         let distSq = 0;
-        for (const k of algoKeys) {
-          distSq += Math.pow(samples[i].x[k] - samples[j].x[k], 2);
+        for (const k of activeKeys) {
+          const diff = (samples[i].x[k] || 0) - (samples[j].x[k] || 0);
+          distSq += diff * diff;
         }
-        Phi[i][j] = Math.exp(-gamma * distSq);
-        if (i === j) {
-          Phi[i][j] += lambda;
-        }
+        Phi[i][j] = Math.exp(-gamma * distSq) + (i === j ? lambda : 0);
       }
       Phi[i][numSamples] = 1.0;
       Phi[numSamples][i] = 1.0;
@@ -369,48 +368,46 @@ export const runBayesianOptimizer = async (
     Phi[numSamples][numSamples] = 0.0;
     targetY[numSamples] = 0.0;
 
-    const coefs = solveLinearSystem(Phi, targetY);
+    const coefs = solveGaussianLinearSystem(Phi, targetY);
 
     const getPrediction = (x: AlgoWeights): { mean: number; std: number } => {
       let mean = coefs[numSamples];
       const kVector = new Array(numSamples).fill(0);
       for (let i = 0; i < numSamples; i++) {
         let distSq = 0;
-        for (const k of algoKeys) {
-          distSq += Math.pow(x[k] - samples[i].x[k], 2);
+        for (const k of activeKeys) {
+          const diff = (x[k] || 0) - (samples[i].x[k] || 0);
+          distSq += diff * diff;
         }
         const phiVal = Math.exp(-gamma * distSq);
         kVector[i] = phiVal;
         mean += coefs[i] * phiVal;
       }
 
-      // v = Phi^-1 * k
-      const Phiv = Phi.map(row => [...row]);
-      const rhs = [...kVector, 0];
-      const v = solveLinearSystem(Phiv, rhs);
-      
+      const v = solveGaussianLinearSystem(Phi, [...kVector, 0]);
       let kTv = 0;
       for (let i = 0; i < numSamples; i++) {
         kTv += kVector[i] * v[i];
       }
-      const variance = Math.max(0.001, 1.0 - kTv);
+      const variance = Math.max(1e-6, 1.0 - kTv);
       return { mean, std: Math.sqrt(variance) };
     };
 
-    // Maximisation de la fonction d'acquisition UCB (Upper Confidence Bound)
     let bestUCB = -Infinity;
     let bestCandidate = { ...normCurrent };
-    const numCandidates = 100;
-    // Décroissance exponentielle continue de la force d'exploration
-    const betaAcquisition = 2.0 * Math.exp(-iter / generations);
+    const betaAcquisition = 2.0 * Math.exp(-iter / Math.max(1, generations));
 
     for (let c = 0; c < numCandidates; c++) {
-      const candidate: any = {};
-      algoKeys.forEach((k) => {
+      const candidate: Record<string, number> = {};
+      for (const k of algoKeys) {
+        if (maskedKeys.has(k)) {
+          candidate[k] = 0;
+          continue;
+        }
         const noise = (rand() - 0.5) * 0.3 * (1.5 - hurstExponent);
-        candidate[k] = Math.max(0.001, (bestGenome[k] || 0) + noise);
-      });
-      const normC = normalizeWeights(candidate);
+        candidate[k] = Math.max(0, (bestGenome[k] || 0) + noise);
+      }
+      const normC = projectWeightsToSimplex(candidate, maskedKeys, entropy);
       const pred = getPrediction(normC);
       const ucbVal = pred.mean + betaAcquisition * pred.std;
 
@@ -420,7 +417,6 @@ export const runBayesianOptimizer = async (
       }
     }
 
-    // Évaluation réelle du meilleur candidat identifié par l'acquisition
     const realFitness = evalPoint(bestCandidate);
     samples.push({ x: bestCandidate, y: realFitness });
 
@@ -430,17 +426,14 @@ export const runBayesianOptimizer = async (
     }
 
     if (onTelemetry) {
-      const sumSquaredWeights = Object.values(bestGenome).reduce(
-        (sum, w) => sum + w * w,
-        0
-      );
-      const diversity = Math.max(0.01, 1.0 - sumSquaredWeights);
       onTelemetry({
         gen: iter,
         bestFitness: parseFloat(bestFitness.toFixed(3)),
-        avgFitness: parseFloat((samples.reduce((sum, s) => sum + s.y, 0) / samples.length).toFixed(3)),
-        diversity,
-        bestGenome: bestGenome,
+        avgFitness: parseFloat(
+          (samples.reduce((sum, s) => sum + s.y, 0) / samples.length).toFixed(3)
+        ),
+        diversity: computeSimplexDiversity(bestGenome),
+        bestGenome,
         source: "bayesian",
       });
     }
@@ -448,11 +441,11 @@ export const runBayesianOptimizer = async (
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
 
-  return normalizeWeights(bestGenome);
+  return projectWeightsToSimplex(bestGenome as Record<string, number>, maskedKeys, entropy);
 };
 
 /**
- * Omni-Méta Blending (PSO + Darwin + Kriging Blended via Softargmax).
+ * Omni-Méta Blending (PSO + Darwin + Kriging + Descente Continue fusionnés via Softargmax).
  */
 export const runMetaOptimizer = async (
   currentWeights: AlgoWeights,
@@ -465,9 +458,21 @@ export const runMetaOptimizer = async (
   rand: () => number,
   onTelemetry?: (data: any) => void
 ): Promise<AlgoWeights> => {
+  const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
+  const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
   const metaGenerations = Math.max(3, Math.floor(generations / 4));
 
-  // Exécutions parallèles découplées des 4 optimiseurs (Darwin, PSO, Bayesian Kriging, Continuous Gradient)
+  let emittedGen = 0;
+  const forwardTelemetry = onTelemetry
+    ? (data: any) => {
+        emittedGen += 1;
+        onTelemetry({
+          ...data,
+          gen: emittedGen,
+        });
+      }
+    : undefined;
+
   const geneticWeights = await runGeneticOptimizer(
     currentWeights,
     breakdownsByDraw,
@@ -476,7 +481,8 @@ export const runMetaOptimizer = async (
     entropy,
     algoKeys,
     metaGenerations,
-    rand
+    rand,
+    forwardTelemetry
   );
 
   const psoWeights = await runPSOOptimizer(
@@ -487,7 +493,8 @@ export const runMetaOptimizer = async (
     entropy,
     algoKeys,
     metaGenerations,
-    rand
+    rand,
+    forwardTelemetry
   );
 
   const bayesianWeights = await runBayesianOptimizer(
@@ -498,7 +505,8 @@ export const runMetaOptimizer = async (
     entropy,
     algoKeys,
     metaGenerations,
-    rand
+    rand,
+    forwardTelemetry
   );
 
   const gradientWeights = await runContinuousGradientOptimizer(
@@ -507,9 +515,10 @@ export const runMetaOptimizer = async (
     actualWinnersByDraw,
     hurstExponent,
     entropy,
-    algoKeys,
+    activeKeys,
     metaGenerations,
-    rand
+    rand,
+    forwardTelemetry
   );
 
   const evalGen = evaluateGenomeFitness(
@@ -517,78 +526,78 @@ export const runMetaOptimizer = async (
     breakdownsByDraw,
     actualWinnersByDraw,
     hurstExponent,
-    algoKeys
+    activeKeys
   );
   const evalPso = evaluateGenomeFitness(
     psoWeights,
     breakdownsByDraw,
     actualWinnersByDraw,
     hurstExponent,
-    algoKeys
+    activeKeys
   );
   const evalBayes = evaluateGenomeFitness(
     bayesianWeights,
     breakdownsByDraw,
     actualWinnersByDraw,
     hurstExponent,
-    algoKeys
+    activeKeys
   );
   const evalGrad = evaluateGenomeFitness(
     gradientWeights,
     breakdownsByDraw,
     actualWinnersByDraw,
     hurstExponent,
-    algoKeys
+    activeKeys
   );
 
-  // Softargmax pour fusionner de façon continue selon les fitness relatives (AGENTS.md)
-  const maxFitness = Math.max(evalGen.fitness, evalPso.fitness, evalBayes.fitness, evalGrad.fitness);
+  // Softargmax continu sur les fitness réelles des 4 solveurs
+  const maxFitness = Math.max(
+    evalGen.fitness,
+    evalPso.fitness,
+    evalBayes.fitness,
+    evalGrad.fitness
+  );
   const expGen = Math.exp(evalGen.fitness - maxFitness);
   const expPso = Math.exp(evalPso.fitness - maxFitness);
   const expBayes = Math.exp(evalBayes.fitness - maxFitness);
   const expGrad = Math.exp(evalGrad.fitness - maxFitness);
-  const sumExp = expGen + expPso + expBayes + expGrad;
+  const sumExp = expGen + expPso + expBayes + expGrad || 1;
 
   const wGen = expGen / sumExp;
   const wPso = expPso / sumExp;
   const wBayes = expBayes / sumExp;
   const wGrad = expGrad / sumExp;
 
-  const blended: any = {};
-  algoKeys.forEach((k) => {
-    blended[k] =
-      geneticWeights[k] * wGen +
-      psoWeights[k] * wPso +
-      bayesianWeights[k] * wBayes +
-      gradientWeights[k] * wGrad;
-  });
+  const blended: Record<string, number> = {};
+  for (const k of algoKeys) {
+    blended[k] = maskedKeys.has(k)
+      ? 0
+      : (geneticWeights[k] || 0) * wGen +
+        (psoWeights[k] || 0) * wPso +
+        (bayesianWeights[k] || 0) * wBayes +
+        (gradientWeights[k] || 0) * wGrad;
+  }
 
-  const bestWeights = normalizeWeights(blended);
+  const bestWeights = projectWeightsToSimplex(blended, maskedKeys, entropy);
 
-  for (let gen = 1; gen <= generations; gen++) {
-    if (onTelemetry) {
-      const bestEval = evaluateGenomeFitness(
-        bestWeights,
-        breakdownsByDraw,
-        actualWinnersByDraw,
-        hurstExponent,
-        algoKeys
-      );
-      const sumSquaredWeights = Object.values(bestWeights).reduce(
-        (sum, w) => sum + w * w,
-        0
-      );
-      const diversity = Math.max(0.01, 1.0 - sumSquaredWeights);
-      onTelemetry({
-        gen,
-        bestFitness: parseFloat(bestEval.fitness.toFixed(3)),
-        avgFitness: parseFloat((bestEval.fitness * 0.96).toFixed(3)),
-        diversity,
-        bestGenome: bestWeights,
-        source: "meta",
-      });
-    }
-    await new Promise((resolve) => setTimeout(resolve, 15));
+  if (onTelemetry) {
+    const bestEval = evaluateGenomeFitness(
+      bestWeights,
+      breakdownsByDraw,
+      actualWinnersByDraw,
+      hurstExponent,
+      activeKeys
+    );
+    const ensembleMeanFitness =
+      (evalGen.fitness + evalPso.fitness + evalBayes.fitness + evalGrad.fitness) / 4;
+    onTelemetry({
+      gen: emittedGen + 1,
+      bestFitness: parseFloat(bestEval.fitness.toFixed(3)),
+      avgFitness: parseFloat(ensembleMeanFitness.toFixed(3)),
+      diversity: computeSimplexDiversity(bestWeights),
+      bestGenome: bestWeights,
+      source: "meta",
+    });
   }
 
   return bestWeights;

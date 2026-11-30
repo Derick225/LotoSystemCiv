@@ -11,6 +11,13 @@ import { initializeLotoEngineWasm, runAntColonyOptimizationHpc } from './wasm/lo
  */
 
 const DEFAULT_TIMEOUT = 8000;
+const DOMAIN_SIZE = 90;
+const DRAW_SIZE = 5;
+const P0_5_90 = DRAW_SIZE / DOMAIN_SIZE;
+const T0_CYCLE = DOMAIN_SIZE / DRAW_SIZE;
+
+const clamp = (val: number, lo: number, hi: number): number =>
+    Math.max(lo, Math.min(hi, val));
 
 const getStringHash = (str: string): number => {
     let hash = 0;
@@ -33,6 +40,39 @@ const shuffleArray = <T>(arr: T[], prng: LCG): T[] => {
 };
 
 /**
+ * Calcule le gain continu d'alignement avec les cibles contextuelles de l'Oracle,
+ * sans saut binaire (+10 / +5) et borné lissement dans [baseConfidence, 99].
+ */
+const computeTargetAlignmentConfidence = (
+    baseConfidence: number,
+    numbers: number[],
+    oracleTargets: number[],
+    gainScale: number = 1.0
+): { confidence: number; isOracleBiased: boolean } => {
+    const safeBase = clamp(Number.isFinite(baseConfidence) ? baseConfidence : 50, 1, 99);
+    if (!oracleTargets || oracleTargets.length === 0) {
+        return { confidence: safeBase, isOracleBiased: false };
+    }
+    const targetSet = new Set(oracleTargets);
+    let overlap = 0;
+    for (const n of numbers) {
+        if (targetSet.has(n)) overlap++;
+    }
+    if (overlap === 0) {
+        return { confidence: safeBase, isOracleBiased: false };
+    }
+    const denom = Math.max(1, Math.min(DRAW_SIZE, targetSet.size));
+    const overlapRatio = overlap / denom;
+    // Compression logistique douce dans la marge restante (99 - safeBase), proportionnelle à 5/18 (= DRAW_SIZE / T0_CYCLE)
+    const maxLiftFraction = (DRAW_SIZE / T0_CYCLE) * clamp(gainScale, 0, 1);
+    const aligned = safeBase + (99 - safeBase) * overlapRatio * maxLiftFraction;
+    return {
+        confidence: clamp(Math.round(aligned), 1, 99),
+        isOracleBiased: true
+    };
+};
+
+/**
  * Exécute l'optimisation par colonie de fourmis avec gestion de timeout et contexte vocal.
  */
 export const runAntColonyOptimization = async (
@@ -41,32 +81,27 @@ export const runAntColonyOptimization = async (
     timeoutMs: number = DEFAULT_TIMEOUT,
     drawName?: string
 ): Promise<AntColonyPath[]> => {
-    // Besoin d'un minimum d'historique pour construire le graphe heuristique
     if (!history) return [];
     
     const inferredDraw = drawName || history.find((d) => d?.drawName || d?.draw_name)?.drawName || history.find((d) => d?.draw_name)?.draw_name || "";
     const activeDraw = inferredDraw || "__isolated_aco__";
     const purifiedHistory = inferredDraw ? purifyHistoryForDraw(inferredDraw, history) : history;
     
-    if (purifiedHistory.length < 15) return fallbackHeuristic(purifiedHistory);
+    if (purifiedHistory.length < 15) return fallbackHeuristic(purifiedHistory, vocalContext);
 
     const h = calculateFractalIndex(purifiedHistory);
     const entropy = calculateShannonEntropy(purifiedHistory.slice(0, 50)).normalized;
 
-    // CORRECTION : Paramètres ACO dérivés continûment du régime du marché
-    // Alpha (Pheromone) : Plus Hurst est élevé, plus on fait confiance à l'historique (phéromones)
+    // Paramètres ACO dérivés continûment du régime stochastique
     const alpha = 1.0 + (2.0 * Math.max(0, h - 0.5));
-    // Beta (Heuristique) : Plus le système est chaotique, plus on se fie à l'heuristique locale (gaps, etc.)
     const beta = 1.0 + (3.0 * entropy);
-    // Rho (Évaporation) : Calibré en fonction de la taille de l'historique
-    const rho = 0.05 + 0.15 * Math.exp(-purifiedHistory.length / 250.0);
-    // q0 (Exploitation) : Inversement proportionnel à l'incertitude
+    const rho = P0_5_90 + (3.0 * P0_5_90) * Math.exp(-purifiedHistory.length / (T0_CYCLE * 14));
     const q0 = Math.max(0.1, 1.0 - entropy);
 
     const oracleTargets = vocalContext?.targets || [];
 
     const config = { 
-        antsCount: Math.ceil(90 * (0.5 + entropy)), // Nombre de fourmis proportionnel au chaos (ex: 90 * (0.5 + entropy))
+        antsCount: Math.ceil(DOMAIN_SIZE * (0.5 + entropy)),
         generations: Math.ceil(100 * (1.0 + h)), 
         alpha, 
         beta, 
@@ -75,20 +110,19 @@ export const runAntColonyOptimization = async (
         biasTargets: oracleTargets
     };
 
-    // Exécution 100% locale via Web Worker + Rust/WASM HPC (Zéro appel Edge Function Supabase)
     if (typeof Worker === 'undefined') {
         try {
             await initializeLotoEngineWasm();
             const numDraws = purifiedHistory.length;
-            const flatHistory = new Int32Array(numDraws * 5);
+            const flatHistory = new Int32Array(numDraws * DRAW_SIZE);
             for (let d = 0; d < numDraws; d++) {
                 const g = purifiedHistory[d].gagnants || [];
-                for (let c = 0; c < 5; c++) flatHistory[d * 5 + c] = g[c] || 0;
+                for (let c = 0; c < DRAW_SIZE; c++) flatHistory[d * DRAW_SIZE + c] = g[c] || 0;
             }
             const hpcRes = runAntColonyOptimizationHpc({
                 flatHistory,
                 numDraws,
-                winCols: 5,
+                winCols: DRAW_SIZE,
                 antsCount: config.antsCount,
                 generations: config.generations,
                 alpha: config.alpha,
@@ -97,29 +131,32 @@ export const runAntColonyOptimization = async (
                 q0: config.q0,
                 seed: getStringHash(`${activeDraw}_${purifiedHistory[0]?.date || 'default'}`)
             });
-            const isOracle = oracleTargets.some(t => hpcRes.bestNumbers.includes(t));
-            const confidence = isOracle ? Math.min(99, hpcRes.confidence + 10) : hpcRes.confidence;
+            const { confidence, isOracleBiased } = computeTargetAlignmentConfidence(
+                hpcRes.confidence,
+                hpcRes.bestNumbers,
+                oracleTargets,
+                1.0
+            );
             const optimizedBestPath: AntColonyPath = {
                 numbers: hpcRes.bestNumbers,
-                pheromoneDensity: hpcRes.pheromoneDensity,
-                isOracleBiased: isOracle,
+                pheromoneDensity: Number((confidence / 100.0).toFixed(4)),
+                isOracleBiased,
                 confidence
             };
             const variations = generateVariations(hpcRes.bestNumbers, purifiedHistory, vocalContext, confidence, activeDraw);
             return [optimizedBestPath, ...variations];
         } catch {
-            return fallbackHeuristic(purifiedHistory);
+            return fallbackHeuristic(purifiedHistory, vocalContext);
         }
     }
 
     return new Promise((resolve) => {
         const worker = new Worker(new URL('./workers/aco.worker.ts?worker', import.meta.url), { type: 'module' });
         
-        // Sécurité : Timeout configurable côté client
         const timeout = setTimeout(() => {
             worker.terminate();
             console.warn(`ACO Worker Timeout (${timeoutMs}ms) - Fallback Heuristic triggered`);
-            resolve(fallbackHeuristic(purifiedHistory));
+            resolve(fallbackHeuristic(purifiedHistory, vocalContext));
         }, timeoutMs);
 
         worker.onmessage = (e) => {
@@ -129,27 +166,31 @@ export const runAntColonyOptimization = async (
                 clearTimeout(timeout);
                 worker.terminate();
                 
-                if (bestPath && Array.isArray(bestPath.numbers) && bestPath.numbers.length === 5) {
-                    const isOracle = oracleTargets.some(t => bestPath.numbers.includes(t));
-                    const confidence = isOracle ? Math.min(99, bestPath.confidence + 10) : bestPath.confidence;
+                if (bestPath && Array.isArray(bestPath.numbers) && bestPath.numbers.length === DRAW_SIZE) {
+                    const { confidence, isOracleBiased } = computeTargetAlignmentConfidence(
+                        bestPath.confidence,
+                        bestPath.numbers,
+                        oracleTargets,
+                        1.0
+                    );
                     const optimizedBestPath: AntColonyPath = {
                         ...bestPath,
-                        isOracleBiased: isOracle,
-                        confidence: confidence,
-                        pheromoneDensity: confidence / 100.0
+                        isOracleBiased,
+                        confidence,
+                        pheromoneDensity: Number((confidence / 100.0).toFixed(4))
                     };
 
                     const variations = generateVariations(bestPath.numbers, purifiedHistory, vocalContext, confidence, activeDraw);
                     
                     resolve([optimizedBestPath, ...variations]);
                 } else {
-                    resolve(fallbackHeuristic(purifiedHistory));
+                    resolve(fallbackHeuristic(purifiedHistory, vocalContext));
                 }
             } else if (error) {
                 clearTimeout(timeout);
                 worker.terminate();
                 console.error("ACO Worker Error:", error);
-                resolve(fallbackHeuristic(purifiedHistory));
+                resolve(fallbackHeuristic(purifiedHistory, vocalContext));
             }
         };
 
@@ -157,10 +198,9 @@ export const runAntColonyOptimization = async (
             clearTimeout(timeout);
             worker.terminate();
             console.error("ACO Worker Error Event:", err);
-            resolve(fallbackHeuristic(purifiedHistory));
+            resolve(fallbackHeuristic(purifiedHistory, vocalContext));
         };
 
-        // Configuration ACS (Ant Colony System) envoyée au worker avec transfert zero-copy
         const packed = packHistory(purifiedHistory);
         worker.postMessage({ 
             historyBuffer: packed.historyBuffer,
@@ -184,12 +224,8 @@ const generateVariations = (
 ): AntColonyPath[] => {
     const variations: AntColonyPath[] = [];
     const oracleTargets = vocalContext?.targets || [];
-    const normalizedConfidence = Math.max(Number.EPSILON, Math.min(1 - Number.EPSILON, baseConfidence / 100.0));
+    const normalizedConfidence = clamp(baseConfidence / 100.0, 1e-6, 1 - 1e-6);
     
-    // Seed déterministe basé sur le contexte de tirage et de l'historique.
-    // ZÉRO HASARD (AGENTS.md) : aucun repli sur Date.now() qui rendrait le seed
-    // (et donc les variations ACO) non reproductible. À historique vide, le seed
-    // reste une fonction déterministe du chemin de base et du tirage actif.
     const activeDraw = drawName || history.find((d) => d?.drawName || d?.draw_name)?.drawName || history.find((d) => d?.draw_name)?.draw_name || "__isolated_aco__";
     const timestamp = history.length > 0
         ? getStringHash(history[0].date)
@@ -200,10 +236,9 @@ const generateVariations = (
     const seenTickets = new Set<string>();
     seenTickets.add([...base].sort((a, b) => a - b).join('-'));
 
-    // Pré-calcul des gaps pour heuristique
     const currentGaps = new Map<number, number>();
     if (history.length > 0) {
-        for (let i = 1; i <= 90; i++) {
+        for (let i = 1; i <= DOMAIN_SIZE; i++) {
             let gap = 0;
             for (const draw of history) {
                 if (draw.gagnants.includes(i)) break;
@@ -213,19 +248,19 @@ const generateVariations = (
         }
     }
 
-    const maxVariations = Math.ceil(5 * (1.0 - normalizedConfidence)); // Plus la confiance est basse, plus on explore
+    const maxVariations = Math.ceil(DRAW_SIZE * (1.0 - normalizedConfidence));
+    // Température softmax continue liée à l'incertitude du chemin principal (jamais < 5/90)
+    const softmaxTemperature = Math.max(P0_5_90, 1.0 - normalizedConfidence);
 
     for (let v = 0; v < maxVariations; v++) {
         const variant = [...base];
         const mutationsCount = prng.next() < (1.0 - normalizedConfidence) ? 2 : 1;
         
-        // Sélection déterministe des indices à muter à l'aide de Fisher-Yates
         const indices = shuffleArray([0, 1, 2, 3, 4], prng).slice(0, mutationsCount);
 
         for (const idx of indices) {
             const originalVal = variant[idx];
             
-            // Calcul des scores heuristiques pour chaque stratégie de mutation
             const scoreOracle = oracleTargets.filter(t => !variant.includes(t)).length > 0 ? normalizedConfidence : 0;
             
             const originalGap = currentGaps.get(originalVal) || 0;
@@ -233,13 +268,12 @@ const generateVariations = (
                 .filter(([n, g]) => n !== originalVal && Math.abs(g - originalGap) <= 2 && !variant.includes(n));
             const scoreGap = gapCandidates.length > 0 ? (1.0 - normalizedConfidence) : 0;
             
-            const scoreVoisinage = normalizedConfidence; // Toujours une option viable
+            const scoreVoisinage = normalizedConfidence;
 
-            // CORRECTION : Distribution Softmax pour choisir la stratégie, pas de probabilités magiques
             const scores = [scoreOracle, scoreGap, scoreVoisinage];
             const maxScore = Math.max(...scores, Number.EPSILON);
-            const exps = scores.map(s => Math.exp((s - maxScore) / 0.5)); // Température 0.5 pour lisser
-            const sumExps = exps.reduce((a, b) => a + b, 0);
+            const exps = scores.map(s => Math.exp((s - maxScore) / softmaxTemperature));
+            const sumExps = exps.reduce((a, b) => a + b, 0) || 1;
             const probs = exps.map(e => e / sumExps);
             
             const pOracle = probs[0];
@@ -256,13 +290,11 @@ const generateVariations = (
                 const candidateIdx = gapCandidates.length > 0 ? Math.floor(prng.next() * gapCandidates.length) : 0;
                 newVal = gapCandidates.length > 0 ? gapCandidates[candidateIdx][0] : originalVal;
             } else {
-                // Mutation de voisinage déterministe
                 const shift = prng.next() > 0.5 ? 1 : -1;
                 newVal = originalVal + shift;
             }
 
-            // Correction des bornes [1, 90] de manière mathématiquement robuste et continue
-            newVal = ((newVal - 1) % 90 + 90) % 90 + 1;
+            newVal = ((newVal - 1) % DOMAIN_SIZE + DOMAIN_SIZE) % DOMAIN_SIZE + 1;
 
             if (!variant.includes(newVal)) {
                 variant[idx] = newVal;
@@ -274,16 +306,24 @@ const generateVariations = (
 
         if (!seenTickets.has(signature)) {
             seenTickets.add(signature);
-            const isOracleBiased = oracleTargets.some(t => sortedVariant.includes(t));
-            
-            // Décroissance de confiance théorique basée sur la distance de Hamming implicite
-            const decayFactor = Math.exp(-v / (normalizedConfidence * 2 + Number.EPSILON));
-            const confidence = Math.max(1, Math.min(99, baseConfidence * decayFactor + (isOracleBiased ? 5 : 0)));
+
+            let hammingDiff = 0;
+            for (const num of sortedVariant) {
+                if (!base.includes(num)) hammingDiff++;
+            }
+            const decayFactor = Math.exp(-(v + hammingDiff * 0.5) / (normalizedConfidence * 2.0 + P0_5_90));
+            const decayedBase = baseConfidence * decayFactor;
+            const { confidence, isOracleBiased } = computeTargetAlignmentConfidence(
+                decayedBase,
+                sortedVariant,
+                oracleTargets,
+                0.5 * decayFactor
+            );
 
             variations.push({
                 numbers: sortedVariant,
-                pheromoneDensity: (confidence / 100.0) * decayFactor, 
-                confidence: Math.round(confidence),
+                pheromoneDensity: Number(((confidence / 100.0) * decayFactor).toFixed(4)), 
+                confidence,
                 isOracleBiased
             });
         }
@@ -292,47 +332,61 @@ const generateVariations = (
 };
 
 /**
- * Fallback rapide optimisé sans nombres magiques d'historique.
- * Retourne les numéros les plus récents pondérés exponentiellement.
+ * Fallback rapide optimisé sans nombres magiques.
+ * Dérive ses métriques de confiance de la saturation d'échantillon et de la concentration de fréquence.
  */
-const fallbackHeuristic = (history: DrawResult[]): AntColonyPath[] => {
+const fallbackHeuristic = (
+    history: DrawResult[],
+    vocalContext?: OracleVocalContext | null
+): AntColonyPath[] => {
     const freqMap = new Map<number, number>();
-    const limit = Math.min(history.length, Math.ceil(history.length * 0.5)); // 50% de l'historique disponible
+    const limit = Math.max(0, Math.min(history.length, Math.ceil(history.length * (1.0 - DRAW_SIZE / T0_CYCLE))));
+    const halfLife = Math.max(1, limit / 3.0);
     
     for (let i = 0; i < limit; i++) {
-        // Poids décroissant exponentiel : w = exp(-i / half_life)
-        const halfLife = Math.max(1, Math.floor(limit / 3));
         const weight = Math.exp(-i / halfLife);
-        for (const n of history[i].gagnants) {
-            freqMap.set(n, (freqMap.get(n) || 0) + weight);
+        for (const n of (history[i]?.gagnants || [])) {
+            if (n >= 1 && n <= DOMAIN_SIZE) {
+                freqMap.set(n, (freqMap.get(n) || 0) + weight);
+            }
         }
     }
     
-    const sorted = Array.from(freqMap.entries())
-        .sort((a, b) => b[1] - a[1])
-        .slice(0, 5)
-        .map(e => e[0])
-        .sort((a, b) => a - b);
+    const ranked = Array.from(freqMap.entries()).sort((a, b) => b[1] - a[1]);
+    const totalMass = ranked.reduce((sum, [, val]) => sum + val, 0);
+    const top5 = ranked.slice(0, DRAW_SIZE);
+    const top5Mass = top5.reduce((sum, [, val]) => sum + val, 0);
 
+    let fallbackNumbers = top5.map(e => e[0]).sort((a, b) => a - b);
     const firstWinners = history[0]?.gagnants || [];
-    let fallbackNumbers = sorted;
-    if (fallbackNumbers.length < 5) {
+    if (fallbackNumbers.length < DRAW_SIZE) {
         const set = new Set(fallbackNumbers);
         for (const n of firstWinners) {
-            if (set.size >= 5) break;
-            if (n >= 1 && n <= 90) set.add(n);
+            if (set.size >= DRAW_SIZE) break;
+            if (n >= 1 && n <= DOMAIN_SIZE) set.add(n);
         }
-        for (let n = 1; n <= 90 && set.size < 5; n++) {
+        for (let n = 1; n <= DOMAIN_SIZE && set.size < DRAW_SIZE; n++) {
             set.add(n);
         }
         fallbackNumbers = Array.from(set).sort((a, b) => a - b);
     }
 
+    const sampleSaturation = Math.tanh(history.length / T0_CYCLE);
+    const massConcentration = totalMass > 0 ? clamp(top5Mass / totalMass, P0_5_90, 1.0) : P0_5_90;
+    const rawHeuristicConfidence = clamp(sampleSaturation * (P0_5_90 + massConcentration) * 100, 1, 75);
+    const oracleTargets = vocalContext?.targets || [];
+    const { confidence, isOracleBiased } = computeTargetAlignmentConfidence(
+        rawHeuristicConfidence,
+        fallbackNumbers,
+        oracleTargets,
+        sampleSaturation
+    );
+
     return [{
         numbers: fallbackNumbers,
-        pheromoneDensity: 0.5,
-        confidence: 45,
-        isOracleBiased: false
+        pheromoneDensity: Number((confidence / 100.0).toFixed(4)),
+        confidence,
+        isOracleBiased
     }];
 };
 

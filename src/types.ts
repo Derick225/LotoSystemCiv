@@ -73,10 +73,35 @@ export interface PredictionHistoryItem {
   scenarioName?: string;
 }
 
+export type MarginalRuptureDriver =
+  | "RUPTURE_CYCLE"
+  | "ORTHOGONAL_SHIFT"
+  | "SYNERGY_BRIDGE"
+  | "CONFORMAL_TAIL";
+
+export interface MarginalRuptureVector {
+  number: number;
+  ruptureScore: number;
+  conformalMassPct: number;
+  orthogonalityPct: number;
+  gapBreakoutPct: number;
+  cooccurrenceLift: number;
+  dominantDriver: MarginalRuptureDriver;
+}
+
+export interface ConformalRuptureMeta {
+  coverageAlpha: number;
+  conformalPoolSize: number;
+  avgOrthogonalityPct: number;
+  decadeCoverageCount: number;
+}
+
 export interface Prediction {
   drawName?: string;
   suggestedNumbers: number[];
   candidates: number[];
+  marginalRuptureVectors?: MarginalRuptureVector[];
+  conformalMeta?: ConformalRuptureMeta;
   confidence: number;
   confidenceNote?: string;
   analysis: string;
@@ -863,6 +888,9 @@ export interface PlatinumScenario {
   /** Rang de risque RELATIF parmi les scénarios mesurés (terciles de relativeIndex), pas une probabilité. */
   risk: "LOW" | "MEDIUM" | "HIGH";
   color: string;
+  regimeFit?: number;
+  portfolioDiversityPct?: number;
+  strategyLiftHint?: string;
   genomicProfile?: {
     focus: string;
     mrrBoost?: number;

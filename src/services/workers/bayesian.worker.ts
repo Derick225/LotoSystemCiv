@@ -1,16 +1,15 @@
 import { AlgoWeights, AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
 import { LCG } from '../../utils/mathUtils';
-import { unpackHistory, computeAdaptiveCoeffs, AdaptiveCoeffs } from './zeroCopy';
-import { getMirrorNumber, getComplement90, drawHasMachineNumbers } from '../../config/networks';
+import { unpackHistory, computeAdaptiveCoeffs } from './zeroCopy';
+import { drawHasMachineNumbers } from '../../config/networks';
+import {
+  buildMultiChannelTensorsFromHistory,
+  evaluateWalkForwardTensorFitness,
+  normalizeSimplexWeights,
+  type TensorContext,
+} from './sharedOptimizerCore';
 
 export {};
-
-interface TensorContext {
-  drawId: string;
-  targetWinners: number[];
-  topologicalProximity?: Record<number, number>;
-  matrix: Record<number, Record<AlgoKey, number>>;
-}
 
 interface BayesianWorkerConfig {
     initialSamples: number;
@@ -18,158 +17,6 @@ interface BayesianWorkerConfig {
     gamma: number;
     historyDepth: number;
 }
-
-// Norme L1 stricte avec bornes dynamiques et préservation des canaux désactivés
-const normalizeWeights = (
-  w: AlgoWeights,
-  forcedZeroKeys: ReadonlySet<string> = new Set()
-): AlgoWeights => {
-  const keys = Object.keys(w) as AlgoKey[];
-  const activeKeys = keys.filter((k) => !forcedZeroKeys.has(k));
-  const normalized = { ...w };
-
-  keys.forEach((k) => {
-    if (forcedZeroKeys.has(k)) {
-      normalized[k] = 0;
-    }
-  });
-
-  if (activeKeys.length === 0) {
-    return normalized;
-  }
-
-  const numKeys = activeKeys.length;
-  const total = activeKeys.reduce((acc, k) => acc + Math.abs(w[k] ?? 0), 0);
-
-  if (total <= 0) {
-    activeKeys.forEach((k) => {
-      normalized[k] = 1.0 / numKeys;
-    });
-    return normalized;
-  }
-
-  const FLOOR = 1.0 / (2.0 * numKeys);
-  const CEILING = 2.0 / Math.sqrt(numKeys);
-
-  activeKeys.forEach((k) => {
-    let val = Math.abs(normalized[k]!) / total;
-    val = Math.max(FLOOR, Math.min(CEILING, val));
-    normalized[k] = parseFloat(val.toFixed(6));
-  });
-
-  const currentSum = activeKeys.reduce((acc, k) => acc + normalized[k]!, 0);
-  if (Math.abs(currentSum - 1.0) > 1e-6) {
-    const diff = 1.0 - currentSum;
-    normalized[activeKeys[0]] = parseFloat((normalized[activeKeys[0]]! + diff).toFixed(6));
-  }
-  return normalized;
-};
-
-// Évaluation tensorielle déterministe (micro-secondes)
-const evaluateTensor = (w: AlgoWeights, tensors: TensorContext[], coeffs?: AdaptiveCoeffs): number => {
-  let totalHits = 0;
-  const coeffsToUse = coeffs || computeAdaptiveCoeffs(tensors);
-
-  for (const tensor of tensors) {
-    const scores: { num: number; score: number }[] = [];
-    const allScores: number[] = [];
-
-    for (let num = 1; num <= 90; num++) {
-      let sum = 0;
-      const metrics = tensor.matrix[num];
-      if (!metrics) continue;
-      const keys = Object.keys(w) as AlgoKey[];
-      for (const k of keys) {
-        sum += (metrics[k as AlgoKey] || 0) * (w[k as AlgoKey] || 0);
-      }
-      allScores.push(sum);
-      scores.push({ num, score: sum });
-    }
-
-    if (allScores.length === 0) continue;
-
-    const sortedScores = [...allScores].sort((a, b) => a - b);
-    const median = sortedScores[Math.floor(sortedScores.length / 2)];
-    const mean = allScores.reduce((a, b) => a + b, 0) / allScores.length;
-    const variance = allScores.reduce((a, b) => a + Math.pow(b - mean, 2), 0) / allScores.length;
-    const stdDev = Math.sqrt(variance) || Number.EPSILON;
-    const slope = 1.0 / stdDev; 
-
-    scores.forEach(s => {
-      const zScore = (s.score - median) / stdDev;
-      s.score = 100 / (1 + Math.exp(-slope * zScore));
-    });
-
-    scores.sort((a, b) => b.score !== a.score ? b.score - a.score : a.num - b.num);
-    const top5 = scores.slice(0, 5).map(s => s.num);
-    const top10 = scores.slice(0, 10).map(s => s.num);
-
-    const getGridPos = (val: number) => {
-      const row = Math.floor((val - 1) / 10);
-      const col = (val - 1) % 10;
-      return { row, col };
-    };
-
-    let totalContinLoss = 0;
-    tensor.targetWinners.forEach((wVal) => {
-      let maxSimForWinner = 1e-9;
-      top5.forEach((p) => {
-        let sim = 0.0;
-        if (p === wVal) {
-          sim = 1.0;
-        } else {
-          const linSim = Math.exp(-0.25 * Math.abs(p - wVal)) * (coeffsToUse.cLinear / 0.25);
-          const posP = getGridPos(p);
-          const posW = getGridPos(wVal);
-          const gridDist = Math.sqrt(Math.pow(posP.row - posW.row, 2) + Math.pow(posP.col - posW.col, 2));
-          const gridSim = Math.exp(-0.35 * gridDist) * (coeffsToUse.cGrid / 0.35);
-
-          let mirrorSim = 0.0;
-          if (p === getComplement90(wVal)) mirrorSim = coeffsToUse.cMirror;
-          const mirP = getMirrorNumber(p);
-          if (mirP >= 1 && mirP <= 90 && mirP === wVal) mirrorSim = Math.max(mirrorSim, coeffsToUse.cMirror * 0.9);
-
-          let harmonicSim = 0.0;
-          if (p % 10 === wVal % 10) harmonicSim = coeffsToUse.cHarmonic;
-
-          let decadeSim = 0.0;
-          if (Math.floor((p - 1) / 10) === Math.floor((wVal - 1) / 10)) decadeSim = coeffsToUse.cDecade;
-
-          sim = Math.max(linSim, gridSim, mirrorSim, harmonicSim, decadeSim);
-        }
-        if (sim > maxSimForWinner) maxSimForWinner = sim;
-      });
-      totalContinLoss += (1.0 - maxSimForWinner);
-    });
-
-    const targetSize = tensor.targetWinners.length || 5;
-    const globalSimilarityScore = targetSize - totalContinLoss; 
-
-    let top10Energy = 0;
-    if (tensor.topologicalProximity) {
-        top10.forEach((p, idx) => {
-            const prox = tensor.topologicalProximity![p] || 0;
-            const rankWeight = Math.exp(-0.2 * idx); 
-            top10Energy += Math.tanh(prox * rankWeight);
-        });
-    } else {
-        tensor.targetWinners.forEach(w => {
-          let nodeEnergy = 0;
-          top10.forEach((p, idx) => {
-            const rankWeight = Math.exp(-0.2 * idx); 
-            const proximity = Math.exp(-0.15 * Math.abs(p - w));
-            nodeEnergy += proximity * rankWeight;
-          });
-          top10Energy += Math.tanh(nodeEnergy);
-        });
-    }
-
-    const baseReward = globalSimilarityScore * (targetSize / 2.5) + top10Energy;
-    const exponentialBonus = Math.pow(globalSimilarityScore, 2.0) * (targetSize / 2.5);
-    totalHits += baseReward + exponentialBonus;
-  }
-  return totalHits;
-};
 
 class MultivariateGaussianKDE {
     private keys: string[];
@@ -191,7 +38,7 @@ class MultivariateGaussianKDE {
             for (const pt of dataset) {
                 sum += pt[this.keys[i]] || 0;
             }
-            this.mean[i] = sum / dataset.length;
+            this.mean[i] = sum / Math.max(1, dataset.length);
         }
 
         const cov = Array.from({ length: this.d }, () => new Float64Array(this.d));
@@ -211,13 +58,13 @@ class MultivariateGaussianKDE {
         for (let i = 0; i < this.d; i++) {
             diagSum += cov[i][i];
         }
-        const avgVar = diagSum / this.d;
+        const avgVar = diagSum / Math.max(1, this.d);
         const lambda = Math.max(1e-5, (1.0 / (this.d + 1.0)) * avgVar);
         for (let i = 0; i < this.d; i++) {
             cov[i][i] += lambda;
         }
 
-        const n = dataset.length;
+        const n = Math.max(1, dataset.length);
         const hScaling = Math.pow(n, -2 / (this.d + 4));
         const H = Array.from({ length: this.d }, () => new Float64Array(this.d));
         for (let i = 0; i < this.d; i++) {
@@ -252,7 +99,7 @@ class MultivariateGaussianKDE {
 
     public evaluate(x: Record<string, number>): number {
         let densitySum = 0;
-        const n = this.points.length;
+        const n = Math.max(1, this.points.length);
 
         for (const pt of this.points) {
             const y = new Float64Array(this.d);
@@ -323,7 +170,20 @@ ctx.onmessage = async (e) => {
         const { type, payload } = e.data;
         
         if (type === 'start') {
-            const { drawName, tensors, history, historyBuffer, drawCount, winningCount, totalCols, currentWeights, config, memoryObservations, timeSignature } = payload as {
+            const {
+                drawName,
+                tensors,
+                history,
+                historyBuffer,
+                drawCount,
+                winningCount,
+                totalCols,
+                currentWeights,
+                config,
+                regimeMetrics,
+                memoryObservations,
+                timeSignature
+            } = payload as {
                 drawName?: string;
                 tensors?: TensorContext[];
                 history?: any[];
@@ -333,6 +193,7 @@ ctx.onmessage = async (e) => {
                 totalCols?: number;
                 currentWeights: AlgoWeights;
                 config: BayesianWorkerConfig;
+                regimeMetrics?: { hurst?: number; entropy?: number };
                 memoryObservations?: { weights: AlgoWeights; score: number }[];
                 timeSignature: string;
             };
@@ -344,10 +205,19 @@ ctx.onmessage = async (e) => {
             if (!hasMachine) {
                 forcedZeroKeys.add(AlgoKey.MACHINE_TRANSFER);
             }
-            const sanitizedCurrentWeights = normalizeWeights(currentWeights, forcedZeroKeys);
+
+            const hurst = Math.max(0.05, Math.min(0.95, regimeMetrics?.hurst ?? 0.5));
+            const entropy = Math.max(0.05, Math.min(0.95, regimeMetrics?.entropy ?? 0.5));
+            const sanitizedCurrentWeights = normalizeSimplexWeights(currentWeights, entropy, forcedZeroKeys);
             
-            const activeTensors = tensors || [];
-            
+            const activeTensors: TensorContext[] =
+                tensors && tensors.length > 0
+                    ? tensors
+                    : buildMultiChannelTensorsFromHistory(hist, config.historyDepth || 40, hasMachine);
+            const coeffs = computeAdaptiveCoeffs(activeTensors);
+            const evaluateWeights = (w: AlgoWeights): number =>
+                evaluateWalkForwardTensorFitness(w, activeTensors, coeffs, hurst, entropy);
+
             const prng = new LCG(`bayesian_${timeSignature}_${config.initialSamples}`);
             const typedConfig = config as BayesianWorkerConfig;
             const keys = Object.values(AlgoKey).filter(
@@ -357,21 +227,19 @@ ctx.onmessage = async (e) => {
             let progressCount = 0;
             const totalSteps = typedConfig.initialSamples + typedConfig.bayesianIterations;
             
-            // Calcul du score de base déterministe via la méthode d'évaluation tensorielle rapide
-            const baselineScore = evaluateTensor(sanitizedCurrentWeights, activeTensors);
+            const baselineScore = evaluateWeights(sanitizedCurrentWeights);
             
             const updateProgress = (best: number) => {
                 progressCount++;
                 ctx.postMessage({ type: 'progress', data: { gen: progressCount, progress: Math.round((progressCount / totalSteps) * 100), bestScore: best }});
             };
 
-            // Normalisation à chaud des observations mémoire par rapport aux tenseurs actuels
             const observations: { weights: AlgoWeights; score: number }[] = memoryObservations 
                 ? memoryObservations.map(o => {
-                    const sanitizedMemWeights = normalizeWeights(o.weights, forcedZeroKeys);
+                    const sanitizedMemWeights = normalizeSimplexWeights(o.weights, entropy, forcedZeroKeys);
                     return {
                         weights: sanitizedMemWeights,
-                        score: evaluateTensor(sanitizedMemWeights, activeTensors)
+                        score: evaluateWeights(sanitizedMemWeights)
                     };
                 })
                 : [];
@@ -386,43 +254,44 @@ ctx.onmessage = async (e) => {
                     const weight = sanitizedCurrentWeights[key as AlgoKey] || 0;
                     const replaceFactor = prng.next();
                     const scaleFactor = Math.cos(prng.next() * Math.PI / 2.0);
-                    
                     randomWeights[key as AlgoKey] = (weight * scaleFactor) * (1 - replaceFactor) + prng.next() * replaceFactor;
                 }
                 
-                const normWeights = normalizeWeights(randomWeights, forcedZeroKeys);
-                const score = evaluateTensor(normWeights, activeTensors);
+                const normWeights = normalizeSimplexWeights(randomWeights, entropy, forcedZeroKeys);
+                const score = evaluateWeights(normWeights);
                 observations.push({ weights: normWeights, score });
                 
                 const currentBest = Math.max(...observations.map(o => o.score), baselineScore);
                 updateProgress(currentBest);
             }
 
+            // Quantile TPE borné strictement dans [0.1, 0.45] pour garantir goodObs >= 2 et badObs >= 2
+            const safeGamma = Math.max(0.1, Math.min(0.45, typedConfig.gamma));
+
             for (let i = 0; i < typedConfig.bayesianIterations; i++) {
                 observations.sort((a, b) => b.score - a.score);
                 
-                const splitIndex = Math.max(2, Math.floor(observations.length * typedConfig.gamma));
+                const maxSplit = Math.max(2, observations.length - 2);
+                const splitIndex = Math.min(maxSplit, Math.max(2, Math.floor(observations.length * safeGamma)));
                 const goodObs = observations.slice(0, splitIndex);
                 const badObs = observations.slice(splitIndex);
 
-                const goodKDE = new MultivariateGaussianKDE(keys as string[], goodObs.map(o => o.weights as Record<string, number>));
-                const badKDE = new MultivariateGaussianKDE(keys as string[], badObs.map(o => o.weights as Record<string, number>));
-
                 let bestCandidate: AlgoWeights | null = null;
-                let maxRatio = -Infinity;
-                
-                const numCandidates = Math.max(keys.length, Math.ceil(Math.sqrt(observations.length) * 4));
-                for (let c = 0; c < numCandidates; c++) {
-                    const cand = goodKDE.sample(prng) as AlgoWeights;
-                    
-                    const l_x = goodKDE.evaluate(cand as any);
-                    const g_x = badKDE.evaluate(cand as any);
-                    
-                    const ratioScore = Math.log((l_x + 1e-12) / (g_x + 1e-12));
-                    
-                    if (ratioScore > maxRatio) {
-                        maxRatio = ratioScore;
-                        bestCandidate = cand;
+                if (goodObs.length >= 2 && badObs.length >= 2) {
+                    const goodKDE = new MultivariateGaussianKDE(keys as string[], goodObs.map(o => o.weights as Record<string, number>));
+                    const badKDE = new MultivariateGaussianKDE(keys as string[], badObs.map(o => o.weights as Record<string, number>));
+
+                    let maxRatio = -Infinity;
+                    const numCandidates = Math.max(keys.length, Math.ceil(Math.sqrt(observations.length) * 4));
+                    for (let c = 0; c < numCandidates; c++) {
+                        const cand = goodKDE.sample(prng) as AlgoWeights;
+                        const l_x = goodKDE.evaluate(cand as any);
+                        const g_x = badKDE.evaluate(cand as any);
+                        const ratioScore = Math.log((l_x + 1e-12) / (g_x + 1e-12));
+                        if (ratioScore > maxRatio) {
+                            maxRatio = ratioScore;
+                            bestCandidate = cand;
+                        }
                     }
                 }
 
@@ -430,8 +299,8 @@ ctx.onmessage = async (e) => {
                     forcedZeroKeys.forEach((zk) => {
                         bestCandidate![zk as AlgoKey] = 0;
                     });
-                    const normCandidate = normalizeWeights(bestCandidate, forcedZeroKeys);
-                    const score = evaluateTensor(normCandidate, activeTensors);
+                    const normCandidate = normalizeSimplexWeights(bestCandidate, entropy, forcedZeroKeys);
+                    const score = evaluateWeights(normCandidate);
                     observations.push({ weights: normCandidate, score });
                 }
                 
@@ -441,14 +310,14 @@ ctx.onmessage = async (e) => {
 
             observations.sort((a, b) => b.score - a.score);
             const bestObs = observations[0];
-            const improvement = bestObs.score - baselineScore;
+            const improvement = bestObs ? bestObs.score - baselineScore : 0;
 
             ctx.postMessage({
                 type: 'result',
                 data: {
-                    bestWeights: improvement > 0 ? bestObs.weights : sanitizedCurrentWeights,
+                    bestWeights: bestObs && improvement > 0 ? bestObs.weights : sanitizedCurrentWeights,
                     improvement,
-                    finalScore: Math.max(bestObs.score, baselineScore),
+                    finalScore: bestObs ? Math.max(bestObs.score, baselineScore) : baselineScore,
                     iterations: totalSteps,
                     observations
                 }

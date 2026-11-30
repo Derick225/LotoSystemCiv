@@ -292,40 +292,134 @@ export const generateProbabilisticScenarioMatrix = (params: {
   const rankedScores = [...denoisedScores].sort((a, b) => (b.score || 0) - (a.score || 0));
   const coherenceOf = buildTicketCoherenceScorer(denoisedScores, calibration);
 
+  // Vecteurs standardisés de référence pour comparer les canaux sur une même échelle (zéro seuil dur)
+  const scoreMean = rankedScores.length > 0 ? rankedScores.reduce((a, s) => a + (s.score || 0), 0) / rankedScores.length : 0;
+  const scoreStd =
+    rankedScores.length > 0
+      ? Math.sqrt(rankedScores.reduce((acc, s) => acc + Math.pow((s.score || 0) - scoreMean, 2), 0) / rankedScores.length)
+      : 0;
+  const zScore = (score: number): number => (scoreStd > 0 ? (score - scoreMean) / scoreStd : 0);
+
+  const standardizeFeature = (extractor: (s: ScoredNumber) => number): Map<number, number> => {
+    const raw = denoisedScores.map((s) => ({ num: s.num, val: extractor(s) }));
+    const n = raw.length;
+    if (n === 0) return new Map();
+    const mean = raw.reduce((a, b) => a + b.val, 0) / n;
+    const std = Math.sqrt(raw.reduce((a, b) => a + Math.pow(b.val - mean, 2), 0) / n);
+    const out = new Map<number, number>();
+    for (const item of raw) {
+      out.set(item.num, std > 0 ? (item.val - mean) / std : 0);
+    }
+    return out;
+  };
+
+  // Sélection gloutonne continue avec équilibre structurel (diversité de dizaines & parité)
+  const selectBalancedPortfolioTicket = (
+    initialAnchors: number[],
+    utilityOf: (num: number) => number,
+    diversityStrength: number
+  ): number[] => {
+    const picked = new Set<number>(initialAnchors);
+    const available = rankedScores.map((s) => s.num);
+    while (picked.size < TICKET_SIZE) {
+      let bestNum = -1;
+      let bestVal = -Infinity;
+      const pickedArr = Array.from(picked);
+      const oddCount = pickedArr.filter((x) => x % 2 === 1).length;
+      const targetOdd = TICKET_SIZE / 2;
+      const decadeCounts = new Map<number, number>();
+      for (const x of pickedArr) {
+        const d = Math.floor((x - 1) / 10);
+        decadeCounts.set(d, (decadeCounts.get(d) || 0) + 1);
+      }
+
+      for (const num of available) {
+        if (picked.has(num)) continue;
+        const decade = Math.floor((num - 1) / 10);
+        const sameDecade = decadeCounts.get(decade) || 0;
+        const isOdd = num % 2 === 1 ? 1 : 0;
+        const nextOddDist = Math.abs(oddCount + isOdd - targetOdd);
+        const curOddDist = Math.abs(oddCount - targetOdd);
+        const parityGain = (curOddDist - nextOddDist) / TICKET_SIZE;
+        const decadePenalty = sameDecade / TICKET_SIZE;
+        const candidateVal = utilityOf(num) + diversityStrength * (parityGain - decadePenalty);
+        if (candidateVal > bestVal || (candidateVal === bestVal && num < bestNum)) {
+          bestVal = candidateVal;
+          bestNum = num;
+        }
+      }
+      if (bestNum === -1) break;
+      picked.add(bestNum);
+    }
+    return Array.from(picked).slice(0, TICKET_SIZE).sort((a, b) => a - b);
+  };
+
   // 1. Scénario 1: Consensus Symbiotique (Tamis ADN) — le ticket primaire du moteur
   const balancedTicket = [...selection].sort((a, b) => a - b);
+  const balancedSet = new Set(balancedTicket);
 
-  // 2. Scénario 2: Attracteur Fréquentiel (Défensif / Densité maximale)
-  const defensiveTicket = rankedScores
-    .slice(0, TICKET_SIZE)
-    .map((s) => s.num)
-    .sort((a, b) => a - b);
+  // 2. Scénario 2: Attracteur Fréquentiel (Défensif / Densité maximale & faible dispersion inter-canaux)
+  const zStableCore = standardizeFeature((s) => {
+    const bd = (s.breakdown || {}) as Record<string, number>;
+    const freq = Number(bd[AlgoKey.FREQUENCY] ?? s.score ?? 0);
+    const markov = Number(bd[AlgoKey.MARKOV] ?? s.score ?? 0);
+    const bayes = Number(bd[AlgoKey.BAYES] ?? s.score ?? 0);
+    const gap = Number(bd[AlgoKey.GAPS] ?? s.score ?? 0);
+    const core = [freq, markov, bayes, gap];
+    const m = core.reduce((a, b) => a + b, 0) / core.length;
+    const sd = Math.sqrt(core.reduce((a, v) => a + Math.pow(v - m, 2), 0) / core.length);
+    return m - sd / Math.sqrt(core.length);
+  });
+  const defensiveScale = 1 / Math.sqrt(TICKET_SIZE);
+  const defensiveTicket = selectBalancedPortfolioTicket(
+    [],
+    (num) => {
+      const s = denoisedScores.find((x) => x.num === num);
+      const baseZ = zScore(s?.score || 0);
+      const stableZ = zStableCore.get(num) ?? 0;
+      const tension = Math.abs(Number(explainabilityRecord[num]?.topologicalTension || 0));
+      const clonePenalty = balancedSet.has(num) ? defensiveScale * 0.5 : 0;
+      return baseZ + defensiveScale * stableZ - defensiveScale * tension - clonePenalty;
+    },
+    defensiveScale
+  );
 
-  // 3. Scénario 3: Rupture de Phase (Exploration Lyapunov / Agressif)
+  // 3. Scénario 3: Rupture de Phase (Exploration Lyapunov / Agressif — Top 3 ancrés + 2 éclaireurs de rupture)
   const top3 = rankedScores.slice(0, 3).map((s) => s.num);
-  const outsiderPool = rankedScores
-    .slice(5, 25)
-    .sort((a, b) => {
-      const tensionA = explainabilityRecord[a.num]?.topologicalTension || 0;
-      const tensionB = explainabilityRecord[b.num]?.topologicalTension || 0;
-      return tensionB - tensionA;
-    })
-    .map((s) => s.num);
+  const zTension = standardizeFeature((s) => {
+    const bd = (s.breakdown || {}) as Record<string, number>;
+    const rawTension = Number(explainabilityRecord[s.num]?.topologicalTension || 0);
+    const mom = Number(bd[AlgoKey.MOMENTUM] ?? 0);
+    const gapTrend = Number(bd[AlgoKey.GAP_TREND] ?? 0);
+    return rawTension + (mom + gapTrend) / (2 * DOMAIN_SIZE);
+  });
+  const aggressiveTicket = selectBalancedPortfolioTicket(
+    top3,
+    (num) => {
+      const s = denoisedScores.find((x) => x.num === num);
+      const rankIdx = rankedScores.findIndex((x) => x.num === num);
+      // Enveloppe lisse hors du top 3 pour explorer des candidats à forte tension sans effondrer la qualité
+      const rankEnvelope = rankIdx >= 0 ? Math.exp(-Math.max(0, rankIdx - 3) / (TICKET_SIZE * 3)) : 0;
+      return 0.55 * zScore(s?.score || 0) + 0.45 * (zTension.get(num) ?? 0) + rankEnvelope / TICKET_SIZE;
+    },
+    defensiveScale
+  );
 
-  const aggressiveTicket = Array.from(new Set([...top3, ...outsiderPool.slice(0, 2)]))
-    .slice(0, TICKET_SIZE)
-    .sort((a, b) => a - b);
-
-  // 4. Scénario 4: Résilience Hawkes (Auto-Excitant / Temporel)
-  const hawkesPool = [...denoisedScores]
-    .sort((a, b) => {
-      const hA = ((a.breakdown as any)?.["hawkes"] || (a.breakdown as any)?.["spatioTemporalHawkes"] || (a.breakdown as any)?.[AlgoKey.TEMPORAL] || 0);
-      const hB = ((b.breakdown as any)?.["hawkes"] || (b.breakdown as any)?.["spatioTemporalHawkes"] || (b.breakdown as any)?.[AlgoKey.TEMPORAL] || 0);
-      return hB - hA;
-    })
-    .slice(0, TICKET_SIZE)
-    .map((s) => s.num)
-    .sort((a, b) => a - b);
+  // 4. Scénario 4: Résilience Hawkes (Auto-Excitant / Temporel + Viabilité globale)
+  const zHawkes = standardizeFeature((s) => {
+    const bd = (s.breakdown || {}) as Record<string, number>;
+    const hawkesVal = Number(bd["hawkes"] ?? bd["spatioTemporalHawkes"] ?? bd[AlgoKey.TEMPORAL] ?? 0);
+    const momentumVal = Number(bd[AlgoKey.MOMENTUM] ?? 0);
+    return hawkesVal + momentumVal / TICKET_SIZE;
+  });
+  const hawkesPool = selectBalancedPortfolioTicket(
+    [],
+    (num) => {
+      const s = denoisedScores.find((x) => x.num === num);
+      return 0.45 * zScore(s?.score || 0) + 0.55 * (zHawkes.get(num) ?? 0);
+    },
+    defensiveScale * 0.5
+  );
 
   // 5. Scénario 5: Anti-Consensus Adversarial (atténuation continue des leurres machine)
   const decoyOf = (num: number): number => {
@@ -343,12 +437,6 @@ export const generateProbabilisticScenarioMatrix = (params: {
   // Poids de mesurabilité ∈ [0,1] : nul lorsque les leurres sont constants (donc non discriminants),
   // ce qui neutralise l'atténuation au lieu de filtrer sur un seuil de rejet binaire arbitraire.
   const decoySpreadWeight = decoyStd > 0 ? decoyStd / (Math.abs(decoyMean) + decoyStd) : 0;
-  const scoreMean = rankedScores.length > 0 ? rankedScores.reduce((a, s) => a + (s.score || 0), 0) / rankedScores.length : 0;
-  const scoreStd =
-    rankedScores.length > 0
-      ? Math.sqrt(rankedScores.reduce((acc, s) => acc + Math.pow((s.score || 0) - scoreMean, 2), 0) / rankedScores.length)
-      : 0;
-  const zScore = (score: number): number => (scoreStd > 0 ? (score - scoreMean) / scoreStd : 0);
 
   // Pénalité exprimée dans le MÊME espace standardisé que le score, afin d'être comparable à lui
   // quelle que soit l'échelle des canaux. Aucun seuil : le leurrage s'oppose continûment au score,
@@ -402,9 +490,9 @@ export const generateProbabilisticScenarioMatrix = (params: {
       "Attracteur Fréquentiel (Défensif)",
       defensiveTicket,
       "DEFENSIVE",
-      "Concentration sur les centres de masse à densité maximale et variance stochastique minimale.",
+      "Concentration sur le noyau fréquentiel à faible variance inter-canaux et équilibre dizaines/parité.",
       "#10b981",
-      "Densité Fréquentielle",
+      "Densité Fréquentielle & Stabilité",
       coherenceOf(defensiveTicket)
     ),
     buildScenario(
@@ -412,9 +500,9 @@ export const generateProbabilisticScenarioMatrix = (params: {
       "Rupture de Phase (Exploration Lyapunov)",
       aggressiveTicket,
       "AGGRESSIVE",
-      "Injection d'outsiders à tension topologique élevée pour anticiper les ruptures et bifurcations de régime.",
+      "Ancrage Top-3 complété par des éclaireurs à forte tension topologique et complémentarité de dizaines.",
       "#f43f5e",
-      "Tension Topologique",
+      "Tension Topologique & Éclaireurs",
       coherenceOf(aggressiveTicket)
     ),
     buildScenario(
@@ -422,7 +510,7 @@ export const generateProbabilisticScenarioMatrix = (params: {
       "Résilience Hawkes (Auto-Excitant)",
       hawkesPool,
       "RECURRENT",
-      "Modélisation des trains de clusters temporels et excitations mutuelles de Poisson/Hawkes.",
+      "Couplage continu entre viabilité globale et excitation temporelle spatio-récurrente.",
       "#8b5cf6",
       "Auto-excitation Temporelle",
       coherenceOf(hawkesPool)

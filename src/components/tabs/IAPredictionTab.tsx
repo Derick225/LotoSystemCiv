@@ -565,6 +565,8 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
       setPrediction({
         suggestedNumbers: predictionData.suggestedNumbers,
         candidates: predictionData.candidates,
+        marginalRuptureVectors: predictionData.marginalRuptureVectors,
+        conformalMeta: predictionData.conformalMeta,
         confidence: predictionData.confidence,
         analysis:
           predictionData.analysis ||
@@ -618,6 +620,8 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
     const predictionObj: Prediction = {
       suggestedNumbers: pred.suggestedNumbers,
       candidates: pred.candidates,
+      marginalRuptureVectors: pred.marginalRuptureVectors,
+      conformalMeta: pred.conformalMeta,
       confidence: pred.confidence,
       analysis: pred.analysis || "Inférence Moteur Neural IA XAP",
       breakdown,
