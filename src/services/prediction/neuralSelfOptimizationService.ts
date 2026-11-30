@@ -12,6 +12,13 @@ import {
 } from './closedLoopAutopsyService';
 import { LABELS_MAP, ALGO_CATEGORIES } from '../../hooks/useAlgorithmSync';
 import { drawHasMachineNumbers } from '../../constants';
+import { algorithmRegistry, AlgorithmContext, getAlgorithmsForContext } from './algorithmRegistry';
+import './coreAlgorithms';
+import { ExtractedFeatures, extractDrawNumbers } from './featureExtractor';
+import { EnhancedMetrics } from './metrics.types';
+import { calculateFractalIndex, calculateShannonEntropy } from '../mathService';
+import { deriveSeedFromHistory } from '../../utils/deterministicSeed';
+import { optimizeNeuralWeightsBceHpc } from '../wasm/simulationAutopsyBridge';
 
 export interface NeuralEpochLog {
   epoch: number;
@@ -91,6 +98,14 @@ export interface NeuralHyperparameters {
   batchDepth: number; // 10 to 60 historical draws
 }
 
+const DOMAIN_SIZE = 90;
+const DRAW_SIZE = 5;
+const P0_5_90 = DRAW_SIZE / DOMAIN_SIZE;
+const T0_PERIOD = DOMAIN_SIZE / DRAW_SIZE; // 18.0 tirages (période d'échantillonnage complet)
+const UNIFORM_STD = 1.0 / Math.sqrt(12.0);
+const BETA0_5_90 = Math.log(P0_5_90 / (1.0 - P0_5_90));
+const GAMMA_5_90 = Math.log((1.0 - P0_5_90) / P0_5_90);
+
 export const DEFAULT_NEURAL_HYPERPARAMS: NeuralHyperparameters = {
   epochs: 20,
   learningRate: 0.08,
@@ -107,214 +122,347 @@ const getCategoryName = (key: AlgoKey): string => {
 const normalizeChannel90 = (arr: Float64Array): Float64Array => {
   let minVal = Infinity;
   let maxVal = -Infinity;
-  for (let b = 1; b <= 90; b++) {
+  for (let b = 1; b <= DOMAIN_SIZE; b++) {
     const v = Number.isFinite(arr[b]) ? arr[b] : 0;
     if (v < minVal) minVal = v;
     if (v > maxVal) maxVal = v;
   }
-  const out = new Float64Array(91);
+  const out = new Float64Array(DOMAIN_SIZE + 1);
   const span = maxVal - minVal;
   const scaleFloor = 1e-7 * Math.max(1.0, Math.abs(maxVal));
   if (!Number.isFinite(span) || span <= scaleFloor) return out;
-  for (let b = 1; b <= 90; b++) {
+  for (let b = 1; b <= DOMAIN_SIZE; b++) {
     const v = Number.isFinite(arr[b]) ? arr[b] : minVal;
     out[b] = (v - minVal) / span;
   }
   return out;
 };
 
-const getGapBinIndex = (gap: number): number => {
-  if (gap <= 0) return 0;
-  if (gap <= 3) return 1;
-  if (gap <= 7) return 2;
-  if (gap <= 14) return 3;
-  if (gap <= 24) return 4;
-  if (gap <= 39) return 5;
-  return 6;
-};
-
-const getMirrorBall = (n: number): number => {
-  if (n < 10) return n * 10 <= 90 ? n * 10 : n;
-  const rev = Number(String(n).split('').reverse().join(''));
-  return Number.isFinite(rev) && rev >= 1 && rev <= 90 ? rev : n;
+const calculateMedian = (values: number[]): number => {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 !== 0 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 };
 
 /**
- * Extraction déterministe de descripteurs historiques distincts et spécifiques
- * à chacun des sous-algorithmes actifs sur `pastHistory` (strictement antérieur au tirage cible).
- * Chaque canal est normalisé dans [0, 1] ; les canaux retirés (ALGO-6/7) et MACHINE_TRANSFER
- * sans données machine valent strictement 0.
+ * Construit de manière synchrone et 100% déterministe `ExtractedFeatures` + `EnhancedMetrics`
+ * sur `pastHistory` en utilisant exactement les demi-vies et échelles adaptatives continues
+ * issues de Hurst, Entropie de Shannon et médiane d'écarts (zéro constante arbitraire).
  */
-export const computeFastHistoricalFeatures = (
+const buildSyncPluginContext = (
   pastHistory: DrawResult[],
-  validKeys: AlgoKey[],
   drawName?: string
-): Record<number, Record<AlgoKey, number>> => {
-  const depth = Math.min(pastHistory.length, 45);
+): {
+  context: AlgorithmContext;
+  hasMachine: boolean;
+  lag2MarkovMap: Float64Array;
+} => {
   const resolvedDrawName = drawName ?? pastHistory[0]?.drawName;
   const hasMachine = drawHasMachineNumbers(resolvedDrawName, pastHistory);
 
-  // Tableaux bruts par canal (1..90)
-  const rawFreq = new Float64Array(91);
-  const rawGaps = new Float64Array(91);
-  const rawGapCadence = new Float64Array(91);
-  const rawGapTrend = new Float64Array(91);
-  const rawGapBandSeq = new Float64Array(91);
-  const rawMarkov = new Float64Array(91);
-  const rawBayes = new Float64Array(91);
-  const rawMomentum = new Float64Array(91);
-  const rawSpectral = new Float64Array(91);
-  const rawFractal = new Float64Array(91);
-  const rawTemporal = new Float64Array(91);
-  const rawSpatial = new Float64Array(91);
-  const rawAffinity = new Float64Array(91);
-  const rawCohort = new Float64Array(91);
-  const rawPoisson = new Float64Array(91);
-  const rawResistance = new Float64Array(91);
-  const rawLeaderSucc = new Float64Array(91);
-  const rawMachineTransfer = new Float64Array(91);
-  const rawIsolation = new Float64Array(91);
-  const rawShadow = new Float64Array(91);
-  const rawInterMonthly = new Float64Array(91);
-  const rawInterDraw = new Float64Array(91);
-  const rawJaccard = new Float64Array(91);
-  const rawEchoState = new Float64Array(91);
-  const rawGapSequence = new Float64Array(91);
-  const rawGapPattern = new Float64Array(91);
-  const rawSequencePattern = new Float64Array(91);
-  const rawDerivedNeighbor = new Float64Array(91);
-  const rawNetwork = new Float64Array(91);
+  const hurstGlobal = pastHistory.length > 0 ? calculateFractalIndex(pastHistory) : 0.5;
+  const shannonGlobal = pastHistory.length > 0 ? calculateShannonEntropy(pastHistory).normalized : 1.0;
 
-  const occurrenceTimes: number[][] = Array.from({ length: 91 }, () => []);
-  const counts = new Float64Array(91);
-  const shortEma = new Float64Array(91);
-  const longEma = new Float64Array(91);
-  const coocMatrix = Array.from({ length: 91 }, () => new Float32Array(91));
+  // Pré-calcul des écarts bruts pour estimer la médiane d'écart et la demi-vie adaptative
+  const tempGaps = new Int32Array(DOMAIN_SIZE + 1).fill(-1);
+  for (let i = 0; i < pastHistory.length; i++) {
+    const { winners } = extractDrawNumbers(pastHistory[i]);
+    for (const w of winners) {
+      if (tempGaps[w] === -1) tempGaps[w] = i;
+    }
+  }
+  const validGaps = Array.from(tempGaps).filter((g) => g !== -1);
+  const medianGap = validGaps.length > 0 ? calculateMedian(validGaps) : T0_PERIOD;
+  const minHalfLife = Math.ceil(Math.log2(DOMAIN_SIZE)); // 7
+  const regimeMult = 1.0 + (hurstGlobal - 0.5) + (1.0 - shannonGlobal);
+  const adaptiveHalfLife = Math.max(minHalfLife, medianGap * regimeMult);
+  const timeDecay = Math.pow(0.5, 1.0 / adaptiveHalfLife);
+  const evalWindow = Math.min(
+    pastHistory.length,
+    Math.max(Math.round(adaptiveHalfLife * (3.0 + 2.0 * hurstGlobal)), 25)
+  );
+  const recentHistory = pastHistory.slice(0, evalWindow);
+  const depth = recentHistory.length;
 
-  // 1. Parcours temporel des occurrences
-  for (let t = 0; t < depth; t++) {
-    const winners = pastHistory[t]?.gagnants || [];
-    const wDecay = Math.exp(-t / 14.0);
-    const wShort = Math.exp(-t / 4.0);
-    const wLong = Math.exp(-t / 18.0);
+  const freqMap = new Float32Array(DOMAIN_SIZE + 1);
+  const gapsMap = new Int32Array(DOMAIN_SIZE + 1).fill(-1);
+  const markovMap = new Float32Array(DOMAIN_SIZE + 1);
+  const momentumMap = new Float32Array(DOMAIN_SIZE + 1);
+  const machineTransferMap = new Float32Array(DOMAIN_SIZE + 1);
+  const affinityMap: Float32Array[] = Array.from(
+    { length: DOMAIN_SIZE + 1 },
+    () => new Float32Array(DOMAIN_SIZE + 1)
+  );
 
-    for (let i = 0; i < winners.length; i++) {
-      const n = winners[i];
-      if (n >= 1 && n <= 90) {
-        counts[n] += 1;
-        rawFreq[n] += wDecay;
-        shortEma[n] += wShort;
-        longEma[n] += wLong;
-        occurrenceTimes[n].push(t);
+  const rawCounts = new Float64Array(DOMAIN_SIZE + 1);
+  const occurrenceTimes: number[][] = Array.from({ length: DOMAIN_SIZE + 1 }, () => []);
+  const momentumWindow = Math.max(2, Math.floor(adaptiveHalfLife));
 
-        for (let j = i + 1; j < winners.length; j++) {
-          const m = winners[j];
-          if (m >= 1 && m <= 90) {
-            coocMatrix[n][m] += wDecay;
-            coocMatrix[m][n] += wDecay;
+  const machineToWinners = hasMachine
+    ? Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1))
+    : [];
+
+  if (hasMachine) {
+    for (let i = 0; i < depth - 1; i++) {
+      const { machine: prevMachine } = extractDrawNumbers(recentHistory[i + 1]);
+      const { winners: currWinners } = extractDrawNumbers(recentHistory[i]);
+      if (prevMachine.length > 0 && currWinners.length > 0) {
+        const decay = Math.pow(timeDecay, i);
+        for (const m of prevMachine) {
+          for (const w of currWinners) {
+            machineToWinners[m][w] += decay;
           }
         }
       }
     }
   }
 
-  // 2. Écarts courants, Cadences, Tendances d'écarts, Poisson, Résistance, Hawkes, Spectral, Fractal
-  const pNull = 5.0 / 90.0;
-  const currentGaps = new Int32Array(91);
-
-  for (let b = 1; b <= 90; b++) {
-    const times = occurrenceTimes[b];
-    const currentGap = times.length > 0 ? times[0] : depth;
-    currentGaps[b] = currentGap;
-
-    // GAPS : Pression géométrique de renouvellement
-    rawGaps[b] = 1.0 - Math.pow(1.0 - pNull, currentGap + 1);
-
-    // Intervalles inter-apparitions
-    const intervals: number[] = [];
-    for (let i = 0; i < times.length - 1; i++) {
-      intervals.push(times[i + 1] - times[i]);
+  for (let i = 0; i < depth; i++) {
+    const { winners, machine } = extractDrawNumbers(recentHistory[i]);
+    const decayWeight = Math.pow(timeDecay, i);
+    for (const n of winners) {
+      freqMap[n] += decayWeight;
+      rawCounts[n] += 1;
+      occurrenceTimes[n].push(i);
+      if (gapsMap[n] === -1) gapsMap[n] = i;
+      if (i < momentumWindow) momentumMap[n] += decayWeight;
     }
+
+    if (hasMachine) {
+      for (const m of machine) {
+        let crossEnergy = 0;
+        const row = machineToWinners[m];
+        if (row) {
+          for (let w = 1; w <= DOMAIN_SIZE; w++) crossEnergy += row[w];
+        }
+        const transferRatio = crossEnergy / (winners.length || DRAW_SIZE);
+        machineTransferMap[m] += decayWeight * (1.0 + Math.tanh(transferRatio));
+      }
+    }
+  }
+
+  for (let b = 1; b <= DOMAIN_SIZE; b++) {
+    if (gapsMap[b] === -1) gapsMap[b] = depth;
+  }
+
+  // Markov & Affinité double couche (conforme à featureExtractor.ts)
+  const alphaCross = 0.5 / (1.0 + Math.exp(10.0 * (shannonGlobal - 0.5)));
+  const markovWinnersMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
+  const markovMachineMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
+  const affinityWinnersMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
+  const affinityMachineMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
+  const lag2MarkovMap = new Float64Array(DOMAIN_SIZE + 1);
+
+  for (let i = 0; i < depth - 1; i++) {
+    const { winners: currW, machine: currM } = extractDrawNumbers(recentHistory[i]);
+    const { winners: prevW, machine: prevM } = extractDrawNumbers(recentHistory[i + 1]);
+    const decayWeight = Math.pow(timeDecay, i);
+    for (const p of prevW) {
+      for (const c of currW) markovWinnersMap[p][c] += decayWeight;
+    }
+    for (const c1 of currW) {
+      for (const c2 of currW) {
+        if (c1 !== c2) affinityWinnersMap[c1][c2] += decayWeight;
+      }
+    }
+    if (hasMachine && currM.length > 0) {
+      const pList = prevM.length > 0 ? prevM : prevW;
+      for (const p of pList) {
+        for (const c of currM) markovMachineMap[p][c] += decayWeight;
+      }
+      for (const c1 of currM) {
+        for (const c2 of currM) {
+          if (c1 !== c2) affinityMachineMap[c1][c2] += decayWeight;
+        }
+      }
+    }
+  }
+
+  const markovTransitionMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
+  let totalFreqSum = 0;
+  for (let c = 1; c <= DOMAIN_SIZE; c++) totalFreqSum += freqMap[c];
+  const lambdaBayes = Math.max(0.1, 15.0 * Math.pow(shannonGlobal, 3));
+
+  for (let p = 1; p <= DOMAIN_SIZE; p++) {
+    let rowSum = 0;
+    for (let c = 1; c <= DOMAIN_SIZE; c++) {
+      const mVal = hasMachine
+        ? markovWinnersMap[p][c] + alphaCross * markovMachineMap[p][c]
+        : markovWinnersMap[p][c];
+      markovTransitionMap[p][c] = mVal;
+      rowSum += mVal;
+
+      const aVal = hasMachine
+        ? affinityWinnersMap[p][c] + alphaCross * affinityMachineMap[p][c]
+        : affinityWinnersMap[p][c];
+      affinityMap[p][c] = aVal / (freqMap[p] || 1);
+    }
+    for (let c = 1; c <= DOMAIN_SIZE; c++) {
+      const priorC = totalFreqSum > 0 ? freqMap[c] / totalFreqSum : 1.0 / DOMAIN_SIZE;
+      markovTransitionMap[p][c] = (markovTransitionMap[p][c] + lambdaBayes * priorC) / (rowSum + lambdaBayes);
+    }
+  }
+
+  const lastDrawWinners = depth > 0 ? extractDrawNumbers(recentHistory[0]).winners : [];
+  if (lastDrawWinners.length > 0) {
+    let maxM = -Infinity;
+    for (const lastNum of lastDrawWinners) {
+      for (let nextNum = 1; nextNum <= DOMAIN_SIZE; nextNum++) {
+        markovMap[nextNum] += markovTransitionMap[lastNum][nextNum];
+      }
+    }
+    for (let nextNum = 1; nextNum <= DOMAIN_SIZE; nextNum++) {
+      markovMap[nextNum] /= lastDrawWinners.length;
+      if (markovMap[nextNum] > maxM) maxM = markovMap[nextNum];
+    }
+    const markovTemp = 1.0 + shannonGlobal;
+    let sumSm = 0;
+    for (let nextNum = 1; nextNum <= DOMAIN_SIZE; nextNum++) {
+      markovMap[nextNum] = Math.exp((markovMap[nextNum] - maxM) / markovTemp);
+      sumSm += markovMap[nextNum];
+    }
+    if (sumSm > 0) {
+      for (let nextNum = 1; nextNum <= DOMAIN_SIZE; nextNum++) markovMap[nextNum] /= sumSm;
+    }
+  }
+
+  // Lag-2 Markov / harmonique intra-historique (pour fallback INTER_DRAW_RESONANCE sans fuite cross-tirages)
+  const lag2Winners = depth > 1 ? extractDrawNumbers(recentHistory[1]).winners : lastDrawWinners;
+  if (lag2Winners.length > 0) {
+    for (const lw of lag2Winners) {
+      for (let c = 1; c <= DOMAIN_SIZE; c++) {
+        lag2MarkovMap[c] += markovTransitionMap[lw][c] / lag2Winners.length;
+      }
+    }
+  }
+
+  const shadowProbabilityMap = new Float32Array(DOMAIN_SIZE + 1);
+  const networkCorrelationMap = new Float32Array(DOMAIN_SIZE + 1);
+  const interDrawMap = new Float32Array(DOMAIN_SIZE + 1).fill(1.0 / DOMAIN_SIZE);
+
+  for (let n = 1; n <= DOMAIN_SIZE; n++) {
+    const gap = gapsMap[n];
+    shadowProbabilityMap[n] = gap > 0 ? Math.min(1.0, gap / DOMAIN_SIZE) : 0.0;
+    let affSum = 0;
+    for (let c = 1; c <= DOMAIN_SIZE; c++) {
+      if (c !== n) affSum += affinityMap[n][c];
+    }
+    networkCorrelationMap[n] = affSum / DOMAIN_SIZE;
+  }
+
+  const features: ExtractedFeatures = {
+    freqMap,
+    gapsMap,
+    markovMap,
+    affinityMap,
+    momentumMap,
+    machineTransferMap,
+    shadowProbabilityMap,
+    networkCorrelationMap,
+    interDrawMap,
+  };
+
+  // Descripteurs synchrones continus d'EnhancedMetrics pour aligner spectral/fractal/temporal/bayes/spatial
+  const spectralArr: Array<{ number: number; energy: number }> = [];
+  const fractalArr: Array<{ number: number; hurst: number }> = [];
+  const temporalMap: Record<number, number> = {};
+  const poissonMap: Record<number, number> = {};
+  const bayesMap: Record<number, number> = {};
+  const hawkesMap: Record<number, number> = {};
+  const gapVelocityMap: Record<number, number> = {};
+  const resistanceMap: Record<number, number> = {};
+  const leaderMap: Record<number, number> = {};
+  const spatialMap: Record<number, number> = {};
+  const proximityMap: Record<number, number> = {};
+  const anomalyMap: Record<number, number> = {};
+  const volatilityMap: Record<number, number> = {};
+
+  let leaderBall = lastDrawWinners[0] || 1;
+  for (const w of lastDrawWinners) {
+    if ((rawCounts[w] || 0) > (rawCounts[leaderBall] || 0)) leaderBall = w;
+  }
+
+  // Comptage de succession de leader
+  for (let i = 0; i < depth - 1; i++) {
+    const { winners: currW } = extractDrawNumbers(recentHistory[i]);
+    const { winners: prevW } = extractDrawNumbers(recentHistory[i + 1]);
+    if (prevW.includes(leaderBall)) {
+      const decay = Math.pow(timeDecay, i);
+      for (const c of currW) leaderMap[c] = (leaderMap[c] || 0) + decay;
+    }
+  }
+
+  const recentSpatialBalls = [
+    ...(depth > 0 ? extractDrawNumbers(recentHistory[0]).winners : []),
+    ...(depth > 1 ? extractDrawNumbers(recentHistory[1]).winners : []),
+  ];
+  const spatialVar = (DOMAIN_SIZE * DOMAIN_SIZE - 1) / 12.0;
+
+  for (let b = 1; b <= DOMAIN_SIZE; b++) {
+    const times = occurrenceTimes[b];
+    const currentGap = gapsMap[b];
+    const lambdaRate = (rawCounts[b] + 0.5) / Math.max(1.0, depth + T0_PERIOD * 0.5);
+    poissonMap[b] = 1.0 - Math.exp(-lambdaRate * (currentGap + 1));
+
+    // Excitation temporelle de Hawkes à demi-vie adaptative
+    let hawkes = 0;
+    for (const tk of times) hawkes += Math.exp(-tk / adaptiveHalfLife);
+    temporalMap[b] = hawkes * 100.0;
+    hawkesMap[b] = hawkes;
+
+    // Vraisemblance bayésienne Beta-Binomiale + pondération continue par taille d'échantillon
+    const alphaPost = rawCounts[b] + DRAW_SIZE * P0_5_90;
+    const betaPost = Math.max(0, depth - rawCounts[b]) + DRAW_SIZE * (1.0 - P0_5_90);
+    const postMean = alphaPost / (alphaPost + betaPost);
+    const recentW = Math.min(momentumWindow, depth);
+    const recentHits = times.filter((tk) => tk < recentW).length;
+    const recentRate = (recentHits + P0_5_90) / (recentW + 1.0);
+    const blend = depth / (depth + T0_PERIOD);
+    bayesMap[b] = (blend * postMean + (1.0 - blend) * recentRate) * 100.0;
+
+    // Résistance centrée sur (1 - 1/DRAW_SIZE) = 0.8 avec échelle uniforme (2 * UNIFORM_STD^2)
+    const intervals: number[] = [];
+    for (let i = 0; i < times.length - 1; i++) intervals.push(times[i + 1] - times[i]);
+    const maxGap = intervals.length > 0 ? Math.max(...intervals, currentGap) : Math.max(T0_PERIOD, currentGap);
+    const gapRatio = currentGap / Math.max(1.0, maxGap);
+    resistanceMap[b] = Math.exp(-Math.pow(gapRatio - (1.0 - 1.0 / DRAW_SIZE), 2) / (2.0 * UNIFORM_STD * UNIFORM_STD));
 
     if (intervals.length >= 2) {
       const meanInt = intervals.reduce((a, c) => a + c, 0) / intervals.length;
-      const varInt =
-        intervals.reduce((a, c) => a + (c - meanInt) ** 2, 0) / intervals.length;
+      const varInt = intervals.reduce((a, c) => a + (c - meanInt) ** 2, 0) / intervals.length;
       const stdInt = Math.sqrt(varInt);
-      const cv = stdInt / Math.max(1.0, meanInt);
-      const proximity = Math.exp(-Math.pow(currentGap - meanInt, 2) / (2 * Math.max(1.0, varInt + 1.0)));
-      rawGapCadence[b] = proximity / (1.0 + cv);
-      // Tendance d'écart (accélération entre les 2 derniers intervalles)
-      const deltaInt = intervals[0] - intervals[1];
-      rawGapTrend[b] = 0.5 * (1.0 + Math.tanh(-deltaInt / Math.max(1.0, meanInt)));
-    } else if (intervals.length === 1) {
-      const meanInt = intervals[0];
-      rawGapCadence[b] = Math.exp(-Math.abs(currentGap - meanInt) / Math.max(2.0, meanInt));
-      rawGapTrend[b] = 0.5;
+      gapVelocityMap[b] = Math.tanh((currentGap - meanInt) / Math.max(1.0, stdInt));
+      volatilityMap[b] = (stdInt / Math.max(1.0, meanInt)) * 100.0;
     } else {
-      rawGapCadence[b] = 0.0;
-      rawGapTrend[b] = 0.0;
+      gapVelocityMap[b] = 0;
+      volatilityMap[b] = 0;
     }
 
-    // POISSON : Probabilité cumulée de renouvellement avec taux empirique lissé
-    const lambdaRate = (counts[b] + 0.5) / Math.max(1.0, depth + 9.0);
-    rawPoisson[b] = 1.0 - Math.exp(-lambdaRate * (currentGap + 1));
-
-    // RESISTANCE : Proximité continue au plafond historique d'écart de la boule b
-    const maxHistoricalGap =
-      intervals.length > 0 ? Math.max(...intervals, currentGap) : Math.max(18, currentGap);
-    const gapRatio = currentGap / Math.max(1.0, maxHistoricalGap);
-    rawResistance[b] = Math.exp(-Math.pow(gapRatio - 0.85, 2) / 0.18);
-
-    // TEMPORAL (Hawkes) : Somme d'auto-excitation exponentielle sur les occurrences
-    let hawkes = 0;
-    for (const tk of times) {
-      hawkes += Math.exp(-tk / 8.0);
-    }
-    rawTemporal[b] = hawkes;
-
-    // MOMENTUM : Oscillateur court terme vs long terme
-    rawMomentum[b] = shortEma[b] / 4.0 - 0.5 * (longEma[b] / 18.0);
-
-    // BAYES : Moyenne a posteriori Beta-Binomiale modulée par la vraisemblance récente
-    const alphaPost = counts[b] + 5.0 * pNull;
-    const betaPost = Math.max(0, depth - counts[b]) + 5.0 * (1.0 - pNull);
-    const postMean = alphaPost / (alphaPost + betaPost);
-    const recentHits = times.filter((tk) => tk < Math.min(8, depth)).length;
-    const recentRate = (recentHits + pNull) / (Math.min(8, depth) + 1.0);
-    rawBayes[b] = 0.6 * postMean + 0.4 * recentRate;
-
-    // SPECTRAL : Périodogramme DFT réel sur la série binaire d'occurrences x_b(t) (t = 0..depth-1)
-    if (depth >= 6 && times.length >= 2) {
-      const meanX = counts[b] / depth;
-      let maxPower = 0;
-      let bestProjection = 0;
-      const maxHarmonic = Math.min(12, Math.floor(depth / 2));
+    // DFT réel sur série binaire centrée
+    let spectralEnergy = 0;
+    let hurstB = 0.5;
+    if (depth >= 6) {
+      const meanX = rawCounts[b] / depth;
       const timeSet = new Set(times);
-      for (let k = 1; k <= maxHarmonic; k++) {
-        let re = 0;
-        let im = 0;
-        const omega = (2.0 * Math.PI * k) / depth;
-        for (let t = 0; t < depth; t++) {
-          const x = (timeSet.has(t) ? 1.0 : 0.0) - meanX;
-          re += x * Math.cos(omega * t);
-          im -= x * Math.sin(omega * t);
-        }
-        const power = (re * re + im * im) / depth;
-        if (power > maxPower) {
-          maxPower = power;
+      if (times.length >= 2) {
+        const maxHarmonic = Math.min(Math.floor(T0_PERIOD / 2) + DRAW_SIZE, Math.floor(depth / 2));
+        for (let k = 1; k <= maxHarmonic; k++) {
+          let re = 0;
+          let im = 0;
+          const omega = (2.0 * Math.PI * k) / depth;
+          for (let t = 0; t < depth; t++) {
+            const x = (timeSet.has(t) ? 1.0 : 0.0) - meanX;
+            re += x * Math.cos(omega * t);
+            im -= x * Math.sin(omega * t);
+          }
+          const power = (re * re + im * im) / depth;
           const phase = Math.atan2(im, re);
-          // Projection de phase à t = -1 (prochain tirage)
-          bestProjection = power * (0.5 * (1.0 + Math.cos(-omega + phase)));
+          const proj = power * (0.5 * (1.0 + Math.cos(-omega + phase)));
+          if (proj > spectralEnergy) spectralEnergy = proj;
         }
       }
-      rawSpectral[b] = bestProjection;
-    }
 
-    // FRACTAL : Statistique R/S (Rescaled Range) locale sur la série centrée d'apparitions de la boule b
-    if (depth >= 6) {
-      const meanX = counts[b] / depth;
-      const timeSet = new Set(times);
       let cum = 0;
       let minCum = 0;
       let maxCum = 0;
@@ -326,343 +474,153 @@ export const computeFastHistoricalFeatures = (
         if (cum > maxCum) maxCum = cum;
         sumSq += dev * dev;
       }
-      const rangeR = maxCum - minCum;
       const stdS = Math.sqrt(sumSq / depth);
-      const rs = stdS > 1e-6 ? rangeR / stdS : 1.0;
-      const hurstLocal = Math.max(0.1, Math.min(0.9, Math.log(Math.max(1.0, rs)) / Math.log(depth)));
-      // Persistance combinée à l'état récent
-      const recentSignal = times.length > 0 && times[0] <= 3 ? 1.0 : 0.3;
-      rawFractal[b] = hurstLocal * recentSignal;
+      const rs = stdS > 1e-6 ? (maxCum - minCum) / stdS : 1.0;
+      hurstB = Math.max(0.1, Math.min(0.9, Math.log(Math.max(1.0, rs)) / Math.log(depth)));
     }
+    spectralArr.push({ number: b, energy: spectralEnergy });
+    fractalArr.push({ number: b, hurst: hurstB });
 
-    // INTER_MONTHLY_RESONANCE : Résonance périodique aux lags hebdomadaires/mensuels (4, 8, 12)
-    let periodicEcho = 0;
-    const timeSet = new Set(times);
-    for (const cycleLag of [4, 8, 12, 16]) {
-      if (cycleLag <= depth && timeSet.has(cycleLag - 1)) {
-        periodicEcho += Math.exp(-cycleLag / 16.0);
-      }
-    }
-    rawInterMonthly[b] = periodicEcho;
-  }
-
-  // 3. Transitions de Markov (t+1 -> t), Affinité de co-occurrence, Transfert Machine, Shadow, Leader
-  const lastDrawWinners = pastHistory[0]?.gagnants || [];
-  const lastDrawMachine = pastHistory[0]?.machine || [];
-  const lastWinnersSet = new Set(lastDrawWinners);
-
-  // Leader du dernier tirage (numéro de pastHistory[0] ayant la plus forte fréquence historique)
-  let leaderBall = lastDrawWinners[0] || 1;
-  for (const w of lastDrawWinners) {
-    if ((counts[w] || 0) > (counts[leaderBall] || 0)) {
-      leaderBall = w;
-    }
-  }
-
-  for (let t = 0; t < depth - 1; t++) {
-    const currWinners = pastHistory[t]?.gagnants || [];
-    const prevWinners = pastHistory[t + 1]?.gagnants || [];
-    const prevMachine = pastHistory[t + 1]?.machine || [];
-    const decay = Math.exp(-t / 15.0);
-
-    // Transitions depuis les numéros présents dans lastDrawWinners
-    let matchingPrevCount = 0;
-    let hasLeaderInPrev = false;
-    let shadowTriggerCount = 0;
-
-    for (const p of prevWinners) {
-      if (lastWinnersSet.has(p)) matchingPrevCount++;
-      if (p === leaderBall) hasLeaderInPrev = true;
-      const comp = 91 - p;
-      const mir = getMirrorBall(p);
-      if (lastWinnersSet.has(comp) || lastWinnersSet.has(mir)) {
-        shadowTriggerCount++;
-      }
-    }
-
-    if (matchingPrevCount > 0) {
-      for (const c of currWinners) {
-        if (c >= 1 && c <= 90) {
-          rawMarkov[c] += decay * (matchingPrevCount / Math.max(1, lastDrawWinners.length));
-        }
-      }
-    }
-
-    if (hasLeaderInPrev) {
-      for (const c of currWinners) {
-        if (c >= 1 && c <= 90) {
-          rawLeaderSucc[c] += decay;
-        }
-      }
-    }
-
-    if (shadowTriggerCount > 0) {
-      for (const c of currWinners) {
-        if (c >= 1 && c <= 90) {
-          rawShadow[c] += decay * (shadowTriggerCount / 5.0);
-        }
-      }
-    }
-
-    // Transfert Machine : P(c in gagnants_t | m in machine_{t+1}) évalué sur lastDrawMachine
-    if (hasMachine && lastDrawMachine.length > 0 && prevMachine.length > 0) {
-      const lastMachineSet = new Set(lastDrawMachine);
-      let machineOverlap = 0;
-      for (const m of prevMachine) {
-        if (lastMachineSet.has(m)) machineOverlap++;
-      }
-      if (machineOverlap > 0) {
-        for (const c of currWinners) {
-          if (c >= 1 && c <= 90) {
-            rawMachineTransfer[c] += decay * (machineOverlap / lastDrawMachine.length);
-          }
-        }
-      }
-    }
-  }
-
-  // Affinité intra-tirage avec les numéros du dernier tirage
-  for (let t = 0; t < depth; t++) {
-    const winners = pastHistory[t]?.gagnants || [];
-    const decay = Math.exp(-t / 16.0);
-    let overlap = 0;
-    for (const w of winners) {
-      if (lastWinnersSet.has(w)) overlap++;
-    }
-    if (overlap > 0) {
-      for (const w of winners) {
-        if (w >= 1 && w <= 90 && !lastWinnersSet.has(w)) {
-          rawAffinity[w] += decay * (overlap / 5.0);
-        }
-      }
-    }
-  }
-
-  // 4. Séquences d'écarts par tranches (GAP_BAND_SEQUENCE) : transition de tranches t+1 -> t
-  const binTransition = Array.from({ length: 7 }, () => new Float64Array(7).fill(1.0 / 7.0));
-  if (depth >= 4) {
-    for (let t = 0; t < Math.min(depth - 2, 20); t++) {
-      const winnersT = pastHistory[t]?.gagnants || [];
-      const winnersPrev = pastHistory[t + 1]?.gagnants || [];
-      const historyAfterPrev = pastHistory.slice(t + 2);
-      const historyAfterT = pastHistory.slice(t + 1);
-
-      const prevBins: number[] = [];
-      for (const w of winnersPrev) {
-        let g = historyAfterPrev.length;
-        for (let k = 0; k < historyAfterPrev.length; k++) {
-          if ((historyAfterPrev[k]?.gagnants || []).includes(w)) {
-            g = k;
-            break;
-          }
-        }
-        prevBins.push(getGapBinIndex(g));
-      }
-
-      for (const w of winnersT) {
-        let g = historyAfterT.length;
-        for (let k = 0; k < historyAfterT.length; k++) {
-          if ((historyAfterT[k]?.gagnants || []).includes(w)) {
-            g = k;
-            break;
-          }
-        }
-        const targetBin = getGapBinIndex(g);
-        for (const pb of prevBins) {
-          binTransition[pb][targetBin] += 1.0;
-        }
-      }
-    }
-  }
-
-  const lastDrawBins: number[] = [];
-  if (depth >= 2) {
-    const afterLast = pastHistory.slice(1);
-    for (const w of lastDrawWinners) {
-      let g = afterLast.length;
-      for (let k = 0; k < afterLast.length; k++) {
-        if ((afterLast[k]?.gagnants || []).includes(w)) {
-          g = k;
-          break;
-        }
-      }
-      lastDrawBins.push(getGapBinIndex(g));
-    }
-  }
-
-  for (let b = 1; b <= 90; b++) {
-    const binB = getGapBinIndex(currentGaps[b]);
-    let transScore = 0;
-    for (const lb of lastDrawBins) {
-      transScore += binTransition[lb][binB];
-    }
-    rawGapBandSeq[b] = transScore;
-  }
-
-  // 5. SPATIAL (grille 9x10), COHORT (dizaines + finales), ISOLATION_ANOMALY, INTER_DRAW_RESONANCE
-  const decadeMass = new Float64Array(9);
-  const finaleMass = new Float64Array(10);
-  for (let t = 0; t < Math.min(depth, 12); t++) {
-    const wDecay = Math.exp(-t / 5.0);
-    for (const w of pastHistory[t]?.gagnants || []) {
-      if (w >= 1 && w <= 90) {
-        decadeMass[Math.floor((w - 1) / 10)] += wDecay;
-        finaleMass[w % 10] += wDecay;
-      }
-    }
-  }
-
-  const recentSpatialBalls = [
-    ...(pastHistory[0]?.gagnants || []),
-    ...(pastHistory[1]?.gagnants || []),
-  ];
-
-  for (let b = 1; b <= 90; b++) {
+    // Proximité grille 9x10 et anomalie d'isolement circulaire
     const rowB = Math.floor((b - 1) / 10);
     const colB = (b - 1) % 10;
-
-    // SPATIAL : Diffusion gaussienne sur la grille 9x10
-    let spatialEnergy = 0;
+    let spatE = 0;
+    let minCircDist = DOMAIN_SIZE / 2;
     for (const w of recentSpatialBalls) {
-      if (w >= 1 && w <= 90) {
+      if (w >= 1 && w <= DOMAIN_SIZE) {
         const rowW = Math.floor((w - 1) / 10);
         const colW = (w - 1) % 10;
-        const distSq = (rowB - rowW) ** 2 + (colB - colW) ** 2;
-        if (distSq > 0) {
-          spatialEnergy += Math.exp(-distSq / 3.0);
-        }
+        const d2 = (rowB - rowW) ** 2 + (colB - colW) ** 2;
+        if (d2 > 0) spatE += Math.exp(-d2 / (2.0 * Math.sqrt(DRAW_SIZE)));
+        const diff = Math.abs(b - w);
+        const circ = Math.min(diff, DOMAIN_SIZE - diff);
+        if (circ < minCircDist) minCircDist = circ;
       }
     }
-    rawSpatial[b] = spatialEnergy;
-
-    // COHORT : Énergie combinée de la dizaine et de la finale
-    rawCohort[b] = 0.65 * decadeMass[rowB] + 0.35 * finaleMass[b % 10];
-
-    // ISOLATION_ANOMALY : Distance circulaire minimale aux boules récentes
-    let minCircDist = 45;
-    for (const w of recentSpatialBalls) {
-      const diff = Math.abs(b - w);
-      const circ = Math.min(diff, 90 - diff);
-      if (circ < minCircDist) minCircDist = circ;
-    }
-    rawIsolation[b] = minCircDist / 45.0;
-
-    // INTER_DRAW_RESONANCE : Résonance croisée à lag-2 et voisinage harmonique
-    rawInterDraw[b] = 0.5 * rawMarkov[b] + 0.5 * rawAffinity[b];
-
-    // JACCARD : Indice d'intersection et recouvrement d'ensembles avec le dernier tirage
-    let jaccardNumSum = 0;
-    let jaccardCount = 0;
-    for (const lw of lastDrawWinners) {
-      if (lw >= 1 && lw <= 90 && lw !== b) {
-        const cooc = coocMatrix[lw]?.[b] || 0;
-        const union = (counts[lw] || 0) + (counts[b] || 0) - cooc;
-        if (union > 0) {
-          jaccardNumSum += (cooc + 1.0) / (union + 2.0);
-          jaccardCount++;
-        }
-      }
-    }
-    rawJaccard[b] = jaccardCount > 0 ? jaccardNumSum / jaccardCount : 0.0;
-
-    // NETWORK_CORRELATION : Degré et centralité dans le graphe de co-occurrence
-    let networkDeg = 0;
-    for (let c = 1; c <= 90; c++) {
-      if (c !== b) networkDeg += coocMatrix[b]?.[c] || 0;
-    }
-    rawNetwork[b] = networkDeg / 90.0;
-
-    // DERIVED_NEIGHBOR : Diffusion topologique (+-1 voisin circulaire, miroir 91-b, complément 90-b)
-    let derivedEnergy = 0;
-    for (const lw of lastDrawWinners) {
-      const circDist = Math.min(Math.abs(b - lw), 90 - Math.abs(b - lw));
-      if (circDist <= 2) derivedEnergy += Math.exp(-circDist);
-      const mirror = getMirrorBall(lw);
-      if (b === mirror) derivedEnergy += 1.5;
-      const comp = 91 - lw;
-      if (b === comp) derivedEnergy += 1.2;
-    }
-    rawDerivedNeighbor[b] = derivedEnergy;
-
-    // ECHO_STATE : Résonance dynamique oscillatoire du réservoir
-    let echoVal = 0;
-    for (let t = 0; t < Math.min(depth, 10); t++) {
-      if ((pastHistory[t]?.gagnants || []).includes(b)) {
-        const theta = (2.0 * Math.PI * (t + 1) * b) / 90.0;
-        echoVal += Math.exp(-t / 4.0) * (Math.cos(theta) + 1.0);
-      }
-    }
-    rawEchoState[b] = echoVal;
-
-    // GAP_PATTERN : Processus de Hawkes auto-excité sur les événements d'écart
-    let hawkesExcitation = 0;
-    for (let t = 0; t < Math.min(depth, 15); t++) {
-      if ((pastHistory[t]?.gagnants || []).includes(b)) {
-        hawkesExcitation += Math.exp(-0.15 * (t + 1));
-      }
-    }
-    rawGapPattern[b] = 1.0 / (1.0 + Math.exp(-2.0 * hawkesExcitation));
-
-    // GAP_SEQUENCE : Champ moyen d'Ising sur l'écart courant vs espérance
-    const gapDev = currentGaps[b] - (90.0 / 5.0);
-    rawGapSequence[b] = 1.0 / (1.0 + Math.exp(-0.2 * gapDev));
-
-    // SEQUENCE_PATTERN : Entropie et régularité des intervalles de tirages
-    let intervalVar = 0;
-    const intervalsB = occurrenceTimes[b] || [];
-    if (intervalsB.length >= 2) {
-      let sumD = 0;
-      for (let k = 0; k < intervalsB.length - 1; k++) {
-        const delta = intervalsB[k + 1] - intervalsB[k];
-        sumD += Math.abs(delta - 18.0);
-      }
-      intervalVar = sumD / (intervalsB.length - 1);
-    }
-    rawSequencePattern[b] = 1.0 / (1.0 + intervalVar / 18.0);
+    spatialMap[b] = spatE * 100.0;
+    proximityMap[b] = minCircDist / (DOMAIN_SIZE / 2);
+    anomalyMap[b] = Math.abs(currentGap - medianGap) / Math.max(1.0, medianGap);
   }
 
-  // Normalisation [0, 1] individuelle de chaque canal actif
-  const normByKey: Partial<Record<AlgoKey, Float64Array>> = {
-    [AlgoKey.FREQUENCY]: normalizeChannel90(rawFreq),
-    [AlgoKey.GAPS]: normalizeChannel90(rawGaps),
-    [AlgoKey.GAP_CADENCE]: normalizeChannel90(rawGapCadence),
-    [AlgoKey.GAP_TREND]: normalizeChannel90(rawGapTrend),
-    [AlgoKey.GAP_BAND_SEQUENCE]: normalizeChannel90(rawGapBandSeq),
-    [AlgoKey.MARKOV]: normalizeChannel90(rawMarkov),
-    [AlgoKey.BAYES]: normalizeChannel90(rawBayes),
-    [AlgoKey.MOMENTUM]: normalizeChannel90(rawMomentum),
-    [AlgoKey.SPECTRAL]: normalizeChannel90(rawSpectral),
-    [AlgoKey.FRACTAL]: normalizeChannel90(rawFractal),
-    [AlgoKey.TEMPORAL]: normalizeChannel90(rawTemporal),
-    [AlgoKey.SPATIAL]: normalizeChannel90(rawSpatial),
-    [AlgoKey.AFFINITY]: normalizeChannel90(rawAffinity),
-    [AlgoKey.MACHINE_TRANSFER]: hasMachine
-      ? normalizeChannel90(rawMachineTransfer)
-      : new Float64Array(91),
-    [AlgoKey.ISOLATION_ANOMALY]: normalizeChannel90(rawIsolation),
-    [AlgoKey.SHADOW_PROBABILITY]: normalizeChannel90(rawShadow),
-    [AlgoKey.INTER_MONTHLY_RESONANCE]: normalizeChannel90(rawInterMonthly),
-    [AlgoKey.INTER_DRAW_RESONANCE]: normalizeChannel90(rawInterDraw),
-    [AlgoKey.JACCARD]: normalizeChannel90(rawJaccard),
-    [AlgoKey.NETWORK_CORRELATION]: normalizeChannel90(rawNetwork),
-    [AlgoKey.DERIVED_NEIGHBOR]: normalizeChannel90(rawDerivedNeighbor),
-    [AlgoKey.ECHO_STATE]: normalizeChannel90(rawEchoState),
-    [AlgoKey.GAP_PATTERN]: normalizeChannel90(rawGapPattern),
-    [AlgoKey.GAP_SEQUENCE]: normalizeChannel90(rawGapSequence),
-    [AlgoKey.SEQUENCE_PATTERN]: normalizeChannel90(rawSequencePattern),
+  const freqArr = Array.from(freqMap.slice(1, DOMAIN_SIZE + 1));
+  const sortedFreq = [...freqArr].sort((a, b) => a - b);
+  const fMed = calculateMedian(freqArr);
+  const fQ1 = sortedFreq[Math.floor(sortedFreq.length * 0.25)] ?? 0;
+  const fQ3 = sortedFreq[Math.floor(sortedFreq.length * 0.75)] ?? 0;
+
+  const statisticalBounds = {
+    median: fMed,
+    q1: fQ1,
+    q3: fQ3,
+    variance: spatialVar,
+    kurtosis: 0,
+    skewness: 0,
+    shannonEntropy: shannonGlobal,
+    hurstExponent: hurstGlobal,
   };
 
-  const result: Record<number, Record<AlgoKey, number>> = {};
-  for (let ball = 1; ball <= 90; ball++) {
-    const ballMap = {} as Record<AlgoKey, number>;
-    validKeys.forEach((k) => {
-      if (RETIRED_ALGO_WEIGHT_KEYS.has(k)) {
-        ballMap[k] = 0;
-        return;
+  const advancedMetrics = {
+    spectral: spectralArr,
+    fractal: fractalArr,
+    temporal: temporalMap,
+    poisson: poissonMap,
+    bayes: bayesMap,
+    hawkesExcitation: hawkesMap,
+    gapVelocity: gapVelocityMap,
+    resistance: resistanceMap,
+    leaderSuccession: leaderMap,
+    spatial: spatialMap,
+    proximityDiagnostic: proximityMap,
+    anomalyDetection: anomalyMap,
+    volatility: volatilityMap,
+    hurstExponent: hurstGlobal,
+    shannonEntropy: { normalized: shannonGlobal },
+    statisticalBounds,
+  } as unknown as EnhancedMetrics;
+
+  const context: AlgorithmContext = {
+    features,
+    advancedMetrics,
+    history: recentHistory,
+    drawName: resolvedDrawName,
+    pluginCache: {},
+    statisticalBounds,
+    deterministicSeed: deriveSeedFromHistory(pastHistory),
+    maxFreq: Math.max(1, ...Array.from(freqMap)),
+    maxMarkov: Math.max(0.001, ...Array.from(markovMap)),
+    maxMachineTransfer: Math.max(0.001, ...Array.from(machineTransferMap)),
+  };
+
+  return { context, hasMachine, lag2MarkovMap };
+};
+
+/**
+ * Extraction déterministe des vecteurs d'algorithmes alignée directement sur les
+ * plugins réels enregistrés dans `algorithmRegistry` sur `pastHistory`
+ * (strictement antérieur au tirage cible, zéro fuite inter-tirages / future).
+ * Chaque canal est normalisé dans [0, 1] ; MACHINE_TRANSFER vaut strictement 0 sans données machine.
+ */
+export const computeFastHistoricalFeatures = (
+  pastHistory: DrawResult[],
+  validKeys: AlgoKey[],
+  drawName?: string
+): Record<number, Record<AlgoKey, number>> => {
+  const { context, hasMachine, lag2MarkovMap } = buildSyncPluginContext(pastHistory, drawName);
+  const applicablePlugins = getAlgorithmsForContext(context);
+  const pluginByKey = new Map(applicablePlugins.map((p) => [p.key, p]));
+
+  const normByKey: Partial<Record<AlgoKey, Float64Array>> = {};
+
+  for (const key of validKeys) {
+    if (RETIRED_ALGO_WEIGHT_KEYS.has(key)) {
+      normByKey[key] = new Float64Array(DOMAIN_SIZE + 1);
+      continue;
+    }
+
+    if (key === AlgoKey.MACHINE_TRANSFER && !hasMachine) {
+      normByKey[key] = new Float64Array(DOMAIN_SIZE + 1);
+      continue;
+    }
+
+    // INTER_DRAW_RESONANCE ne doit jamais lire des historiques futurs/externes non découpés
+    // pendant l'entraînement Walk-Forward d'un tirage unique : on utilise le signal lag-2 intra-historique.
+    if (key === AlgoKey.INTER_DRAW_RESONANCE) {
+      normByKey[key] = normalizeChannel90(lag2MarkovMap);
+      continue;
+    }
+
+    const plugin = pluginByKey.get(key) ?? algorithmRegistry.find((p) => p.key === key);
+    if (!plugin) {
+      normByKey[key] = new Float64Array(DOMAIN_SIZE + 1);
+      continue;
+    }
+
+    try {
+      if (typeof plugin.precompute === 'function') {
+        plugin.precompute(context);
       }
-      const vec = normByKey[k];
-      ballMap[k] = vec ? vec[ball] : 0;
-    });
+      const raw = new Float64Array(DOMAIN_SIZE + 1);
+      for (let ball = 1; ball <= DOMAIN_SIZE; ball++) {
+        const evaluated = plugin.evaluate(ball, context);
+        raw[ball] = Number.isFinite(evaluated?.score) ? evaluated.score : 0;
+      }
+      normByKey[key] = normalizeChannel90(raw);
+    } catch {
+      normByKey[key] = new Float64Array(DOMAIN_SIZE + 1);
+    }
+  }
+
+  const result: Record<number, Record<AlgoKey, number>> = {};
+  for (let ball = 1; ball <= DOMAIN_SIZE; ball++) {
+    const ballMap = {} as Record<AlgoKey, number>;
+    for (const k of validKeys) {
+      if (RETIRED_ALGO_WEIGHT_KEYS.has(k) || (k === AlgoKey.MACHINE_TRANSFER && !hasMachine)) {
+        ballMap[k] = 0;
+      } else {
+        const vec = normByKey[k];
+        ballMap[k] = vec ? vec[ball] : 0;
+      }
+    }
     result[ball] = ballMap;
   }
 
@@ -673,10 +631,6 @@ interface FeatureTensorSample {
   targetGagnants: Set<number>;
   features: Record<number, Record<AlgoKey, number>>;
 }
-
-const P0_5_90 = 5.0 / 90.0;
-const BETA0_5_90 = Math.log(P0_5_90 / (1.0 - P0_5_90));
-const GAMMA_5_90 = Math.log((1.0 - P0_5_90) / P0_5_90);
 
 const computeValidationSignFlipPValue = (diffs: number[]): number => {
   const N = diffs.length;
@@ -738,9 +692,9 @@ const evaluateSampleSet = (
   const perSampleLoss: number[] = [];
 
   for (const { targetGagnants, features } of samples) {
-    const scores = new Float64Array(91);
+    const scores = new Float64Array(DOMAIN_SIZE + 1);
     let sumScore = 0;
-    for (let b = 1; b <= 90; b++) {
+    for (let b = 1; b <= DOMAIN_SIZE; b++) {
       let s = 0;
       for (const k of validKeys) {
         const wk = Number.isFinite(w[k]) ? w[k] : 0;
@@ -751,14 +705,14 @@ const evaluateSampleSet = (
       scores[b] = s;
       sumScore += s;
     }
-    const meanScore = sumScore / 90.0;
+    const meanScore = sumScore / DOMAIN_SIZE;
 
-    const probs = new Float64Array(91);
+    const probs = new Float64Array(DOMAIN_SIZE + 1);
     let probSum = 0;
     let drawLoss = 0;
     let drawBrier = 0;
 
-    for (let b = 1; b <= 90; b++) {
+    for (let b = 1; b <= DOMAIN_SIZE; b++) {
       const z = BETA0_5_90 + GAMMA_5_90 * (scores[b] - meanScore);
       const p = 1.0 / (1.0 + Math.exp(-Math.min(30, Math.max(-30, z))));
       probs[b] = p;
@@ -770,36 +724,62 @@ const evaluateSampleSet = (
       drawBrier += (p - y) * (p - y);
     }
 
-    const stepLoss = drawLoss / 90.0;
+    const stepLoss = drawLoss / DOMAIN_SIZE;
     perSampleLoss.push(stepLoss);
     totalLoss += stepLoss;
-    totalBrier += drawBrier / 90.0;
+    totalBrier += drawBrier / DOMAIN_SIZE;
 
-    for (let b = 1; b <= 90; b++) {
+    for (let b = 1; b <= DOMAIN_SIZE; b++) {
       const pNorm = probs[b] / (probSum || 1.0);
       if (pNorm > 0) {
         totalEntropy -= pNorm * Math.log2(pNorm);
       }
     }
 
-    const top5 = Array.from({ length: 90 }, (_, i) => i + 1)
+    const top5 = Array.from({ length: DOMAIN_SIZE }, (_, i) => i + 1)
       .sort((a, b) => scores[b] - scores[a] || a - b)
-      .slice(0, 5);
+      .slice(0, DRAW_SIZE);
     totalHits += top5.filter((n) => targetGagnants.has(n)).length;
   }
 
   return {
-    accuracy: (totalHits / (samples.length * 5)) * 100,
+    accuracy: (totalHits / (samples.length * DRAW_SIZE)) * 100,
     meanLoss: totalLoss / samples.length,
     meanBrier: totalBrier / samples.length,
-    meanEntropy: totalEntropy / (samples.length * Math.log2(90)),
+    meanEntropy: totalEntropy / (samples.length * Math.log2(DOMAIN_SIZE)),
     perSampleLoss,
   };
+};
+
+const flattenSamples = (
+  samples: FeatureTensorSample[],
+  validKeys: AlgoKey[]
+): { featuresFlat: Float64Array; targetsFlat: Float64Array } => {
+  const kAlgos = validKeys.length;
+  const featuresFlat = new Float64Array(samples.length * DOMAIN_SIZE * kAlgos);
+  const targetsFlat = new Float64Array(samples.length * DOMAIN_SIZE);
+
+  for (let s = 0; s < samples.length; s++) {
+    const { targetGagnants, features } = samples[s];
+    const featBase = s * DOMAIN_SIZE * kAlgos;
+    const tgtBase = s * DOMAIN_SIZE;
+    for (let b = 1; b <= DOMAIN_SIZE; b++) {
+      const row = featBase + (b - 1) * kAlgos;
+      targetsFlat[tgtBase + (b - 1)] = targetGagnants.has(b) ? 1.0 : 0.0;
+      const ballFeat = features[b];
+      for (let k = 0; k < kAlgos; k++) {
+        featuresFlat[row + k] = ballFeat?.[validKeys[k]] || 0;
+      }
+    }
+  }
+  return { featuresFlat, targetsFlat };
 };
 
 /**
  * Exécute une passe de rétropropagation (Backpropagation) complète avec séparation
  * chronologique Entraînement / Validation (Walk-Forward Holdout) et verrouillage sur le simplexe.
+ * Utilise le noyau natif Rust/WASM (`optimize_neural_weights_bce_wasm`) lorsque disponible,
+ * avec bascule transparente vers le noyau TypeScript de parité exacte.
  */
 export const runNeuralSelfOptimization = (
   drawName: string,
@@ -816,6 +796,7 @@ export const runNeuralSelfOptimization = (
   const pureHistory = purifyHistoryForDraw<DrawResult>(drawName, history);
 
   const validKeys = Object.values(AlgoKey);
+  const kAlgos = validKeys.length;
   const hasMachine = drawHasMachineNumbers(drawName, pureHistory);
   const initCopy: AlgoWeights = { ...initialWeights };
   if (!hasMachine) {
@@ -825,11 +806,11 @@ export const runNeuralSelfOptimization = (
 
   const batchDepth = Math.min(
     hyperparams.batchDepth,
-    Math.max(5, pureHistory.length - 1)
+    Math.max(DRAW_SIZE, pureHistory.length - 1)
   );
   const trainingBatch = pureHistory.slice(0, batchDepth);
 
-  // 1. Pré-extraction déterministe des tenseurs de features historiques F[t][ball][algo]
+  // 1. Pré-extraction déterministe des tenseurs alignés sur les vrais plugins d'algorithmes
   const allTensors: FeatureTensorSample[] = [];
   for (let t = 0; t < trainingBatch.length; t++) {
     const targetDraw = trainingBatch[t];
@@ -871,19 +852,16 @@ export const runNeuralSelfOptimization = (
     };
   }
 
-  // Partition chronologique Walk-Forward :
-  // - `valTensors` : les tirages les plus récents (indices 0..valCount-1, hors-échantillon)
-  // - `trainTensors` : les tirages antérieurs (indices valCount..N-1)
-  // Si effectiveBatchSize < 4, aucune validation fiable n'est disponible : valTensors reste vide (jamais d'aliasing avec train).
+  // Partition chronologique Walk-Forward (ratio continu 1 - 1/sqrt(2) ≈ 0.293 si N >= 4)
+  const valHoldoutRatio = 1.0 - Math.SQRT1_2;
   const valCount =
     effectiveBatchSize >= 4
-      ? Math.max(1, Math.min(Math.floor(effectiveBatchSize * 0.3), effectiveBatchSize - 2))
+      ? Math.max(1, Math.min(Math.floor(effectiveBatchSize * valHoldoutRatio), effectiveBatchSize - 2))
       : 0;
   const isValidationAvailable = valCount > 0;
   const valTensors = isValidationAvailable ? allTensors.slice(0, valCount) : [];
   const trainTensors = isValidationAvailable ? allTensors.slice(valCount) : allTensors;
 
-  // Preuve empirique évaluée sans fuite temporelle sur la fenêtre d'entraînement
   const proofHistory = pureHistory.slice(valCount);
   const proofMap = evaluateAlgoEmpiricalProof(
     drawName,
@@ -899,7 +877,6 @@ export const runNeuralSelfOptimization = (
     credibilityByKey[k] = computeEmpiricalBayesProofCredibility(proofMap[k]);
   });
 
-  // 2. Initialisation des vecteurs de poids (respect strict des poids nuls)
   const currentW: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
   const momentumV: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
   validKeys.forEach((k) => {
@@ -926,172 +903,242 @@ export const runNeuralSelfOptimization = (
   const earlyStopPatience = Math.max(3, Math.ceil(maxEpochs / 3));
   let earlyStopped = false;
 
-  for (let ep = 0; ep < maxEpochs; ep++) {
-    const gradients: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
-    validKeys.forEach((k) => {
-      gradients[k] = 0;
-    });
+  // 2. Tentative d'exécution sur le noyau natif Rust/WASM
+  const flatTrain = flattenSamples(trainTensors, validKeys);
+  const flatVal = flattenSamples(valTensors, validKeys);
+  const initArr = new Float64Array(kAlgos);
+  const credArr = new Float64Array(kAlgos);
+  const lockedArr = new Uint8Array(kAlgos);
+  for (let k = 0; k < kAlgos; k++) {
+    const key = validKeys[k];
+    initArr[k] = currentW[key];
+    credArr[k] = credibilityByKey[key] ?? 0;
+    lockedArr[k] = RETIRED_ALGO_WEIGHT_KEYS.has(key) || forcedZeroKeys.has(key) ? 1 : 0;
+  }
 
-    let epochLoss = 0;
-    let epochEntropySum = 0;
+  const wasmOut = optimizeNeuralWeightsBceHpc({
+    trainFeaturesFlat: flatTrain.featuresFlat,
+    trainTargetsFlat: flatTrain.targetsFlat,
+    valFeaturesFlat: flatVal.featuresFlat,
+    valTargetsFlat: flatVal.targetsFlat,
+    initWeights: initArr,
+    credibility: credArr,
+    lockedZero: lockedArr,
+    numTrain: trainTensors.length,
+    numVal: valTensors.length,
+    kAlgos,
+    epochs: maxEpochs,
+    learningRate: hyperparams.learningRate,
+    momentum: hyperparams.momentum,
+    l2Reg: hyperparams.l2Regularization,
+  });
 
-    for (let t = 0; t < trainTensors.length; t++) {
-      const { targetGagnants, features } = trainTensors[t];
-
-      const scores = new Float64Array(91);
-      let sumScore = 0;
-      for (let b = 1; b <= 90; b++) {
-        let s = 0;
-        for (const k of validKeys) {
-          if (currentW[k] > 0) {
-            s += currentW[k] * (features[b]?.[k] || 0);
-          }
-        }
-        scores[b] = s;
-        sumScore += s;
+  if (wasmOut && wasmOut.epochTrainLosses.length > 0) {
+    bestEpoch = wasmOut.bestEpoch;
+    earlyStopped = wasmOut.earlyStopped;
+    for (let k = 0; k < kAlgos; k++) {
+      const key = validKeys[k];
+      bestWeights[key] = wasmOut.bestWeights[k] ?? currentW[key];
+      lastGradients[key] = wasmOut.lastGradients[k] ?? 0;
+      momentumV[key] = wasmOut.lastMomentum[k] ?? 0;
+    }
+    initialLoss = wasmOut.epochTrainLosses[0];
+    finalLoss = wasmOut.epochTrainLosses[wasmOut.epochTrainLosses.length - 1];
+    if (wasmOut.epochValLosses.length > 0) {
+      for (const vl of wasmOut.epochValLosses) {
+        if (vl < bestValLoss - 1e-6) bestValLoss = vl;
       }
-      const meanScore = sumScore / 90.0;
-
-      const probs = new Float64Array(91);
-      const errors = new Float64Array(91);
-      let probSum = 0;
-      let drawLoss = 0;
-      let meanError = 0;
-
-      for (let b = 1; b <= 90; b++) {
-        const z = BETA0_5_90 + GAMMA_5_90 * (scores[b] - meanScore);
-        const p = 1.0 / (1.0 + Math.exp(-Math.min(30, Math.max(-30, z))));
-        probs[b] = p;
-        probSum += p;
-
-        const y = targetGagnants.has(b) ? 1.0 : 0.0;
-        const pClamped = Math.min(1.0 - 1e-9, Math.max(1e-9, p));
-        drawLoss -= y * Math.log(pClamped) + (1.0 - y) * Math.log(1.0 - pClamped);
-
-        const err = p - y;
-        errors[b] = err;
-        meanError += err;
-      }
-      meanError /= 90.0;
-      epochLoss += drawLoss / 90.0;
-
-      for (let b = 1; b <= 90; b++) {
-        const pNorm = probs[b] / (probSum || 1.0);
-        if (pNorm > 0) {
-          epochEntropySum -= pNorm * Math.log2(pNorm);
-        }
-        const centeredErr = (GAMMA_5_90 / 90.0) * (errors[b] - meanError);
-        for (const k of validKeys) {
-          if (currentW[k] > 0) {
-            gradients[k] += centeredErr * (features[b]?.[k] || 0);
-          }
-        }
-      }
+      lastObservedValLoss = wasmOut.epochValLosses[wasmOut.epochValLosses.length - 1];
     }
 
-    let gradNormSq = 0;
-    validKeys.forEach((k) => {
-      if (currentW[k] <= 0) {
+    for (let ep = 0; ep < wasmOut.epochTrainLosses.length; ep++) {
+      const progress = ep / Math.max(1, maxEpochs - 1);
+      const dynamicLR = hyperparams.learningRate * (0.5 * (1.0 + Math.cos(Math.PI * progress)));
+      const tLoss = wasmOut.epochTrainLosses[ep];
+      const vLoss = ep < wasmOut.epochValLosses.length ? wasmOut.epochValLosses[ep] : undefined;
+      epochHistory.push({
+        epoch: ep + 1,
+        loss: parseFloat(tLoss.toFixed(5)),
+        validationLoss: vLoss !== undefined ? parseFloat(vLoss.toFixed(5)) : undefined,
+        accuracyDelta: 0,
+        gradientNorm: parseFloat((wasmOut.epochGradNorms[ep] ?? 0).toFixed(5)),
+        learningRate: parseFloat(dynamicLR.toFixed(5)),
+        meanEntropy: parseFloat((wasmOut.epochEntropies[ep] ?? 0).toFixed(4)),
+      });
+      if (onEpochProgress) {
+        onEpochProgress(ep + 1, maxEpochs, parseFloat(tLoss.toFixed(5)), 0);
+      }
+    }
+  } else {
+    // Fallback TypeScript de parité exacte avec le noyau Rust/WASM
+    const expGain = Math.sqrt(DRAW_SIZE);
+
+    for (let ep = 0; ep < maxEpochs; ep++) {
+      const gradients: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
+      validKeys.forEach((k) => {
         gradients[k] = 0;
-        return;
+      });
+
+      let epochLoss = 0;
+      let epochEntropySum = 0;
+
+      for (let t = 0; t < trainTensors.length; t++) {
+        const { targetGagnants, features } = trainTensors[t];
+
+        const scores = new Float64Array(DOMAIN_SIZE + 1);
+        let sumScore = 0;
+        for (let b = 1; b <= DOMAIN_SIZE; b++) {
+          let s = 0;
+          for (const k of validKeys) {
+            if (currentW[k] > 0) {
+              s += currentW[k] * (features[b]?.[k] || 0);
+            }
+          }
+          scores[b] = s;
+          sumScore += s;
+        }
+        const meanScore = sumScore / DOMAIN_SIZE;
+
+        const probs = new Float64Array(DOMAIN_SIZE + 1);
+        const errors = new Float64Array(DOMAIN_SIZE + 1);
+        let probSum = 0;
+        let drawLoss = 0;
+        let meanError = 0;
+
+        for (let b = 1; b <= DOMAIN_SIZE; b++) {
+          const z = BETA0_5_90 + GAMMA_5_90 * (scores[b] - meanScore);
+          const p = 1.0 / (1.0 + Math.exp(-Math.min(30, Math.max(-30, z))));
+          probs[b] = p;
+          probSum += p;
+
+          const y = targetGagnants.has(b) ? 1.0 : 0.0;
+          const pClamped = Math.min(1.0 - 1e-9, Math.max(1e-9, p));
+          drawLoss -= y * Math.log(pClamped) + (1.0 - y) * Math.log(1.0 - pClamped);
+
+          const err = p - y;
+          errors[b] = err;
+          meanError += err;
+        }
+        meanError /= DOMAIN_SIZE;
+        epochLoss += drawLoss / DOMAIN_SIZE;
+
+        for (let b = 1; b <= DOMAIN_SIZE; b++) {
+          const pNorm = probs[b] / (probSum || 1.0);
+          if (pNorm > 0) {
+            epochEntropySum -= pNorm * Math.log2(pNorm);
+          }
+          const centeredErr = (GAMMA_5_90 / DOMAIN_SIZE) * (errors[b] - meanError);
+          for (const k of validKeys) {
+            if (currentW[k] > 0) {
+              gradients[k] += centeredErr * (features[b]?.[k] || 0);
+            }
+          }
+        }
       }
-      gradients[k] =
-        gradients[k] / trainTensors.length +
-        hyperparams.l2Regularization * (currentW[k] - normalizedInit[k]);
-      gradNormSq += gradients[k] * gradients[k];
-    });
 
-    const gradNorm = Math.sqrt(gradNormSq);
-    lastGradients = { ...gradients };
+      let gradNormSq = 0;
+      validKeys.forEach((k) => {
+        if (currentW[k] <= 0) {
+          gradients[k] = 0;
+          return;
+        }
+        gradients[k] =
+          gradients[k] / trainTensors.length +
+          hyperparams.l2Regularization * (currentW[k] - normalizedInit[k]);
+        gradNormSq += gradients[k] * gradients[k];
+      });
 
-    const progress = ep / Math.max(1, maxEpochs - 1);
-    const dynamicLR =
-      hyperparams.learningRate * (0.5 * (1.0 + Math.cos(Math.PI * progress)));
+      const gradNorm = Math.sqrt(gradNormSq);
+      lastGradients = { ...gradients };
 
-    const candidateStep: Record<string, number> = {};
-    validKeys.forEach((k) => {
-      if (currentW[k] <= 0 || RETIRED_ALGO_WEIGHT_KEYS.has(k) || forcedZeroKeys.has(k)) {
-        candidateStep[k] = 0;
-        return;
-      }
-      momentumV[k] =
-        hyperparams.momentum * momentumV[k] +
-        (1.0 - hyperparams.momentum) * gradients[k];
+      const progress = ep / Math.max(1, maxEpochs - 1);
+      const dynamicLR =
+        hyperparams.learningRate * (0.5 * (1.0 + Math.cos(Math.PI * progress)));
 
-      let step = dynamicLR * momentumV[k];
-      // Régulation continue C^∞ Empirical-Bayes sur les impulsions haussières (step < 0)
-      if (step < 0) {
-        step *= credibilityByKey[k] ?? 0;
-      }
-      candidateStep[k] = currentW[k] * Math.exp(-step * 2.5);
-    });
+      const candidateStep: Record<string, number> = {};
+      validKeys.forEach((k) => {
+        if (currentW[k] <= 0 || RETIRED_ALGO_WEIGHT_KEYS.has(k) || forcedZeroKeys.has(k)) {
+          candidateStep[k] = 0;
+          return;
+        }
+        momentumV[k] =
+          hyperparams.momentum * momentumV[k] +
+          (1.0 - hyperparams.momentum) * gradients[k];
 
-    const projectedW = projectWeightsWithContinuousProofShrinkage(
-      candidateStep,
-      normalizedInit,
-      proofMap,
-      forcedZeroKeys
-    );
-    validKeys.forEach((k) => {
-      currentW[k] = projectedW[k];
-    });
+        let step = dynamicLR * momentumV[k];
+        if (step < 0) {
+          step *= credibilityByKey[k] ?? 0;
+        }
+        candidateStep[k] = currentW[k] * Math.exp(-step * expGain);
+      });
 
-    const meanEntropy =
-      epochEntropySum / (trainTensors.length * Math.log2(90));
-    const meanLoss = epochLoss / trainTensors.length;
-    const valEval = isValidationAvailable
-      ? evaluateSampleSet(valTensors, currentW, validKeys)
-      : null;
-
-    if (ep === 0) initialLoss = meanLoss;
-    finalLoss = meanLoss;
-
-    const accuracyDeltaVal =
-      isValidationAvailable && valEval && initialValEval
-        ? parseFloat((valEval.accuracy - initialValEval.accuracy).toFixed(2))
-        : 0;
-
-    epochHistory.push({
-      epoch: ep + 1,
-      loss: parseFloat(meanLoss.toFixed(5)),
-      validationLoss: valEval ? parseFloat(valEval.meanLoss.toFixed(5)) : undefined,
-      accuracyDelta: accuracyDeltaVal,
-      gradientNorm: parseFloat(gradNorm.toFixed(5)),
-      learningRate: parseFloat(dynamicLR.toFixed(5)),
-      meanEntropy: parseFloat(meanEntropy.toFixed(4)),
-    });
-
-    if (onEpochProgress) {
-      onEpochProgress(
-        ep + 1,
-        maxEpochs,
-        parseFloat(meanLoss.toFixed(5)),
-        accuracyDeltaVal
+      const projectedW = projectWeightsWithContinuousProofShrinkage(
+        candidateStep,
+        normalizedInit,
+        proofMap,
+        forcedZeroKeys
       );
-    }
+      validKeys.forEach((k) => {
+        currentW[k] = projectedW[k];
+      });
 
-    if (isValidationAvailable && valEval) {
-      lastObservedValLoss = valEval.meanLoss;
-      if (valEval.meanLoss < bestValLoss - 1e-6) {
-        bestValLoss = valEval.meanLoss;
+      const meanEntropy =
+        epochEntropySum / (trainTensors.length * Math.log2(DOMAIN_SIZE));
+      const meanLoss = epochLoss / trainTensors.length;
+      const valEval = isValidationAvailable
+        ? evaluateSampleSet(valTensors, currentW, validKeys)
+        : null;
+
+      if (ep === 0) initialLoss = meanLoss;
+      finalLoss = meanLoss;
+
+      const accuracyDeltaVal =
+        isValidationAvailable && valEval && initialValEval
+          ? parseFloat((valEval.accuracy - initialValEval.accuracy).toFixed(2))
+          : 0;
+
+      epochHistory.push({
+        epoch: ep + 1,
+        loss: parseFloat(meanLoss.toFixed(5)),
+        validationLoss: valEval ? parseFloat(valEval.meanLoss.toFixed(5)) : undefined,
+        accuracyDelta: accuracyDeltaVal,
+        gradientNorm: parseFloat(gradNorm.toFixed(5)),
+        learningRate: parseFloat(dynamicLR.toFixed(5)),
+        meanEntropy: parseFloat(meanEntropy.toFixed(4)),
+      });
+
+      if (onEpochProgress) {
+        onEpochProgress(
+          ep + 1,
+          maxEpochs,
+          parseFloat(meanLoss.toFixed(5)),
+          accuracyDeltaVal
+        );
+      }
+
+      if (isValidationAvailable && valEval) {
+        lastObservedValLoss = valEval.meanLoss;
+        if (valEval.meanLoss < bestValLoss - 1e-6) {
+          bestValLoss = valEval.meanLoss;
+          bestWeights = { ...currentW };
+          bestEpoch = ep + 1;
+          epochsWithoutImprovement = 0;
+        } else {
+          epochsWithoutImprovement += 1;
+          if (epochsWithoutImprovement >= earlyStopPatience) {
+            earlyStopped = true;
+            break;
+          }
+        }
+      } else if (meanLoss < bestValLoss - 1e-6) {
+        bestValLoss = meanLoss;
         bestWeights = { ...currentW };
         bestEpoch = ep + 1;
-        epochsWithoutImprovement = 0;
-      } else {
-        epochsWithoutImprovement += 1;
-        if (epochsWithoutImprovement >= earlyStopPatience) {
-          earlyStopped = true;
-          break;
-        }
       }
-    } else if (meanLoss < bestValLoss - 1e-6) {
-      bestValLoss = meanLoss;
-      bestWeights = { ...currentW };
-      bestEpoch = ep + 1;
     }
   }
 
-  // Rollback systématique au meilleur point de contrôle de validation (ou initial si dégradation continue)
+  // Rollback systématique au meilleur point de contrôle de validation (ou initial si dégradation)
   validKeys.forEach((k) => {
     currentW[k] = bestWeights[k];
   });
@@ -1108,6 +1155,10 @@ export const runNeuralSelfOptimization = (
     : null;
   finalLoss = finalTrainEval.meanLoss;
   const duration = Date.now() - startTime;
+
+  // Échelles continues dérivées de la combinatoire (1 / sqrt(K) et 1 / (N * sqrt(K)))
+  const credThreshold = 1.0 / Math.sqrt(Math.max(1, kAlgos));
+  const significantDelta = 1.0 / (DOMAIN_SIZE * Math.sqrt(Math.max(1, kAlgos)));
 
   const algoGradients: AlgoNeuralGradientInfo[] = validKeys
     .map((algoKey) => {
@@ -1131,11 +1182,11 @@ export const runNeuralSelfOptimization = (
       const mom = momentumV[algoKey] || 0;
 
       let gatingAction: AlgoNeuralGradientInfo['gatingAction'] = 'MAINTAINED';
-      if (ebCredibility < 0.25 && grad < 0) {
+      if (ebCredibility < credThreshold && grad < 0) {
         gatingAction = 'EB_SHRUNK';
-      } else if (delta > 0.002) {
+      } else if (delta > significantDelta) {
         gatingAction = 'BOOSTED';
-      } else if (delta < -0.002) {
+      } else if (delta < -significantDelta) {
         gatingAction = 'DAMPENED';
       }
 
@@ -1187,7 +1238,7 @@ export const runNeuralSelfOptimization = (
         : 0;
     const rolledBackFromOverfit =
       bestEpoch < epochHistory.length && lastObservedValLoss > bestValLoss + 1e-6;
-    if (valReductionPct > 0.25 && bestEpoch > 0 && validationPassesStatisticalGate) {
+    if (valReductionPct > credThreshold && bestEpoch > 0 && validationPassesStatisticalGate) {
       convergenceStatus = 'CONVERGED';
     } else if (rolledBackFromOverfit) {
       convergenceStatus = 'OVERFIT_ROLLED_BACK';

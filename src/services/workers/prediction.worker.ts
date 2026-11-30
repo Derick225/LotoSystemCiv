@@ -2,7 +2,6 @@
 
 import { generateMasterPredictionCore } from "../prediction/predictionFacade";
 import { generatePlatinumPredictionCore } from "../metaAnalystService";
-import { runMonteCarloMcmcCore } from "../prediction/monteCarloMcmc";
 import { unpackHistory } from "./zeroCopy";
 
 self.onmessage = async (e: MessageEvent) => {
@@ -30,9 +29,6 @@ self.onmessage = async (e: MessageEvent) => {
     preloadedForensicReports,
     userOptions,
     _basePrediction,
-    resolvedMcIterations,
-    resolvedNoiseLevel,
-    resolvedLearningRate,
     predictionStrategy
   } = e.data;
 
@@ -41,25 +37,7 @@ self.onmessage = async (e: MessageEvent) => {
     : (Array.isArray(rawHistory) ? rawHistory : []);
 
   try {
-    if (type === 'mcmc') {
-       const result = await runMonteCarloMcmcCore(
-         drawName,
-         history,
-         temporalDepth,
-         weightsToUse,
-         metrics,
-         symbioticContext,
-         adversarialMode,
-         isForensicOptimized,
-         resolvedMcIterations,
-         resolvedNoiseLevel,
-         resolvedLearningRate,
-         (progress: number, message: string) => {
-           self.postMessage({ taskId, isProgress: true, progress, message });
-         }
-       );
-       self.postMessage({ taskId, success: true, result });
-    } else if (type === 'platinum') {
+    if (type === 'platinum') {
       const result = await generatePlatinumPredictionCore(
         drawName,
         history,

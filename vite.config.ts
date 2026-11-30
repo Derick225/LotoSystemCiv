@@ -207,8 +207,7 @@ export default defineConfig(({ mode }) => {
           manualChunks: {
             'vendor-react': ['react', 'react-dom', 'react-is', 'framer-motion'],
             'vendor-ui': ['lucide-react', 'clsx', 'tailwind-merge'],
-            'vendor-core': ['@supabase/supabase-js', '@tanstack/react-query'],
-            'vendor-3d': ['three']
+            'vendor-core': ['@supabase/supabase-js', '@tanstack/react-query']
           }
         }
       }

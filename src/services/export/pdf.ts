@@ -365,7 +365,14 @@ export async function generateForensicStochasticReportPDF(
       ['Dimension fractale (Chaos)', formatStat(payload.gameRegimeInfo?.chaosDimension, '', 3)],
       ['Discrepance de Weyl', formatStat(payload.gameRegimeInfo?.weylDiscrepancy, '', 4)],
       ['Volatilite', formatStat(payload.gameRegimeInfo?.volatility, '%', 2)],
-      ['Bruit / Taux apprentissage / MC', `${formatStat(payload.resolvedNoiseLevel, '', 3)} / ${formatStat(payload.resolvedLearningRate, '', 4)} / ${payload.resolvedMcIterations ?? 'n/d'}`],
+      [
+        payload.resolvedMcIterations !== undefined
+          ? 'Bruit / Taux apprentissage / MC'
+          : 'Bruit / Taux apprentissage',
+        payload.resolvedMcIterations !== undefined
+          ? `${formatStat(payload.resolvedNoiseLevel, '', 3)} / ${formatStat(payload.resolvedLearningRate, '', 4)} / ${payload.resolvedMcIterations}`
+          : `${formatStat(payload.resolvedNoiseLevel, '', 3)} / ${formatStat(payload.resolvedLearningRate, '', 4)}`,
+      ],
     ],
     theme: 'grid',
     headStyles: { fillColor: [79, 70, 229], textColor: 255, fontSize: 9 },

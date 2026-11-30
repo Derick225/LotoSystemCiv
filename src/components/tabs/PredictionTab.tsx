@@ -116,12 +116,10 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
     currentEntropy,
     resolvedLearningRate,
     resolvedNoiseLevel,
-    resolvedMcIterations,
     gameRegimeInfo,
     volatilityScore,
     activeHistory,
     runInference,
-    runMonteCarlo,
   } = usePredictionGenerator(drawName);
 
   // Synchronisation dynamique de l'état réseau (en ligne / hors-ligne)
@@ -227,7 +225,6 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
           : undefined,
         resolvedNoiseLevel,
         resolvedLearningRate,
-        resolvedMcIterations,
         appliedWeights: (optimizedWeights || globalWeights) as Record<string, number>,
         empiricalProofs: proofs as any,
         breakdown: activePrediction.breakdown as any,
@@ -252,7 +249,6 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
     volatilityScore,
     resolvedNoiseLevel,
     resolvedLearningRate,
-    resolvedMcIterations,
     optimizedWeights,
     globalWeights,
     showToast,
@@ -395,7 +391,7 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 w-full max-w-md mx-auto mb-4">
+            <div className="w-full max-w-sm mx-auto mb-4">
               <button
                 onClick={() => runInference()}
                 disabled={isComputing}
@@ -403,18 +399,6 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
               >
                 <Activity size={18} className="group-hover:animate-pulse" />
                 Lancer la génération
-              </button>
-
-              <button
-                onClick={runMonteCarlo}
-                disabled={isComputing}
-                className="w-full flex items-center justify-center gap-2 bg-slate-900 hover:bg-black dark:bg-white dark:text-slate-900 dark:hover:bg-slate-100 text-white px-6 py-4 rounded-xl text-sm font-semibold uppercase tracking-wider transition-colors shadow-sm group cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <RefreshCw
-                  size={18}
-                  className="group-hover:rotate-180 transition-transform duration-500"
-                />
-                Monte Carlo
               </button>
             </div>
           )}
@@ -795,12 +779,6 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                       <span className="text-slate-500 dark:text-slate-400">Bruit Stochastique</span>
                       <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
                         {resolvedNoiseLevel.toFixed(3)} V
-                      </span>
-                    </div>
-                    <div className="flex justify-between items-center text-[11px]">
-                      <span className="text-slate-500 dark:text-slate-400">Cycles Monte-Carlo</span>
-                      <span className="font-mono font-bold text-slate-700 dark:text-slate-300">
-                        {resolvedMcIterations}
                       </span>
                     </div>
                   </div>

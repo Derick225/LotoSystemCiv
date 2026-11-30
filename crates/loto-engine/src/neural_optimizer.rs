@@ -294,6 +294,432 @@ pub fn compute_hybrid_regime_weights_wasm(
     }
 }
 
+#[wasm_bindgen]
+pub struct NeuralBceOptimizationHpc {
+    best_weights: Vec<f64>,
+    last_gradients: Vec<f64>,
+    last_momentum: Vec<f64>,
+    epoch_train_losses: Vec<f64>,
+    epoch_val_losses: Vec<f64>,
+    epoch_grad_norms: Vec<f64>,
+    epoch_entropies: Vec<f64>,
+    pub best_epoch: usize,
+    pub early_stopped: bool,
+}
+
+#[wasm_bindgen]
+impl NeuralBceOptimizationHpc {
+    #[wasm_bindgen(getter)]
+    pub fn best_weights(&self) -> Vec<f64> {
+        self.best_weights.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn last_gradients(&self) -> Vec<f64> {
+        self.last_gradients.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn last_momentum(&self) -> Vec<f64> {
+        self.last_momentum.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epoch_train_losses(&self) -> Vec<f64> {
+        self.epoch_train_losses.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epoch_val_losses(&self) -> Vec<f64> {
+        self.epoch_val_losses.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epoch_grad_norms(&self) -> Vec<f64> {
+        self.epoch_grad_norms.clone()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn epoch_entropies(&self) -> Vec<f64> {
+        self.epoch_entropies.clone()
+    }
+}
+
+fn evaluate_bce_split(
+    features_flat: &[f64],
+    targets_flat: &[f64],
+    num_samples: usize,
+    weights: &[f64],
+    k_algos: usize,
+) -> (f64, f64) {
+    if num_samples == 0 || k_algos == 0 {
+        return (0.0, 0.0);
+    }
+    let p0 = (DRAW_SIZE as f64) / (DOMAIN_SIZE as f64);
+    let beta0 = (p0 / (1.0 - p0)).ln();
+    let gamma = ((1.0 - p0) / p0).ln();
+    let max_entropy = (DOMAIN_SIZE as f64).ln();
+
+    let mut total_loss = 0.0f64;
+    let mut total_entropy = 0.0f64;
+
+    for s in 0..num_samples {
+        let feat_base = s * DOMAIN_SIZE * k_algos;
+        let tgt_base = s * DOMAIN_SIZE;
+
+        let mut scores = [0.0f64; DOMAIN_SIZE];
+        let mut sum_score = 0.0f64;
+        for b in 0..DOMAIN_SIZE {
+            let row = feat_base + b * k_algos;
+            let mut acc = 0.0f64;
+            for k in 0..k_algos {
+                let wk = weights[k];
+                if wk > 0.0 && row + k < features_flat.len() {
+                    let fval = features_flat[row + k];
+                    if fval.is_finite() {
+                        acc += wk * fval;
+                    }
+                }
+            }
+            scores[b] = acc;
+            sum_score += acc;
+        }
+        let mean_score = sum_score / (DOMAIN_SIZE as f64);
+
+        let mut probs = [0.0f64; DOMAIN_SIZE];
+        let mut prob_sum = 0.0f64;
+        let mut draw_loss = 0.0f64;
+        for b in 0..DOMAIN_SIZE {
+            let z = (beta0 + gamma * (scores[b] - mean_score)).clamp(-30.0, 30.0);
+            let p = 1.0 / (1.0 + (-z).exp());
+            probs[b] = p;
+            prob_sum += p;
+            let y = if tgt_base + b < targets_flat.len() && targets_flat[tgt_base + b] > 0.5 {
+                1.0
+            } else {
+                0.0
+            };
+            let pc = p.clamp(1e-9, 1.0 - 1e-9);
+            draw_loss -= y * pc.ln() + (1.0 - y) * (1.0 - pc).ln();
+        }
+        total_loss += draw_loss / (DOMAIN_SIZE as f64);
+
+        if prob_sum > 1e-12 {
+            for b in 0..DOMAIN_SIZE {
+                let pn = probs[b] / prob_sum;
+                if pn > 0.0 {
+                    total_entropy -= pn * pn.ln();
+                }
+            }
+        }
+    }
+
+    (
+        total_loss / (num_samples as f64),
+        total_entropy / ((num_samples as f64) * max_entropy),
+    )
+}
+
+/// Noyau pur Rust (testable hors WASM) d'optimisation BCE 5/90 multi-labels sur tenseurs Walk-Forward.
+pub fn compute_neural_bce_optimization_core(
+    train_features_flat: &[f64],
+    train_targets_flat: &[f64],
+    val_features_flat: &[f64],
+    val_targets_flat: &[f64],
+    init_weights: &[f64],
+    credibility: &[f64],
+    locked_zero: &[u8],
+    num_train: usize,
+    num_val: usize,
+    k_algos: usize,
+    epochs: usize,
+    learning_rate: f64,
+    momentum: f64,
+    l2_reg: f64,
+) -> (
+    Vec<f64>,
+    Vec<f64>,
+    Vec<f64>,
+    Vec<f64>,
+    Vec<f64>,
+    Vec<f64>,
+    Vec<f64>,
+    usize,
+    bool,
+) {
+    if k_algos == 0 || num_train == 0 || epochs == 0 {
+        return (
+            init_weights.to_vec(),
+            vec![0.0; k_algos],
+            vec![0.0; k_algos],
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+            0,
+            false,
+        );
+    }
+
+    let p0 = (DRAW_SIZE as f64) / (DOMAIN_SIZE as f64);
+    let beta0 = (p0 / (1.0 - p0)).ln();
+    let gamma = ((1.0 - p0) / p0).ln();
+    let max_entropy = (DOMAIN_SIZE as f64).ln();
+    let exp_gain = (DRAW_SIZE as f64).sqrt();
+
+    let mut current_w = vec![0.0f64; k_algos];
+    let mut sum_init = 0.0f64;
+    for k in 0..k_algos {
+        let locked = k < locked_zero.len() && locked_zero[k] != 0;
+        let w = if locked || k >= init_weights.len() || !init_weights[k].is_finite() {
+            0.0
+        } else {
+            init_weights[k].max(0.0)
+        };
+        current_w[k] = w;
+        sum_init += w;
+    }
+    if sum_init > 0.0 {
+        for k in 0..k_algos {
+            current_w[k] /= sum_init;
+        }
+    }
+    let norm_init = current_w.clone();
+    let mut mom_v = vec![0.0f64; k_algos];
+    let mut last_grad = vec![0.0f64; k_algos];
+
+    let (init_train_loss, _) =
+        evaluate_bce_split(train_features_flat, train_targets_flat, num_train, &current_w, k_algos);
+    let (init_val_loss, _) =
+        evaluate_bce_split(val_features_flat, val_targets_flat, num_val, &current_w, k_algos);
+
+    let mut best_epoch = 0usize;
+    let mut best_weights = current_w.clone();
+    let mut best_val_loss = if num_val > 0 { init_val_loss } else { init_train_loss };
+    let mut epochs_no_improve = 0usize;
+    let patience = ((epochs as f64) / 3.0).ceil().max(3.0) as usize;
+    let mut early_stopped = false;
+
+    let mut epoch_train_losses = Vec::with_capacity(epochs);
+    let mut epoch_val_losses = Vec::with_capacity(epochs);
+    let mut epoch_grad_norms = Vec::with_capacity(epochs);
+    let mut epoch_entropies = Vec::with_capacity(epochs);
+
+    for ep in 0..epochs {
+        let mut grads = vec![0.0f64; k_algos];
+        let mut epoch_loss = 0.0f64;
+        let mut epoch_entropy = 0.0f64;
+
+        for s in 0..num_train {
+            let feat_base = s * DOMAIN_SIZE * k_algos;
+            let tgt_base = s * DOMAIN_SIZE;
+
+            let mut scores = [0.0f64; DOMAIN_SIZE];
+            let mut sum_score = 0.0f64;
+            for b in 0..DOMAIN_SIZE {
+                let row = feat_base + b * k_algos;
+                let mut acc = 0.0f64;
+                for k in 0..k_algos {
+                    if current_w[k] > 0.0 && row + k < train_features_flat.len() {
+                        let fv = train_features_flat[row + k];
+                        if fv.is_finite() {
+                            acc += current_w[k] * fv;
+                        }
+                    }
+                }
+                scores[b] = acc;
+                sum_score += acc;
+            }
+            let mean_score = sum_score / (DOMAIN_SIZE as f64);
+
+            let mut probs = [0.0f64; DOMAIN_SIZE];
+            let mut errors = [0.0f64; DOMAIN_SIZE];
+            let mut prob_sum = 0.0f64;
+            let mut draw_loss = 0.0f64;
+            let mut mean_err = 0.0f64;
+
+            for b in 0..DOMAIN_SIZE {
+                let z = (beta0 + gamma * (scores[b] - mean_score)).clamp(-30.0, 30.0);
+                let p = 1.0 / (1.0 + (-z).exp());
+                probs[b] = p;
+                prob_sum += p;
+                let y = if tgt_base + b < train_targets_flat.len() && train_targets_flat[tgt_base + b] > 0.5 {
+                    1.0
+                } else {
+                    0.0
+                };
+                let pc = p.clamp(1e-9, 1.0 - 1e-9);
+                draw_loss -= y * pc.ln() + (1.0 - y) * (1.0 - pc).ln();
+                let err = p - y;
+                errors[b] = err;
+                mean_err += err;
+            }
+            mean_err /= DOMAIN_SIZE as f64;
+            epoch_loss += draw_loss / (DOMAIN_SIZE as f64);
+
+            for b in 0..DOMAIN_SIZE {
+                if prob_sum > 1e-12 {
+                    let pn = probs[b] / prob_sum;
+                    if pn > 0.0 {
+                        epoch_entropy -= pn * pn.ln();
+                    }
+                }
+                let centered_err = (gamma / (DOMAIN_SIZE as f64)) * (errors[b] - mean_err);
+                let row = feat_base + b * k_algos;
+                for k in 0..k_algos {
+                    if current_w[k] > 0.0 && row + k < train_features_flat.len() {
+                        let fv = train_features_flat[row + k];
+                        if fv.is_finite() {
+                            grads[k] += centered_err * fv;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut grad_norm_sq = 0.0f64;
+        for k in 0..k_algos {
+            if current_w[k] <= 0.0 {
+                grads[k] = 0.0;
+            } else {
+                grads[k] = grads[k] / (num_train as f64) + l2_reg * (current_w[k] - norm_init[k]);
+                grad_norm_sq += grads[k] * grads[k];
+            }
+        }
+        let grad_norm = grad_norm_sq.sqrt();
+        last_grad = grads.clone();
+
+        let progress = (ep as f64) / ((epochs.saturating_sub(1).max(1)) as f64);
+        let dyn_lr = learning_rate * 0.5 * (1.0 + (std::f64::consts::PI * progress).cos());
+
+        let mut cand = vec![0.0f64; k_algos];
+        let mut cand_sum = 0.0f64;
+        for k in 0..k_algos {
+            let locked = k < locked_zero.len() && locked_zero[k] != 0;
+            if current_w[k] <= 0.0 || locked {
+                cand[k] = 0.0;
+                continue;
+            }
+            mom_v[k] = momentum * mom_v[k] + (1.0 - momentum) * grads[k];
+            let mut step = dyn_lr * mom_v[k];
+            if step < 0.0 {
+                let cred = if k < credibility.len() && credibility[k].is_finite() {
+                    credibility[k].clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                step *= cred;
+            }
+            let next_w = current_w[k] * (-step * exp_gain).exp();
+            cand[k] = next_w;
+            cand_sum += next_w;
+        }
+        if cand_sum > 0.0 {
+            for k in 0..k_algos {
+                current_w[k] = cand[k] / cand_sum;
+            }
+        }
+
+        let mean_train_loss = epoch_loss / (num_train as f64);
+        let mean_ent = epoch_entropy / ((num_train as f64) * max_entropy);
+        epoch_train_losses.push(mean_train_loss);
+        epoch_grad_norms.push(grad_norm);
+        epoch_entropies.push(mean_ent);
+
+        if num_val > 0 {
+            let (val_loss, _) =
+                evaluate_bce_split(val_features_flat, val_targets_flat, num_val, &current_w, k_algos);
+            epoch_val_losses.push(val_loss);
+            if val_loss < best_val_loss - 1e-6 {
+                best_val_loss = val_loss;
+                best_weights = current_w.clone();
+                best_epoch = ep + 1;
+                epochs_no_improve = 0;
+            } else {
+                epochs_no_improve += 1;
+                if epochs_no_improve >= patience {
+                    early_stopped = true;
+                    break;
+                }
+            }
+        } else if mean_train_loss < best_val_loss - 1e-6 {
+            best_val_loss = mean_train_loss;
+            best_weights = current_w.clone();
+            best_epoch = ep + 1;
+        }
+    }
+
+    (
+        best_weights,
+        last_grad,
+        mom_v,
+        epoch_train_losses,
+        epoch_val_losses,
+        epoch_grad_norms,
+        epoch_entropies,
+        best_epoch,
+        early_stopped,
+    )
+}
+
+/// Rétropropagation BCE 5/90 multi-labels native en Rust/WASM avec Early Stopping Walk-Forward.
+#[wasm_bindgen]
+pub fn optimize_neural_weights_bce_wasm(
+    train_features_flat: &[f64],
+    train_targets_flat: &[f64],
+    val_features_flat: &[f64],
+    val_targets_flat: &[f64],
+    init_weights: &[f64],
+    credibility: &[f64],
+    locked_zero: &[u8],
+    num_train: usize,
+    num_val: usize,
+    k_algos: usize,
+    epochs: usize,
+    learning_rate: f64,
+    momentum: f64,
+    l2_reg: f64,
+) -> NeuralBceOptimizationHpc {
+    let (
+        best_weights,
+        last_gradients,
+        last_momentum,
+        epoch_train_losses,
+        epoch_val_losses,
+        epoch_grad_norms,
+        epoch_entropies,
+        best_epoch,
+        early_stopped,
+    ) = compute_neural_bce_optimization_core(
+        train_features_flat,
+        train_targets_flat,
+        val_features_flat,
+        val_targets_flat,
+        init_weights,
+        credibility,
+        locked_zero,
+        num_train,
+        num_val,
+        k_algos,
+        epochs,
+        learning_rate,
+        momentum,
+        l2_reg,
+    );
+
+    NeuralBceOptimizationHpc {
+        best_weights,
+        last_gradients,
+        last_momentum,
+        epoch_train_losses,
+        epoch_val_losses,
+        epoch_grad_norms,
+        epoch_entropies,
+        best_epoch,
+        early_stopped,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +758,64 @@ mod tests {
         let sum_w: f64 = r1.0.iter().sum();
         assert!((sum_w - 1.0).abs() < 1e-9);
         assert!(r1.0[0] > r1.0[1]);
+    }
+
+    #[test]
+    fn neural_bce_optimization_core_preserves_simplex_and_locked_zeros() {
+        let k = 3usize;
+        let num_train = 4usize;
+        let num_val = 2usize;
+        let mut train_feats = vec![0.0f64; num_train * DOMAIN_SIZE * k];
+        let mut train_tgts = vec![0.0f64; num_train * DOMAIN_SIZE];
+        let mut val_feats = vec![0.0f64; num_val * DOMAIN_SIZE * k];
+        let mut val_tgts = vec![0.0f64; num_val * DOMAIN_SIZE];
+
+        for s in 0..num_train {
+            for b in 0..DOMAIN_SIZE {
+                let win = b < 5;
+                if win {
+                    train_tgts[s * DOMAIN_SIZE + b] = 1.0;
+                }
+                train_feats[(s * DOMAIN_SIZE + b) * k + 0] = if win { 0.9 } else { 0.1 };
+                train_feats[(s * DOMAIN_SIZE + b) * k + 1] = 0.5;
+                train_feats[(s * DOMAIN_SIZE + b) * k + 2] = 0.8;
+            }
+        }
+        for s in 0..num_val {
+            for b in 0..DOMAIN_SIZE {
+                let win = b < 5;
+                if win {
+                    val_tgts[s * DOMAIN_SIZE + b] = 1.0;
+                }
+                val_feats[(s * DOMAIN_SIZE + b) * k + 0] = if win { 0.9 } else { 0.1 };
+                val_feats[(s * DOMAIN_SIZE + b) * k + 1] = 0.5;
+                val_feats[(s * DOMAIN_SIZE + b) * k + 2] = 0.8;
+            }
+        }
+
+        let init_w = [0.5, 0.5, 0.0];
+        let cred = [0.9, 0.4, 0.0];
+        let locked = [0u8, 0u8, 1u8];
+
+        let res = compute_neural_bce_optimization_core(
+            &train_feats,
+            &train_tgts,
+            &val_feats,
+            &val_tgts,
+            &init_w,
+            &cred,
+            &locked,
+            num_train,
+            num_val,
+            k,
+            10,
+            0.08,
+            0.9,
+            0.005,
+        );
+        let sum_w: f64 = res.0.iter().sum();
+        assert!((sum_w - 1.0).abs() < 1e-9);
+        assert_eq!(res.0[2], 0.0);
+        assert!(res.0[0] >= init_w[0]);
     }
 }

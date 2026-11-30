@@ -21,86 +21,11 @@ import {
   BarChart2,
   CheckCircle,
   RefreshCw,
-  Code,
-  Copy,
-  Check,
   Sliders,
   GitCompare,
-  Cpu,
-  Orbit,
 } from "lucide-react";
 import { SafeMarkdown } from "../ui/SafeMarkdown";
 import { audioEngine } from "../../utils/audioEngine";
-
-// Composant Cellule de Code Style Jupyter
-const CodeCell: React.FC<{
-  content: string;
-  onExecute?: () => void;
-  isExecuting?: boolean;
-}> = ({ content, onExecute, isExecuting }) => {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(content);
-      setCopied(true);
-      audioEngine.play("click");
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Fallback
-    }
-  };
-
-  return (
-    <div className="bg-[#0d1117] rounded-xl border border-slate-700 overflow-hidden mb-4 shadow-lg group">
-      <div className="flex items-center justify-between px-4 py-2 bg-[#161b22] border-b border-slate-700">
-        <span className="text-xs font-mono text-slate-400 font-bold flex items-center gap-2">
-          <Code size={12} /> deep_kernel_rkhs.py
-        </span>
-        <div className="flex gap-2">
-          <button
-            onClick={handleCopy}
-            className="text-slate-500 hover:text-white transition-colors flex items-center gap-1"
-            title="Copier le code"
-          >
-            {copied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-          </button>
-          {onExecute && (
-            <button
-              onClick={onExecute}
-              disabled={isExecuting}
-              className="text-emerald-500 hover:text-emerald-400 disabled:opacity-50"
-            >
-              {isExecuting ? (
-                <RefreshCw size={14} className="animate-spin" />
-              ) : (
-                <Play size={14} />
-              )}
-            </button>
-          )}
-        </div>
-      </div>
-      <div className="p-4 overflow-x-auto font-mono text-sm leading-relaxed">
-        <pre className="text-slate-300 col-span-1">
-          <code
-            dangerouslySetInnerHTML={{
-              __html: content
-                .replace(/import/g, '<span class="text-purple-400">import</span>')
-                .replace(/from/g, '<span class="text-purple-400">from</span>')
-                .replace(/def /g, '<span class="text-blue-400">def </span>')
-                .replace(/return/g, '<span class="text-purple-400">return</span>')
-                .replace(
-                  /#.*/g,
-                  (match) =>
-                    `<span class="text-slate-500 italic">${match}</span>`,
-                ),
-            }}
-          />
-        </pre>
-      </div>
-    </div>
-  );
-};
 
 // Composant Output Console
 const OutputCell: React.FC<{ content: string }> = ({ content }) => (
@@ -120,7 +45,7 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
   const { showToast } = useToast();
 
   const [modelType, setModelType] = useState<
-    "DeepKernel" | "XGBoost" | "MCMC" | "ARIMA"
+    "DeepKernel" | "XGBoost" | "ARIMA"
   >("DeepKernel");
   const [status, setStatus] = useState<"idle" | "running" | "completed">(
     "idle",
@@ -145,9 +70,9 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
     setResult(null);
     setProgress(0);
     setLogs([
-      `> [INIT] Spawning Isolated Python Kernel v14.2 (Mode: ${modelType})...`,
-      `> [DATA] Loading DataFrame: ${drawName}_history.csv (${history.length} rows)`,
-      `> [CALIBRATION] Mercer RKHS Matrix & Continuous Hilbert Projection Engine...`,
+      `> [INIT] Lancement du Noyau Analytique Isolé (Mode: ${modelType})...`,
+      `> [DATA] Chargement de l'historique isolé : ${drawName} (${history.length} tirages disponibles)`,
+      `> [CALIBRATION] Projection RKHS & validation hors-échantillon déterministe...`,
     ]);
 
     try {
@@ -163,8 +88,11 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
 
       audioEngine.play("success");
       setResult(data);
+      if (modelType === "DeepKernel") setActiveSidebarTab("kernel");
+      else if (modelType === "XGBoost") setActiveSidebarTab("importance");
+      else setActiveSidebarTab("mc");
       setStatus("completed");
-      showToast(`Deep Kernel (${modelType}) exécuté avec succès.`, "success");
+      showToast(`Analyse ${modelType} exécutée avec succès.`, "success");
     } catch (e: unknown) {
       audioEngine.play("error");
       setStatus("idle");
@@ -247,19 +175,6 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
             <button
               onClick={() => {
                 audioEngine.play("click");
-                setModelType("MCMC");
-              }}
-              className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all ${
-                modelType === "MCMC"
-                  ? "bg-blue-600 text-white shadow-md"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              MCMC
-            </button>
-            <button
-              onClick={() => {
-                audioEngine.play("click");
                 setModelType("ARIMA");
               }}
               className={`px-3 py-1.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all ${
@@ -333,7 +248,6 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
                       <SafeMarkdown text={cell.content} />
                     </div>
                   )}
-                  {cell.type === "code" && <CodeCell content={cell.content} />}
                   {cell.type === "output" && (
                     <OutputCell content={cell.content} />
                   )}
@@ -342,7 +256,7 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
 
             {status === "idle" && logs.length < 5 && (
               <div className="flex flex-col items-center justify-center h-40 opacity-30">
-                <Code size={48} className="text-slate-500 mb-4" />
+                <Terminal size={48} className="text-slate-500 mb-4" />
                 <p className="text-xs font-bold text-slate-500 uppercase tracking-widest">
                   Prêt à exécuter l'Analyse Deep Kernel & Espace RKHS
                 </p>
@@ -389,7 +303,7 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
                       : "text-slate-400 hover:text-slate-200"
                   }`}
                 >
-                  Monte Carlo
+                  Densité
                 </button>
                 <button
                   onClick={() => {
@@ -423,6 +337,7 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
             {result ? (
               <div className="flex-1 w-full min-h-[220px] flex flex-col justify-start">
                 {activeSidebarTab === "kernel" && (
+                  result.kernelDiagnostics ? (
                   <div className="space-y-3 flex-1 overflow-y-auto custom-scrollbar pr-1">
                     <div className="flex justify-between items-center p-3 bg-purple-950/30 rounded-xl border border-purple-500/20">
                       <div>
@@ -430,7 +345,7 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
                           Énergie Hilbert ||f||²
                         </span>
                         <span className="text-sm font-black text-white">
-                          {result.kernelDiagnostics?.rkhsEnergy ?? "0.0418"}
+                          {result.kernelDiagnostics.rkhsEnergy}
                         </span>
                       </div>
                       <div className="text-right">
@@ -438,13 +353,13 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
                           Rayon Spectral ρ(K)
                         </span>
                         <span className="text-sm font-black text-white">
-                          {result.kernelDiagnostics?.spectralRadius ?? "0.1982"}
+                          {result.kernelDiagnostics.spectralRadius}
                         </span>
                       </div>
                     </div>
 
                     {/* Matrice de Gram Heatmap 10x10 */}
-                    {result.kernelDiagnostics?.kernelMatrixHeatmap && (
+                    {result.kernelDiagnostics.kernelMatrixHeatmap && (
                       <div className="space-y-1.5">
                         <span className="text-[8px] font-mono text-slate-400 uppercase tracking-wider block">
                           Gram Matrix Heatmap (Mercer Kernel)
@@ -471,30 +386,34 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
                       <div className="flex justify-between">
                         <span>RBF Bandwidth (σ) :</span>
                         <span className="text-purple-300 font-bold">
-                          {result.kernelDiagnostics?.rbfBandwidth ?? 0.45}
+                          {result.kernelDiagnostics.rbfBandwidth}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span>Matérn Length (ℓ) :</span>
                         <span className="text-purple-300 font-bold">
-                          {result.kernelDiagnostics?.maternLength ?? 0.55}
+                          {result.kernelDiagnostics.maternLength}
                         </span>
                       </div>
                       <div className="flex justify-between">
                         <span>Hawkes Decay (β) :</span>
                         <span className="text-purple-300 font-bold">
-                          {result.kernelDiagnostics?.hawkesBeta ?? 0.85}
+                          {result.kernelDiagnostics.hawkesBeta}
                         </span>
                       </div>
                     </div>
                   </div>
+                  ) : (
+                    <p className="text-[10px] text-slate-500 text-center font-mono py-8">
+                      Les diagnostics RKHS sont disponibles en mode Deep Kernel. Consultez les onglets Densité, Importance ou Synergie.
+                    </p>
+                  )
                 )}
 
                 {activeSidebarTab === "mc" && (
                   <div className="flex-1 w-full relative">
                     <div className="absolute top-1 left-2 text-[8px] font-mono font-bold text-emerald-500 uppercase flex items-center gap-1">
-                      <Activity size={10} className="animate-pulse" /> Densité
-                      du Trajet Multi-Agent
+                      <Activity size={10} /> Densité Analytique Déterministe (1–90)
                     </div>
                     <ResponsiveContainer width="100%" height={200}>
                       <AreaChart data={chartData}>

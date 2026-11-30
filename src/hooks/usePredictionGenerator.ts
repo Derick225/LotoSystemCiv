@@ -10,7 +10,6 @@ import { useFeatureFlags } from '../services/prediction/featureFlags';
 import { useToast } from '../components/ui/Toast';
 import { audioEngine } from '../utils/audioEngine';
 
-import { packHistory } from '../services/workers/zeroCopy';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { normalizeDrawName } from '../constants';
 import { Prediction } from '../types';
@@ -108,10 +107,6 @@ export const usePredictionGenerator = (drawName: string) => {
         const volScore = activeVolatility.score;
         return Math.max(0.1, Math.min(3.0, (volScore / 50.0) * currentEntropy * 1.5 + 0.2));
     }, [currentEntropy, activeVolatility]);
-
-    const resolvedMcIterations = useMemo(() => {
-        return Math.max(10, Math.min(100, Math.round(20 + 80 * currentEntropy)));
-    }, [currentEntropy]);
 
     // Régime de jeu : mesure analytics si disponible, sinon mesure locale déterministe (Hurst,
     // entropie, volatilité, discrépance de Weyl, dimension de chaos) sur l'historique isolé du
@@ -326,113 +321,6 @@ export const usePredictionGenerator = (drawName: string) => {
         }
     }, [isIsolated, storeDrawName, drawName, activeHistory, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, globalWeights, quantumMode, flags.adversarialMode, resolvedNoiseLevel, setLastPrediction, showToast]);
 
-
-
-    const runMonteCarlo = useCallback(async () => {
-        if (!isIsolated) {
-            audioEngine.play('error');
-            console.error(`[StrictDrawIsolationGuard] Rejected runMonteCarlo: active draw "${drawName}" is not synchronized with store draw "${storeDrawName}".`);
-            showToast("Garde d'isolation active : Les données ne correspondent pas au tirage actif.", "error");
-            return;
-        }
-        if (activeHistory.length === 0) {
-            audioEngine.play('error');
-            showToast(`Calcul refusé : aucun tirage réel n'est disponible pour ${drawName}. Synchronisation requise.`, "error");
-            return;
-        }
-        if (activeHistory.length < 10) {
-            audioEngine.play('error');
-            showToast(`Historique réel insuffisant pour le calcul MCMC (${activeHistory.length}/10 tirages réels minimum requis).`, "error");
-            return;
-        }
-        audioEngine.play('scan');
-        setIsComputing(true);
-        setComputingStep(`Monte-Carlo Déterministe (${resolvedMcIterations} runs)...`);
-
-        try {
-            let specificWeights = await resolveWeights();
-            const metrics = { spectral: activeSpectral, correlationMatrix: activeCorrelationMatrix, regularity: activeRegularity, volatility: activeVolatility, fractal: activeFractal };
-            
-            const packed = packHistory(activeHistory);
-            
-            const worker = new Worker(new URL('../services/workers/prediction.worker.ts', import.meta.url), { type: 'module' });
-            
-            const aggregatedPred: Prediction = await new Promise((resolve, reject) => {
-                const timeoutId = setTimeout(() => {
-                    worker.terminate();
-                    reject(new Error("Timeout du Web Worker MCMC"));
-                }, 120000);
-
-                worker.onmessage = (e: MessageEvent) => {
-                    const { success, result, error, isProgress, progress, message } = e.data;
-                    if (isProgress) {
-                        setComputingProgress(progress);
-                        setComputingStep(message);
-                        return;
-                    }
-                    clearTimeout(timeoutId);
-                    if (success) {
-                        resolve(result);
-                    } else {
-                        reject(new Error(error || "Erreur MCMC Worker"));
-                    }
-                    worker.terminate();
-                };
-
-                worker.onerror = (err) => {
-                    clearTimeout(timeoutId);
-                    reject(err);
-                    worker.terminate();
-                };
-
-                worker.postMessage({
-                    taskId: `MCMC_${Date.now()}`,
-                    type: 'mcmc',
-                    drawName,
-                    historyBuffer: packed.historyBuffer,
-                    drawCount: packed.drawCount,
-                    winningCount: packed.winningCount,
-                    totalCols: packed.totalCols,
-                    dates: packed.dates,
-                    drawNames: packed.drawNames,
-                    ids: packed.ids,
-                    temporalDepth: temporalDepth || 10,
-                    weightsToUse: specificWeights,
-                    metrics,
-                    symbioticContext: activeSymbioticContext || undefined,
-                    adversarialMode: flags.adversarialMode,
-                    isForensicOptimized,
-                    resolvedMcIterations,
-                    resolvedNoiseLevel,
-                    resolvedLearningRate
-                }, [packed.historyBuffer]);
-            });
-
-            const activeStoreDraw = useNexusStore.getState().drawName;
-            if (!activeStoreDraw || normalizeDrawName(activeStoreDraw) === normalizeDrawName(drawName)) {
-                setLastPrediction(aggregatedPred);
-            }
-            
-            try {
-                await savePredictionToHistory(drawName, aggregatedPred, undefined, metrics, activeHistory);
-            } catch (dbErr) {
-                console.warn("[Oracle MC] Local fallback success:", dbErr);
-            }
-            
-            setActiveDNA("Monte-Carlo (MCMC)");
-            audioEngine.play("success");
-            showToast(`Convergence MC achevée avec succès.`, "success");
-
-        } catch (e: any) {
-            console.error("Monte Carlo Failed:", e);
-            audioEngine.play("error");
-            showToast("Échec du process stochastique MCMC.", "error");
-        } finally {
-            setIsComputing(false);
-            setComputingStep("");
-        }
-    }, [isIsolated, storeDrawName, activeHistory, drawName, resolvedMcIterations, resolvedNoiseLevel, resolvedLearningRate, flags.adversarialMode, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, globalWeights, currentEntropy, setLastPrediction, showToast, isForensicOptimized]);
-
     const handleOptimizeWeights = async () => {
         // Self-learning optimization retired
         showToast("L'Auto-apprentissage a été désactivé.", "info");
@@ -452,14 +340,12 @@ export const usePredictionGenerator = (drawName: string) => {
         currentEntropy,
         resolvedLearningRate,
         resolvedNoiseLevel,
-        resolvedMcIterations,
         gameRegimeInfo,
         // Volatilité mesurée (analytics si chargée, sinon calcul local déterministe sur
         // l'historique isolé du tirage) : toujours un nombre réel, jamais une constante de repli.
         volatilityScore: activeVolatility.score,
         activeHistory,
         runInference,
-        runMonteCarlo,
         handleOptimizeWeights
     };
 };

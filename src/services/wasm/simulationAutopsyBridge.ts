@@ -468,3 +468,76 @@ export function computeClosedLoopAutopsyHpc(params: {
     wassersteinDistance: parseFloat(exactMissRatio.toFixed(4)),
   };
 }
+
+export interface NeuralBceOptimizationHpcResult {
+  bestWeights: Float64Array;
+  lastGradients: Float64Array;
+  lastMomentum: Float64Array;
+  epochTrainLosses: Float64Array;
+  epochValLosses: Float64Array;
+  epochGradNorms: Float64Array;
+  epochEntropies: Float64Array;
+  bestEpoch: number;
+  earlyStopped: boolean;
+}
+
+/**
+ * Rétropropagation BCE 5/90 multi-labels native en Rust/WASM lorsque compilée,
+ * sinon retourne null pour bascule transparente sur le noyau TypeScript de parité exacte.
+ */
+export function optimizeNeuralWeightsBceHpc(params: {
+  trainFeaturesFlat: Float64Array;
+  trainTargetsFlat: Float64Array;
+  valFeaturesFlat: Float64Array;
+  valTargetsFlat: Float64Array;
+  initWeights: Float64Array;
+  credibility: Float64Array;
+  lockedZero: Uint8Array;
+  numTrain: number;
+  numVal: number;
+  kAlgos: number;
+  epochs: number;
+  learningRate: number;
+  momentum: number;
+  l2Reg: number;
+}): NeuralBceOptimizationHpcResult | null {
+  const wasmMod = getWasmModuleInstance();
+  if (isLotoEngineWasmReady() && typeof wasmMod?.optimize_neural_weights_bce_wasm === 'function') {
+    try {
+      const res = wasmMod.optimize_neural_weights_bce_wasm(
+        params.trainFeaturesFlat,
+        params.trainTargetsFlat,
+        params.valFeaturesFlat,
+        params.valTargetsFlat,
+        params.initWeights,
+        params.credibility,
+        params.lockedZero,
+        params.numTrain,
+        params.numVal,
+        params.kAlgos,
+        params.epochs,
+        params.learningRate,
+        params.momentum,
+        params.l2Reg
+      );
+      const out: NeuralBceOptimizationHpcResult = {
+        bestWeights: new Float64Array(res.best_weights),
+        lastGradients: new Float64Array(res.last_gradients),
+        lastMomentum: new Float64Array(res.last_momentum),
+        epochTrainLosses: new Float64Array(res.epoch_train_losses),
+        epochValLosses: new Float64Array(res.epoch_val_losses),
+        epochGradNorms: new Float64Array(res.epoch_grad_norms),
+        epochEntropies: new Float64Array(res.epoch_entropies),
+        bestEpoch: Number(res.best_epoch) || 0,
+        earlyStopped: Boolean(res.early_stopped),
+      };
+      if (typeof res.free === 'function') {
+        res.free();
+      }
+      return out;
+    } catch (e) {
+      recordWasmFallback('optimize_neural_weights_bce_wasm', e);
+    }
+  }
+  return null;
+}
