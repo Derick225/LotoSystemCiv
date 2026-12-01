@@ -1,22 +1,33 @@
 import { DrawResult } from '../../types';
-import { DeterministicSeededGenerator, softmax, gaussianPDF } from './deterministicCore';
+import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
+import {
+    computeCausalChannelMatrixFromPast,
+    DOMAIN_SIZE,
+} from '../workers/sharedOptimizerCore';
 
 export interface NumberMicroDNA {
     numberData: number;
     // L'ADN comportemental propre à ce numéro spécifique dans le jeu de données local (isolé par tirage !)
     behavioralDna: Record<string, number>;
-    spectralPower: number; // Force du numéro dictée par la résonance
+    spectralPower: number; // Force causale pondérée du numéro dictée par la résonance des 25 canaux
 }
 
 export interface PrecomputedMicroDnaContext {
     drawHistory: DrawResult[];
     freqMap: Int32Array;
     totalDraws: number;
+    hasMachine: boolean;
+    causalMatrix: Record<number, Record<AlgoKey, number>> | null;
+    channelMean: Partial<Record<AlgoKey, number>>;
+    channelStd: Partial<Record<AlgoKey, number>>;
 }
 
+const ALL_ALGO_KEYS = Object.values(AlgoKey);
+
 /**
- * Pré-calcule l'historique purifié et la carte de fréquences en un seul passage linéaire O(H).
+ * Pré-calcule l'historique purifié, la matrice causale 90 x 25 et les statistiques
+ * de normalisation par canal en un seul passage linéaire O(H).
  */
 export const createMicroDnaContext = (
     drawName: string,
@@ -24,92 +35,206 @@ export const createMicroDnaContext = (
 ): PrecomputedMicroDnaContext => {
     const drawHistory = purifyHistoryForDraw(drawName, history);
     const totalDraws = drawHistory.length || 1;
-    const freqMap = new Int32Array(91);
+    const freqMap = new Int32Array(DOMAIN_SIZE + 1);
+    let hasMachine = false;
+
     for (let i = 0; i < drawHistory.length; i++) {
         const gagnants = drawHistory[i]?.gagnants;
         if (gagnants) {
             for (let j = 0; j < gagnants.length; j++) {
                 const num = gagnants[j];
-                if (num >= 1 && num <= 90) {
+                if (num >= 1 && num <= DOMAIN_SIZE) {
                     freqMap[num]++;
                 }
             }
         }
+        if (!hasMachine && Array.isArray(drawHistory[i]?.machine)) {
+            const m = drawHistory[i].machine!;
+            if (m.some((v) => v >= 1 && v <= DOMAIN_SIZE)) {
+                hasMachine = true;
+            }
+        }
     }
-    return { drawHistory, freqMap, totalDraws };
-};
 
-/**
- * Calcul de l'ADN local et comportemental (Micro-ADN) d'un numéro pour un tirage donné, 
- * strictement délimité au nom du tirage, sans mélange avec d'autres tirages.
- */
-export const calculateMicroDNAPerNumber = (
-    drawName: string,
-    targetNumber: number,
-    history: DrawResult[], 
-    globalDnaContext: Record<string, number>,
-    precomputedCtx?: PrecomputedMicroDnaContext
-): NumberMicroDNA => {
-    // Réutilisation du contexte pré-calculé ou calcul ponctuel
-    const totalDraws = precomputedCtx ? precomputedCtx.totalDraws : (purifyHistoryForDraw(drawName, history).length || 1);
-    const frequency = precomputedCtx 
-        ? precomputedCtx.freqMap[targetNumber] || 0
-        : purifyHistoryForDraw(drawName, history).filter(h => h.gagnants?.includes(targetNumber)).length;
-    
-    const algoKeys = Object.keys(globalDnaContext);
-    const behavioralDna: Record<string, number> = {};
-    const generator = new DeterministicSeededGenerator(`${drawName}_micro_dna_${targetNumber}`);
+    const causalMatrix =
+        drawHistory.length > 0
+            ? computeCausalChannelMatrixFromPast(drawHistory, hasMachine)
+            : null;
 
-    const baseProb = frequency / totalDraws;
+    const channelMean: Partial<Record<AlgoKey, number>> = {};
+    const channelStd: Partial<Record<AlgoKey, number>> = {};
 
-    // Calcul des poids d'affinités continus par algorithme
-    const vectorLogits = algoKeys.map(algo => {
-        // Au lieu de valeurs aléatoires ou de constantes arbitraires, 
-        // on calcule l'affinité comportementale du numéro avec l'algorithme via le générateur déterministe, 
-        // ancré sur la probabilité de base (baseProb) pour une distribution de Gauss.
-        const priorDnaWeight = globalDnaContext[algo] ?? 1.0;
-        
-        // Déterministe et continu !
-        const randFloat = generator.nextFloat(); 
-        
-        // La variance propre à ce numéro influence l'étalement Gaussien
-        const numVariance = baseProb > 0 ? (1.0 - baseProb) : 1.0; 
-        
-        // PDF d'affinité continue (pas de seuillage binaire if > X)
-        const affinity = gaussianPDF(randFloat, priorDnaWeight / 100.0, numVariance);
-
-        // Produit matriciel du logit (Base * Affinité * Prior)
-        return (baseProb * 10.0 + affinity) * priorDnaWeight; 
-    });
-
-    // On transforme ces corrélations en une distribution probabiliste stricte sans hasard
-    const probabilityDistribution = softmax(vectorLogits);
-
-    let spectralPower = 0;
-    algoKeys.forEach((algo, index) => {
-        const componentWeight = probabilityDistribution[index] * 100; // Echelle 0-100%
-        behavioralDna[algo] = componentWeight;
-        spectralPower += componentWeight * (globalDnaContext[algo] || 0.1);
-    });
+    if (causalMatrix) {
+        for (const k of ALL_ALGO_KEYS) {
+            let sum = 0;
+            for (let n = 1; n <= DOMAIN_SIZE; n++) {
+                sum += causalMatrix[n]?.[k] ?? 0;
+            }
+            const mean = sum / DOMAIN_SIZE;
+            let varSum = 0;
+            for (let n = 1; n <= DOMAIN_SIZE; n++) {
+                const d = (causalMatrix[n]?.[k] ?? 0) - mean;
+                varSum += d * d;
+            }
+            channelMean[k] = mean;
+            channelStd[k] = Math.sqrt(varSum / DOMAIN_SIZE);
+        }
+    }
 
     return {
-        numberData: targetNumber,
-        behavioralDna,
-        spectralPower: spectralPower / algoKeys.length
+        drawHistory,
+        freqMap,
+        totalDraws,
+        hasMachine,
+        causalMatrix,
+        channelMean,
+        channelStd,
     };
 };
 
 /**
- * Calcul le vecteur complet d'ADN pour chaque numéro d'une boule d'un tirage.
+ * Calcule le classement composite pré-tirage (1..90) de tous les numéros à partir
+ * des activations causales réelles et des poids actifs du modèle.
+ */
+export const computeCompositeRanksFromMicroDnaContext = (
+    ctx: PrecomputedMicroDnaContext,
+    globalDnaContext: Record<string, number>
+): Record<number, { rank: number; compositeScore: number }> => {
+    const activeKeys = ALL_ALGO_KEYS.filter(
+        (k) =>
+            !RETIRED_ALGO_WEIGHT_KEYS.has(k) &&
+            (k !== AlgoKey.MACHINE_TRANSFER || ctx.hasMachine) &&
+            (Number(globalDnaContext[k]) || 0) > 0
+    );
+
+    const scored: Array<{ num: number; score: number }> = [];
+    for (let n = 1; n <= DOMAIN_SIZE; n++) {
+        let total = 0;
+        let wSum = 0;
+        if (ctx.causalMatrix && activeKeys.length > 0) {
+            for (const k of activeKeys) {
+                const w = Number(globalDnaContext[k]) || 0;
+                const raw = ctx.causalMatrix[n]?.[k] ?? 0;
+                const std = ctx.channelStd[k] ?? 0;
+                const mean = ctx.channelMean[k] ?? 0;
+                const z = std > 1e-6 ? (raw - mean) / std : 0;
+                total += w * (1.0 / (1.0 + Math.exp(-z)));
+                wSum += w;
+            }
+        }
+        const compositeScore =
+            wSum > 0
+                ? (total / wSum) * 100
+                : (ctx.freqMap[n] / Math.max(1, ctx.totalDraws)) * 100;
+        scored.push({ num: n, score: compositeScore });
+    }
+
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.num - b.num));
+    const ranks: Record<number, { rank: number; compositeScore: number }> = {};
+    scored.forEach((entry, idx) => {
+        ranks[entry.num] = {
+            rank: idx + 1,
+            compositeScore: Number(entry.score.toFixed(2)),
+        };
+    });
+    return ranks;
+};
+
+/**
+ * Calcul causal réel du Micro-ADN d'un numéro pour un tirage donné,
+ * strictement délimité à son historique antécédent et 100% déterministe.
+ */
+export const calculateMicroDNAPerNumber = (
+    drawName: string,
+    targetNumber: number,
+    history: DrawResult[],
+    globalDnaContext: Record<string, number>,
+    precomputedCtx?: PrecomputedMicroDnaContext
+): NumberMicroDNA => {
+    const ctx = precomputedCtx ?? createMicroDnaContext(drawName, history);
+    const algoKeys = Object.keys(globalDnaContext);
+    const behavioralDna: Record<string, number> = {};
+
+    if (algoKeys.length === 0) {
+        return { numberData: targetNumber, behavioralDna, spectralPower: 0 };
+    }
+
+    const safeNum = Math.min(DOMAIN_SIZE, Math.max(1, Math.round(targetNumber)));
+    const activeEntries: Array<{ algo: string; rawMass: number; rawScore: number; prior: number }> = [];
+
+    for (const algo of algoKeys) {
+        const isRetired = RETIRED_ALGO_WEIGHT_KEYS.has(algo as AlgoKey);
+        const isMachineMasked = algo === AlgoKey.MACHINE_TRANSFER && !ctx.hasMachine;
+        const prior = Number(globalDnaContext[algo]);
+        const safePrior =
+            !isRetired && !isMachineMasked && Number.isFinite(prior) && prior > 0
+                ? prior
+                : 0;
+
+        if (safePrior === 0) {
+            behavioralDna[algo] = 0;
+            continue;
+        }
+
+        let rawScore = 50.0;
+        let z = 0;
+        if (ctx.causalMatrix) {
+            const cell = ctx.causalMatrix[safeNum]?.[algo as AlgoKey];
+            if (typeof cell === 'number' && Number.isFinite(cell)) {
+                rawScore = cell;
+                const mean = ctx.channelMean[algo as AlgoKey] ?? rawScore;
+                const std = ctx.channelStd[algo as AlgoKey] ?? 0;
+                z = std > 1e-6 ? (rawScore - mean) / std : 0;
+            }
+        } else {
+            const baseProb = ctx.freqMap[safeNum] / Math.max(1, ctx.totalDraws);
+            rawScore = baseProb * 100;
+            z = 0;
+        }
+
+        // Réponse log-Bayesienne continue bornée par tanh(z) :
+        // z > 0 amplifie continûment l'activation du canal vs son poids a priori,
+        // sans aucun seuil binaire ni nombre magique.
+        const continuousLift = Math.exp(1.5 * Math.tanh(z));
+        activeEntries.push({
+            algo,
+            rawMass: safePrior * continuousLift,
+            rawScore,
+            prior: safePrior,
+        });
+    }
+
+    const totalMass = activeEntries.reduce((acc, e) => acc + e.rawMass, 0);
+    const totalPrior = activeEntries.reduce((acc, e) => acc + e.prior, 0);
+
+    let weightedResonance = 0;
+    for (const entry of activeEntries) {
+        const sharePct = totalMass > 0 ? (entry.rawMass / totalMass) * 100 : 0;
+        behavioralDna[entry.algo] = sharePct;
+        weightedResonance += entry.prior * (entry.rawScore / 100.0);
+    }
+
+    const spectralPower =
+        totalPrior > 0 ? (weightedResonance / totalPrior) * 10.0 : 0;
+
+    return {
+        numberData: targetNumber,
+        behavioralDna,
+        spectralPower,
+    };
+};
+
+/**
+ * Calcule le vecteur complet d'ADN causal pour chaque numéro gagnant d'un tirage.
  */
 export const profileWinningNumbersMicroDNA = (
     drawName: string,
     winningNumbers: number[],
-    history: DrawResult[], 
+    history: DrawResult[],
     globalDnaContext: Record<string, number>
 ): NumberMicroDNA[] => {
     const ctx = createMicroDnaContext(drawName, history);
-    return (winningNumbers || []).map(targetNumber => 
+    return (winningNumbers || []).map((targetNumber) =>
         calculateMicroDNAPerNumber(drawName, targetNumber, history, globalDnaContext, ctx)
     );
 };

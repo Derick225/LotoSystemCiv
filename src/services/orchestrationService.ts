@@ -5,6 +5,7 @@ import { normalizeWeights, getDefaultWeights } from './prediction/weightsManager
 import { LOTTERY_CONSTANTS } from './lotteryService';
 import { drawHasMachineNumbers } from '../constants';
 import { getComplement90, getMirrorNumber } from '../config/networks';
+import { purifyHistoryForDraw } from '../utils/arrayUtils';
 
 
 export interface ThermoState {
@@ -95,9 +96,9 @@ const calculateAdaptiveHalfLife = (history: DrawResult[], thermoState: ThermoSta
     ? allGaps.sort((a, b) => a - b)[Math.floor(allGaps.length / 2)] 
     : 18.0;
 
-  // Modulation du régime continu :
-  // Le régime Cryo allonge la mémoire (dépendance forte), le Chaos la détruit (amnésie de Markov)
-  const regimeMultiplier = 1.0 + (thermoState.cryo * 1.5) + (thermoState.stable * 0.5) - (thermoState.chaotic * 0.8);
+  // Modulation continue de la mémoire temporelle :
+  // Cryo allonge la demi-vie (persistance), Chaos la comprime exponentiellement (facteur de Boltzmann).
+  const regimeMultiplier = Math.exp(thermoState.cryo - thermoState.chaotic);
   return Math.max(2.0, medianGap * regimeMultiplier);
 };
 
@@ -130,7 +131,7 @@ export const adaptConfigurationToPhase = (history: DrawResult[]): OrchestrationC
   for (let i = 0; i < depth; i++) {
     const draw = history[i];
     const prev = history[i + 1];
-    
+
     if (prev?.machine) {
       totalMachineNumbers += prev.machine.length;
       machineHits += draw.gagnants.filter(n => prev.machine?.includes(n)).length;
@@ -145,24 +146,27 @@ export const adaptConfigurationToPhase = (history: DrawResult[]): OrchestrationC
     });
   }
 
-  const machineRatio = totalMachineNumbers > 0 ? machineHits / totalMachineNumbers : 0;
-  const mirrorRatio = depth > 0 ? mirrorHits / (depth * 5) : 0;
-  const repeatRatio = depth > 0 ? repeatHits / (depth * 5) : 0;
+  const baselineProb = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW / LOTTERY_CONSTANTS.TOTAL_NUMBERS;
+  const machineRatio = totalMachineNumbers > 0 ? machineHits / totalMachineNumbers : baselineProb;
+  const mirrorRatio = depth > 0 ? mirrorHits / (depth * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) : baselineProb;
+  const repeatRatio = depth > 0 ? repeatHits / (depth * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) : baselineProb;
 
-  // Les poids sont normalisés dynamiquement. 
-  // Base = 1.0, modulée par le ratio observé via une sigmoïde centrée sur la moyenne théorique.
-  // Ex: Probabilité a priori de répétition T-1 = 5/90 ≈ 0.055.
-  const baselineRepeat = 5.0 / 90.0;
-  const repeatDelta = (repeatRatio - baselineRepeat) / baselineRepeat;
-  const repeatBoost = 1.0 + Math.log(1.0 + Math.exp(repeatDelta)); // Smooth continuous Softplus activation
+  // Centrage sigmoïdal continu sur les espérances combinatoires exactes du boulier 5/90 :
+  // Vaut 1.0 exactement au niveau de la ligne de base, borné continûment dans (0.5, 1.5).
+  const logisticGain = (observed: number, baseline: number): number => {
+    const z = (observed - baseline) / Math.max(Number.EPSILON, baseline);
+    return 0.5 + 1.0 / (1.0 + Math.exp(-z));
+  };
+
+  // Un numéro possède 1 complémentaire et au plus 1 miroir décimal pondéré à 0.8
+  const baselineMirror = baselineProb * (1.0 + 0.8 * (1.0 - baselineProb));
 
   return {
     timeDecay,
     adaptiveHalfLife: halfLife,
-    // Poids dérivés, bornés pour éviter la monopolisation
-    machineWeight: Math.min(1.5, 1.0 + (machineRatio * 5.0)), 
-    mirrorWeight: Math.min(1.5, 1.0 + (mirrorRatio * 10.0)),
-    neighborWeight: Math.min(1.5, 1.0 * repeatBoost),
+    machineWeight: totalMachineNumbers > 0 ? logisticGain(machineRatio, baselineProb) : 1.0,
+    mirrorWeight: logisticGain(mirrorRatio, baselineMirror),
+    neighborWeight: logisticGain(repeatRatio, baselineProb),
     thermoState
   };
 };
@@ -314,9 +318,13 @@ export interface RefactoredPipelineResult {
  * 5. Sélection d'Élite avec Garde-fous de Diversité
  */
 export const runOrchestrationPipeline = (
-  history: DrawResult[],
+  rawHistory: DrawResult[],
   weights?: AlgoWeights
 ): RefactoredPipelineResult | null => {
+  if (!Array.isArray(rawHistory) || rawHistory.length < 2) return null;
+
+  const drawName = rawHistory[0]?.drawName;
+  const history = drawName ? purifyHistoryForDraw(drawName, rawHistory) : rawHistory;
   if (history.length < 2) return null;
 
   // --- ÉTAPE 1 : DIAGNOSTIC DU RÉGIME ---
@@ -326,7 +334,7 @@ export const runOrchestrationPipeline = (
   if (maxProb === thermoState.cryo) regime = "cryo";
   else if (maxProb === thermoState.volatile) regime = "volatile";
   else if (maxProb === thermoState.chaotic) regime = "chaotic";
-  
+
   const regimeDiagnostic = {
     regime,
     confidenceInRegime: maxProb
@@ -335,7 +343,6 @@ export const runOrchestrationPipeline = (
   const config = adaptConfigurationToPhase(history);
   const lookBack = Math.min(Math.floor(config.adaptiveHalfLife), history.length);
   const totalDraws = history.length;
-  const drawName = history[0]?.drawName;
   const hasMachineData = drawHasMachineNumbers(drawName, history);
   
   // --- ÉTAGE 1 (SUITE) : FEATURE EXTRACTION ---
@@ -522,94 +529,140 @@ export const runOrchestrationPipeline = (
     }
   });
 
-  // --- ÉTAGE 3 : WEIGHTING & DE-CORRELATION PENALTY ---
-  // Source unique de vérité pour les poids des algorithmes normalisés
-  const normalizedAlgoWeights = normalizeWeights(weights || getDefaultWeights());
-  const rawW_repeat = config.neighborWeight * (1.0 + (normalizedAlgoWeights[AlgoKey.TEMPORAL] || 0.0) * 10);
-  const rawW_machine = hasMachineData
-    ? config.machineWeight * (1.0 + (normalizedAlgoWeights[AlgoKey.MACHINE_TRANSFER] || 0.0) * 10)
-    : 0.0;
-  const rawW_neighbor = config.neighborWeight * (1.0 + (normalizedAlgoWeights[AlgoKey.DERIVED_NEIGHBOR] || 0.0) * 10);
-  const rawW_mirror = config.mirrorWeight * (1.0 + (normalizedAlgoWeights[AlgoKey.DERIVED_NEIGHBOR] || 0.0) * 10);
-  const rawW_markov = 1.0 + (normalizedAlgoWeights[AlgoKey.MARKOV] || 0.0) * 10;
-  const rawW_trend = 1.0 + (((normalizedAlgoWeights[AlgoKey.GAPS] || 0.0) + (normalizedAlgoWeights[AlgoKey.FREQUENCY] || 0.0)) * 5.0);
-  const rawW_seasonal = 1.0 + (normalizedAlgoWeights[AlgoKey.GAP_CADENCE] || normalizedAlgoWeights[AlgoKey.TEMPORAL] || 0.0) * 10;
-  const rawW_structuralCoherence = 1.0 + (normalizedAlgoWeights[AlgoKey.DERIVED_NEIGHBOR] || 0.0) * 10;
-
-  // Modulation continue selon le régime stochastique détecté
-  const cryoMod = thermoState.cryo;
-  const volatileMod = thermoState.volatile;
-  const chaoticMod = thermoState.chaotic;
-  
-  // Modulation par canal (Cryo favorise repeat, markov, trend; Volatile favorise neighbor, mirror)
-  let modW_repeat = rawW_repeat * (1.0 + 0.5 * cryoMod - 0.5 * volatileMod);
-  let modW_machine = hasMachineData ? rawW_machine * (1.0 - 0.4 * cryoMod) : 0.0;
-  let modW_neighbor = rawW_neighbor * (1.0 - 0.4 * cryoMod + 0.5 * volatileMod);
-  let modW_mirror = rawW_mirror * (1.0 + 0.4 * volatileMod);
-  let modW_markov = rawW_markov * (1.0 + 0.4 * cryoMod);
-  let modW_trend = rawW_trend * (1.0 + 0.4 * cryoMod);
-  let modW_seasonal = rawW_seasonal;
-  let modW_structuralCoherence = rawW_structuralCoherence * (1.0 - 0.3 * volatileMod);
-
-  // Le chaos harmonise tous les poids vers la moyenne plate pour favoriser la diversité
-  if (chaoticMod > 0.01) {
-    const denom = hasMachineData ? 8.0 : 7.0;
-    const avgW = (modW_repeat + (hasMachineData ? modW_machine : 0) + modW_neighbor + modW_mirror + modW_markov + modW_trend + modW_seasonal + modW_structuralCoherence) / denom;
-    modW_repeat = modW_repeat * (1.0 - chaoticMod) + avgW * chaoticMod;
-    if (hasMachineData) {
-      modW_machine = modW_machine * (1.0 - chaoticMod) + avgW * chaoticMod;
-    }
-    modW_neighbor = modW_neighbor * (1.0 - chaoticMod) + avgW * chaoticMod;
-    modW_mirror = modW_mirror * (1.0 - chaoticMod) + avgW * chaoticMod;
-    modW_markov = modW_markov * (1.0 - chaoticMod) + avgW * chaoticMod;
-    modW_trend = modW_trend * (1.0 - chaoticMod) + avgW * chaoticMod;
-    modW_seasonal = modW_seasonal * (1.0 - chaoticMod) + avgW * chaoticMod;
-    modW_structuralCoherence = modW_structuralCoherence * (1.0 - chaoticMod) + avgW * chaoticMod;
+  // --- ÉTAGE 3 : PONDÉRATION L1 ALIGNÉE & MODULATION THERMIQUE DE BOLTZMANN ---
+  // Source unique de vérité L1 synchronisée avec le moteur principal (avec annulation
+  // stricte du transfert machine si le tirage n'a pas de colonne machine).
+  const baseAlgoInput: AlgoWeights = { ...(weights || getDefaultWeights()) };
+  if (!hasMachineData) {
+    baseAlgoInput[AlgoKey.MACHINE_TRANSFER] = 0.0;
+  }
+  const normalizedAlgoWeights = normalizeWeights(baseAlgoInput);
+  if (!hasMachineData) {
+    normalizedAlgoWeights[AlgoKey.MACHINE_TRANSFER] = 0.0;
   }
 
-  const sumWeights = modW_repeat + modW_machine + modW_neighbor + modW_mirror + modW_markov + modW_trend + modW_seasonal + modW_structuralCoherence;
-  
-  const w: Record<keyof FeatureVector, number> = {
-    repeatShort: modW_repeat / sumWeights,
-    machineTransfer: hasMachineData && sumWeights > 0 ? modW_machine / sumWeights : 0,
-    neighbor: modW_neighbor / sumWeights,
-    mirror: modW_mirror / sumWeights,
-    markov: modW_markov / sumWeights,
-    trend: modW_trend / sumWeights,
-    seasonal: modW_seasonal / sumWeights,
-    structuralCoherence: modW_structuralCoherence / sumWeights
+  // Projection partitionnée de la masse L1 du moteur principal vers les 8 canaux d'orchestration
+  // sans facteur multiplicateur fixe ni double comptage artificiel.
+  const rawPrior: Record<keyof FeatureVector, number> = {
+    repeatShort:
+      config.neighborWeight *
+      ((normalizedAlgoWeights[AlgoKey.TEMPORAL] || 0) +
+        (normalizedAlgoWeights[AlgoKey.MOMENTUM] || 0)),
+    machineTransfer: hasMachineData
+      ? config.machineWeight * (normalizedAlgoWeights[AlgoKey.MACHINE_TRANSFER] || 0)
+      : 0.0,
+    neighbor:
+      config.neighborWeight *
+      ((normalizedAlgoWeights[AlgoKey.DERIVED_NEIGHBOR] || 0) / 2.0 +
+        (normalizedAlgoWeights[AlgoKey.SHADOW_PROBABILITY] || 0)),
+    mirror:
+      config.mirrorWeight *
+      ((normalizedAlgoWeights[AlgoKey.DERIVED_NEIGHBOR] || 0) / 2.0 +
+        (normalizedAlgoWeights[AlgoKey.AFFINITY] || 0)),
+    markov:
+      (normalizedAlgoWeights[AlgoKey.MARKOV] || 0) +
+      (normalizedAlgoWeights[AlgoKey.INTER_DRAW_RESONANCE] || 0) +
+      (normalizedAlgoWeights[AlgoKey.BAYES] || 0),
+    trend:
+      (normalizedAlgoWeights[AlgoKey.GAPS] || 0) +
+      (normalizedAlgoWeights[AlgoKey.FREQUENCY] || 0) +
+      (normalizedAlgoWeights[AlgoKey.GAP_TREND] || 0),
+    seasonal:
+      (normalizedAlgoWeights[AlgoKey.SPECTRAL] || 0) +
+      (normalizedAlgoWeights[AlgoKey.GAP_CADENCE] || 0) +
+      (normalizedAlgoWeights[AlgoKey.INTER_MONTHLY_RESONANCE] || 0),
+    structuralCoherence:
+      (normalizedAlgoWeights[AlgoKey.SPATIAL] || 0) +
+      (normalizedAlgoWeights[AlgoKey.NETWORK_CORRELATION] || 0) +
+      (normalizedAlgoWeights[AlgoKey.FRACTAL] || 0),
   };
 
+  const activeFeatureCount = hasMachineData ? featureKeys.length : featureKeys.length - 1;
+  const uniformFeaturePrior = 1.0 / activeFeatureCount;
+  const rawPriorSum = featureKeys.reduce((acc, k) => acc + rawPrior[k], 0);
+
+  const priorL1 = {} as Record<keyof FeatureVector, number>;
+  featureKeys.forEach((k) => {
+    if (!hasMachineData && k === 'machineTransfer') {
+      priorL1[k] = 0.0;
+    } else {
+      priorL1[k] = rawPriorSum > 0 ? rawPrior[k] / rawPriorSum : uniformFeaturePrior;
+    }
+  });
+
+  // Modulation thermique continue (facteurs de Boltzmann normalisés sur le simplexe L1)
+  // L'échelle 1/sqrt(D) dérive directement du nombre de dimensions actives (zéro constante magique).
+  const persistenceAxis = thermoState.cryo - thermoState.volatile;
+  const structureAxis = thermoState.stable - thermoState.volatile;
+  const cycleAxis = thermoState.stable - thermoState.chaotic;
+  const thermalScale = 1.0 / Math.sqrt(activeFeatureCount);
+
+  const thermalGains: Record<keyof FeatureVector, number> = {
+    repeatShort: Math.exp(persistenceAxis * thermalScale),
+    machineTransfer: hasMachineData ? Math.exp(-persistenceAxis * thermalScale) : 0.0,
+    neighbor: Math.exp(-persistenceAxis * thermalScale),
+    mirror: Math.exp(-persistenceAxis * thermalScale),
+    markov: Math.exp(persistenceAxis * thermalScale),
+    trend: Math.exp(persistenceAxis * thermalScale),
+    seasonal: Math.exp(cycleAxis * thermalScale),
+    structuralCoherence: Math.exp(structureAxis * thermalScale),
+  };
+
+  const thermoModulated = {} as Record<keyof FeatureVector, number>;
+  let sumThermoModulated = 0.0;
+  featureKeys.forEach((k) => {
+    const val = priorL1[k] * thermalGains[k];
+    thermoModulated[k] = val;
+    sumThermoModulated += val;
+  });
+
+  // Projection finale continue sur le simplexe L1 avec mélange entropique régi par le chaos
+  const w = {} as Record<keyof FeatureVector, number>;
+  featureKeys.forEach((k) => {
+    if (!hasMachineData && k === 'machineTransfer') {
+      w[k] = 0.0;
+    } else {
+      const normalizedThermo =
+        sumThermoModulated > 0 ? thermoModulated[k] / sumThermoModulated : uniformFeaturePrior;
+      w[k] =
+        normalizedThermo * (1.0 - thermoState.chaotic) +
+        uniformFeaturePrior * thermoState.chaotic;
+    }
+  });
+
   const weightedScores: Record<number, number> = {};
+  const pairCoExcess = (a: number, b: number): number =>
+    Math.max(0.0, a * b - 0.25) / 0.75; // 0.25 = espérance produit de deux médianes sigmoïdales (0.5 * 0.5)
+
   for (let num = 1; num <= 90; num++) {
     const f = normalizedFeatures[num];
-    
-    // Détermination de l'activité continue des familles
+
+    // Activité continue des 4 macro-familles sans seuil binaire
     const act_inertia = (f.repeatShort + f.trend) / 2.0;
     const act_structure = (f.mirror + f.neighbor + f.structuralCoherence) / 3.0;
     const act_transition = hasMachineData ? (f.markov + f.machineTransfer) / 2.0 : f.markov;
     const act_seasonal = f.seasonal;
 
     const families = [act_inertia, act_structure, act_transition, act_seasonal];
-    const activeFamiliesCount = families.filter(v => v > 0.4).length;
+    const continuousActiveMean = families.reduce((acc, v) => acc + v, 0) / families.length;
 
-    // Détermination de la redondance au sein des mêmes familles (signaux corrélés)
-    const hasInertiaRedundancy = Math.max(0, Math.min(f.repeatShort, f.trend) - 0.4);
-    const hasStructureRedundancy = Math.max(0, Math.min(f.mirror, f.neighbor) - 0.4) + 
-                                   Math.max(0, Math.min(f.neighbor, f.structuralCoherence) - 0.4) +
-                                   Math.max(0, Math.min(f.mirror, f.structuralCoherence) - 0.4);
-    const hasTransitionRedundancy = hasMachineData ? Math.max(0, Math.min(f.markov, f.machineTransfer) - 0.4) : 0;
+    // Redondance intra-familiale continue et facteur d'atténuation hyperbolique
+    const inertiaRedundancy = pairCoExcess(f.repeatShort, f.trend);
+    const structureRedundancy =
+      (pairCoExcess(f.mirror, f.neighbor) +
+        pairCoExcess(f.neighbor, f.structuralCoherence) +
+        pairCoExcess(f.mirror, f.structuralCoherence)) /
+      3.0;
+    const transitionRedundancy = hasMachineData ? pairCoExcess(f.markov, f.machineTransfer) : 0.0;
+    const activePairFamilies = hasMachineData ? 3.0 : 2.0;
+    const meanRedundancy =
+      (inertiaRedundancy + structureRedundancy + transitionRedundancy) / activePairFamilies;
 
-    const correlatedSignalsCount = (hasInertiaRedundancy ? 1 : 0) + 
-                                   (hasStructureRedundancy > 0.2 ? 1 : 0) + 
-                                   (hasTransitionRedundancy ? 1 : 0);
+    const overlapFactor = 1.0 / (1.0 + meanRedundancy);
+    const diversityBonus =
+      (1.0 - 1.0 / families.length) + (1.0 / families.length) * continuousActiveMean;
 
-    const overlapPenalty = Math.min(0.25, correlatedSignalsCount * 0.08);
-
-    // Récompense de la diversité des familles actives
-    const diversityBonus = 0.85 + 0.15 * (activeFamiliesCount / 4.0);
-
-    // Score de base linéaire
+    // Score de base linéaire L1
     const baseLinearScore =
       w.repeatShort * f.repeatShort +
       w.machineTransfer * f.machineTransfer +
@@ -620,56 +673,64 @@ export const runOrchestrationPipeline = (
       w.seasonal * f.seasonal +
       w.structuralCoherence * f.structuralCoherence;
 
-    weightedScores[num] = baseLinearScore * (1.0 - overlapPenalty) * diversityBonus;
+    weightedScores[num] = baseLinearScore * overlapFactor * diversityBonus;
   }
 
   // --- ÉTAGE 4 : CALIBRATION & GLOBAL SHRINKAGE ---
   const allWeightedScores = Object.values(weightedScores).sort((a, b) => b - a);
-  const top20Scores = allWeightedScores.slice(0, 20);
-  const top20Mean = top20Scores.reduce((a, b) => a + b, 0) / 20;
-  const top20Variance = top20Scores.reduce((sum, s) => sum + Math.pow(s - top20Mean, 2), 0) / 20;
-  const scoreStd = Math.sqrt(top20Variance) || 0.001;
-  const top1 = top20Scores[0];
-  const top10ScoreVal = top20Scores[9];
-  const scoreGap = top1 - top10ScoreVal;
-  const sumTop5 = top20Scores.slice(0, 5).reduce((a, b) => a + b, 0);
+  const topWindowCount = Math.min(20, allWeightedScores.length);
+  const top20Scores = allWeightedScores.slice(0, topWindowCount);
+  const top20Mean = top20Scores.reduce((a, b) => a + b, 0) / topWindowCount;
+  const top20Variance =
+    top20Scores.reduce((sum, s) => sum + Math.pow(s - top20Mean, 2), 0) / topWindowCount;
+  const scoreStd = Math.sqrt(top20Variance);
+  const top1 = top20Scores[0] || 0;
+  const top10ScoreVal = top20Scores[Math.min(9, top20Scores.length - 1)] || 0;
+  const scoreGap = Math.max(0, top1 - top10ScoreVal);
+  const sumTop5 = top20Scores.slice(0, LOTTERY_CONSTANTS.NUMBERS_PER_DRAW).reduce((a, b) => a + b, 0);
   const sumTop20 = top20Scores.reduce((a, b) => a + b, 0) || 1.0;
   const concentration = sumTop5 / sumTop20;
 
-  // Formules continues de pénalisation
-  const concentrationPenalty = Math.max(0, concentration - 0.28) * 1.5;
-  const instabilityPenalty = Math.max(0, scoreStd - 0.12) * 1.0 + Math.max(0, scoreGap - 0.15) * 1.0;
+  // Excès normalisés sans seuil arbitraire : rapporté au partage uniforme (5/20 = 0.25)
+  const uniformTopShare = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW / Math.max(1, topWindowCount);
+  const concentrationPenalty =
+    Math.max(0.0, concentration - uniformTopShare) / Math.max(Number.EPSILON, 1.0 - uniformTopShare);
+  const scoreCV = scoreStd / Math.max(Number.EPSILON, top20Mean);
+  const relativeGap = scoreGap / Math.max(Number.EPSILON, top1);
 
   // Contradiction des caractéristiques sur les 5 meilleures prédictions a priori
+  // Normalisée par la variance maximale d'une variable bornée dans [0, 1] (Var_max = 0.25)
   const top5NumsForContradiction = Object.entries(weightedScores)
     .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
+    .slice(0, LOTTERY_CONSTANTS.NUMBERS_PER_DRAW)
     .map(e => Number(e[0]));
   let totalTop5FeatureVariance = 0;
   top5NumsForContradiction.forEach(num => {
     const fVals = featureKeys.map(k => normalizedFeatures[num][k]);
-    const fMean = fVals.reduce((a, b) => a + b, 0) / 8;
-    const fVar = fVals.reduce((sum, f) => sum + Math.pow(f - fMean, 2), 0) / 8;
+    const fMean = fVals.reduce((a, b) => a + b, 0) / featureKeys.length;
+    const fVar = fVals.reduce((sum, f) => sum + Math.pow(f - fMean, 2), 0) / featureKeys.length;
     totalTop5FeatureVariance += fVar;
   });
-  const contradictionPenalty = (totalTop5FeatureVariance / 5.0) * 1.5;
+  const meanTop5FeatureVar = totalTop5FeatureVariance / LOTTERY_CONSTANTS.NUMBERS_PER_DRAW;
+  const contradictionPenalty = Math.min(1.0, meanTop5FeatureVar / 0.25);
 
-  const clamp = (min: number, max: number, val: number) => Math.max(min, Math.min(max, val));
-  const shrinkage = 1.0 - clamp(0.0, 0.35, concentrationPenalty + instabilityPenalty + contradictionPenalty);
+  // Shrinkage de James-Stein continu et borné naturellement dans (0, 1]
+  const totalInstability = concentrationPenalty + scoreCV + relativeGap + contradictionPenalty;
+  const shrinkage = 1.0 / (1.0 + totalInstability);
 
   const calibratedScores: Record<number, number> = {};
-  const globalMean = Object.values(weightedScores).reduce((a, b) => a + b, 0) / 90;
-  const alpha = 1.0 + 3.0 * thermoState.chaotic;
+  const globalMean = Object.values(weightedScores).reduce((a, b) => a + b, 0) / LOTTERY_CONSTANTS.TOTAL_NUMBERS;
+  const alpha = Math.exp(thermoState.chaotic);
 
-  for (let num = 1; num <= 90; num++) {
+  for (let num = 1; num <= LOTTERY_CONSTANTS.TOTAL_NUMBERS; num++) {
     const numFeatures = featureKeys.map(k => normalizedFeatures[num][k]);
-    const numMean = numFeatures.reduce((a, b) => a + b, 0) / 8;
-    const numVariance = numFeatures.reduce((sum, f) => sum + Math.pow(f - numMean, 2), 0) / 8;
+    const numMean = numFeatures.reduce((a, b) => a + b, 0) / featureKeys.length;
+    const numVariance = numFeatures.reduce((sum, f) => sum + Math.pow(f - numMean, 2), 0) / featureKeys.length;
 
     const signalVarianceMultiplier = Math.exp(-alpha * numVariance);
     const weightedScore = weightedScores[num];
     const rawCalibrated = globalMean + signalVarianceMultiplier * (weightedScore - globalMean);
-    
+
     calibratedScores[num] = rawCalibrated * shrinkage;
   }
 
@@ -925,14 +986,15 @@ export const runOrchestrationPipeline = (
   // Atténuation continue par le facteur de contradiction
   const contradictionFactor = 1.0 / (1.0 + Math.exp(contradictionPenalty));
 
-  const stabilityScore = Math.max(0.1, Math.min(1.0, snrStability * contradictionFactor));
+  const stabilityScore = Math.max(
+    1.0 / LOTTERY_CONSTANTS.TOTAL_NUMBERS,
+    Math.min(1.0, snrStability * contradictionFactor)
+  );
 
-  // Lissage continu adaptatif sans seuil abrupt
-  const spreadFactor = 0.4 * (1.0 - stabilityScore);
-  if (spreadFactor > 0.001) {
-    for (let num = 1; num <= 90; num++) {
-      calibratedScores[num] = calibratedScores[num] * (1.0 - spreadFactor) + globalMean * spreadFactor;
-    }
+  // Lissage continu adaptatif sans seuil abrupt ni constante magique
+  const spreadFactor = (1.0 - stabilityScore) / (1.0 + stabilityScore);
+  for (let num = 1; num <= LOTTERY_CONSTANTS.TOTAL_NUMBERS; num++) {
+    calibratedScores[num] = calibratedScores[num] * (1.0 - spreadFactor) + globalMean * spreadFactor;
   }
 
   // Restructuration des détails du score pour la compatibilité d'affichage UI (radar, bento)
@@ -980,7 +1042,7 @@ export const calculateOrchestrationScores = (
   weights?: AlgoWeights
 ): Record<number, number> => {
   if (history.length < 2) return {};
-  const cacheKey = `${history.length}_${history[0]?.date || 'nodate'}_${(history[0]?.gagnants || []).join('-')}_${weights ? JSON.stringify(weights) : 'default'}`;
+  const cacheKey = `${history[0]?.drawName || 'nodraw'}_${history.length}_${history[0]?.date || 'nodate'}_${(history[0]?.gagnants || []).join('-')}_${weights ? JSON.stringify(weights) : 'default'}`;
   const cached = orchestrationScoresCache.get(cacheKey);
   if (cached) return cached;
 
@@ -1082,10 +1144,11 @@ export const calculateCoherence = (
 
 export const getFullOrchestrationAnalysis = async (
   drawName: string,
-  history: DrawResult[],
+  rawHistory: DrawResult[],
   weights?: AlgoWeights,
   calibration: EmpiricalCalibration = FALLBACK_CALIBRATION
 ): Promise<OrchestrationMetrics & { candidatesDetails: Record<number, ScoreComposition> }> => {
+  const history = drawName ? purifyHistoryForDraw(drawName, rawHistory) : rawHistory;
   const cacheKey = `${drawName || 'default'}_${history.length}_${history[0]?.date || 'nodate'}_${(history[0]?.gagnants || []).join('-')}_${weights ? JSON.stringify(weights) : 'default'}`;
   const cached = orchestrationAnalysisCache.get(cacheKey);
   if (cached) return cached;
@@ -1153,7 +1216,7 @@ export const getFullOrchestrationAnalysis = async (
 
   for (let j = 1; j <= testLookBack; j++) {
     const pastHistory = history.slice(j);
-    const pastScores = calculateOrchestrationScores(pastHistory, config);
+    const pastScores = calculateOrchestrationScores(pastHistory, config, weights);
     const pastTop10 = Object.entries(pastScores)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 10)

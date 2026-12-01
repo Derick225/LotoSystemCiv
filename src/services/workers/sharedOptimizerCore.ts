@@ -170,6 +170,175 @@ export const solveGaussianLinearSystem = (A: number[][], B: number[]): number[] 
 };
 
 /**
+ * Calcule la matrice causale 90 x 25 des canaux algorithmiques à partir d'un historique strictement antécédent.
+ * Utilisé de manière unifiée par les workers d'optimisation et par l'extraction Micro-ADN.
+ */
+export const computeCausalChannelMatrixFromPast = (
+  subPast: DrawResultLite[],
+  hasMachine: boolean = true
+): Record<number, Record<AlgoKey, number>> => {
+  const lenPast = Math.max(1, subPast.length);
+  const hawkesDecay = Math.LN2 / T0_CYCLE;
+  const recencyDecay = 1.0 / T0_CYCLE;
+
+  const freq = new Float64Array(DOMAIN_SIZE + 1);
+  const machineFreq = new Float64Array(DOMAIN_SIZE + 1);
+  const lastGap = new Int32Array(DOMAIN_SIZE + 1).fill(lenPast);
+  const prevGap = new Int32Array(DOMAIN_SIZE + 1).fill(lenPast);
+  const seenCount = new Int32Array(DOMAIN_SIZE + 1);
+  const momentum = new Float64Array(DOMAIN_SIZE + 1);
+  const hawkes = new Float64Array(DOMAIN_SIZE + 1);
+  const pairCooc = new Float64Array((DOMAIN_SIZE + 1) * (DOMAIN_SIZE + 1));
+
+  for (let k = 0; k < subPast.length; k++) {
+    const winners = subPast[k]?.gagnants || [];
+    const machines = subPast[k]?.machine || [];
+    const wDecayMom = Math.exp(-k * recencyDecay);
+    const wDecayHawkes = Math.exp(-(k + 1) * hawkesDecay);
+
+    for (let a = 0; a < winners.length; a++) {
+      const u = winners[a];
+      if (u < 1 || u > DOMAIN_SIZE) continue;
+      freq[u]++;
+      momentum[u] += wDecayMom;
+      hawkes[u] += wDecayHawkes;
+
+      if (seenCount[u] === 0) {
+        lastGap[u] = k;
+      } else if (seenCount[u] === 1) {
+        prevGap[u] = k - lastGap[u];
+      }
+      seenCount[u]++;
+
+      for (let b = a + 1; b < winners.length; b++) {
+        const v = winners[b];
+        if (v >= 1 && v <= DOMAIN_SIZE) {
+          pairCooc[u * (DOMAIN_SIZE + 1) + v]++;
+          pairCooc[v * (DOMAIN_SIZE + 1) + u]++;
+        }
+      }
+    }
+
+    if (hasMachine) {
+      for (const m of machines) {
+        if (m >= 1 && m <= DOMAIN_SIZE) machineFreq[m]++;
+      }
+    }
+  }
+
+  const prevDraw = subPast[0]?.gagnants || [];
+  const prevSet = new Set(prevDraw.filter((n) => n >= 1 && n <= DOMAIN_SIZE));
+  const maxFreq = Math.max(1, ...Array.from(freq));
+  const maxMom = Math.max(1e-6, ...Array.from(momentum));
+  const maxHawkes = Math.max(1e-6, ...Array.from(hawkes));
+
+  const matrix: Record<number, Record<AlgoKey, number>> = {};
+
+  for (let n = 1; n <= DOMAIN_SIZE; n++) {
+    const gap = lastGap[n];
+    const freqPct = (freq[n] / maxFreq) * 100.0;
+    const gapSurvival = (1.0 - Math.pow(1.0 - P0_5_90, gap)) * 100.0;
+    const momPct = (momentum[n] / maxMom) * 100.0;
+    const bayesPosterior =
+      ((freq[n] + 1.0) / (lenPast + T0_CYCLE)) * T0_CYCLE * 50.0;
+
+    let markovAcc = 0;
+    let affAcc = 0;
+    let jaccardAcc = 0;
+    let jaccardCnt = 0;
+    let minGridDist = GRID_DIAG;
+    let minLinearDist = DOMAIN_SIZE;
+    let neighborCount = 0;
+    let symmetryAcc = 0;
+
+    const rowN = Math.floor((n - 1) / 10);
+    const colN = (n - 1) % 10;
+    const mirN = getMirrorNumber(n);
+    const compN = getComplement90(n);
+
+    for (const pw of prevSet) {
+      const cooc = pairCooc[pw * (DOMAIN_SIZE + 1) + n];
+      markovAcc += (cooc + 1.0) / (freq[pw] + T0_CYCLE);
+      affAcc += cooc / (lenPast * P0_5_90 + 1.0);
+      const union = freq[pw] + freq[n] - cooc;
+      if (union > 0) {
+        jaccardAcc += (cooc + 1.0) / (union + 2.0);
+        jaccardCnt++;
+      }
+
+      const rowP = Math.floor((pw - 1) / 10);
+      const colP = (pw - 1) % 10;
+      const dGrid = Math.sqrt((rowN - rowP) ** 2 + (colN - colP) ** 2);
+      if (dGrid < minGridDist) minGridDist = dGrid;
+      const dLin = Math.abs(n - pw);
+      if (dLin < minLinearDist) minLinearDist = dLin;
+      if (dLin <= 2) neighborCount++;
+      if (dLin === 1) symmetryAcc += 40;
+      if (pw === compN) symmetryAcc += 50;
+      if (mirN >= 1 && mirN <= DOMAIN_SIZE && pw === mirN) symmetryAcc += 45;
+    }
+
+    const normMarkov = prevSet.size > 0 ? (markovAcc / prevSet.size) * 100.0 * T0_CYCLE * 0.5 : 50.0;
+    const normAffinity = prevSet.size > 0 ? Math.min(100.0, (affAcc / prevSet.size) * 40.0) : 50.0;
+    const normJaccard = jaccardCnt > 0 ? (jaccardAcc / jaccardCnt) * 100.0 : 50.0;
+    const spatialScore = Math.exp(-minGridDist / (GRID_DIAG / DRAW_SIZE)) * 100.0;
+    const hawkesScore = (hawkes[n] / maxHawkes) * 100.0;
+
+    // Ricker wavelet & harmonic resonance calibrated on physical 5/90 period T0 = 18
+    const phaseTheta = (2.0 * Math.PI * (n % T0_CYCLE)) / T0_CYCLE;
+    const spectralVal = (Math.cos((2.0 * Math.PI * n * DRAW_SIZE) / DOMAIN_SIZE) + 1.0) * 50.0;
+    const rickerU = (gap - T0_CYCLE) / (T0_CYCLE / 2.0);
+    const waveletVal = (1.0 - rickerU * rickerU) * Math.exp(-0.5 * rickerU * rickerU);
+    const rickerScore = (waveletVal + 0.5) * (100.0 / 1.5);
+
+    let netDeg = 0;
+    for (let c = 1; c <= DOMAIN_SIZE; c++) netDeg += pairCooc[n * (DOMAIN_SIZE + 1) + c];
+    const networkScore = Math.min(100.0, (netDeg / (lenPast * DRAW_SIZE + 1.0)) * 100.0);
+
+    const gapDrift = prevGap[n] > 0 ? Math.tanh((gap - prevGap[n]) / T0_CYCLE) : 0;
+    const trendScore = 50.0 + 45.0 * gapDrift;
+    const isingVal = 100.0 / (1.0 + Math.exp(-(gap - T0_CYCLE) / (T0_CYCLE / DRAW_SIZE)));
+    const permEntropyProxy = Math.abs(freq[n] / lenPast - P0_5_90) / P0_5_90;
+    const seqPatternScore = Math.min(100.0, (1.0 - Math.exp(-permEntropyProxy)) * 100.0);
+
+    const machScore = hasMachine
+      ? Math.min(100.0, (machineFreq[n] / lenPast) * T0_CYCLE * 50.0)
+      : 0.0;
+
+    matrix[n] = {
+      [AlgoKey.FREQUENCY]: freqPct,
+      [AlgoKey.GAPS]: gapSurvival,
+      [AlgoKey.SPECTRAL]: spectralVal,
+      [AlgoKey.MARKOV]: Math.min(100.0, normMarkov),
+      [AlgoKey.BAYES]: Math.min(100.0, bayesPosterior),
+      [AlgoKey.MOMENTUM]: momPct,
+      [AlgoKey.AFFINITY]: normAffinity,
+      [AlgoKey.SPATIAL]: spatialScore,
+      [AlgoKey.TEMPORAL]: 0.5 * momPct + 0.5 * hawkesScore,
+      [AlgoKey.FRACTAL]: 100.0 * Math.exp(-Math.abs(freq[n] / lenPast - P0_5_90) * T0_CYCLE),
+      [AlgoKey.SHADOW_PROBABILITY]: Math.exp(-neighborCount) * 100.0,
+      [AlgoKey.NETWORK_CORRELATION]: networkScore,
+      [AlgoKey.ECHO_STATE]: clamp(0.6 * freqPct + 0.4 * spatialScore, 0, 100),
+      [AlgoKey.GAP_SEQUENCE]: isingVal,
+      [AlgoKey.DERIVED_NEIGHBOR]: Math.min(100.0, symmetryAcc),
+      [AlgoKey.GAP_PATTERN]: hawkesScore,
+      [AlgoKey.SEQUENCE_PATTERN]: seqPatternScore,
+      [AlgoKey.GAP_CADENCE]: (Math.cos(phaseTheta) + 1.0) * 50.0,
+      [AlgoKey.GAP_TREND]: clamp(trendScore, 0, 100),
+      [AlgoKey.INTER_MONTHLY_RESONANCE]: clamp(rickerScore, 0, 100),
+      [AlgoKey.ISOLATION_ANOMALY]: (1.0 - Math.exp(-minLinearDist / DRAW_SIZE)) * 100.0,
+      [AlgoKey.GAP_BAND_SEQUENCE]: clamp(0.5 * gapSurvival + 0.5 * isingVal, 0, 100),
+      [AlgoKey.MACHINE_TRANSFER]: machScore,
+      [AlgoKey.INTER_DRAW_RESONANCE]:
+        (prevSet.has(n) ? 55.0 : 25.0) + (prevSet.has(compN) ? 35.0 : 0.0),
+      [AlgoKey.JACCARD]: normJaccard,
+    };
+  }
+
+  return matrix;
+};
+
+/**
  * Construit de manière strictement causale les tenseurs multi-canaux 90 x 25 à partir d'un historique brut.
  * Garantit qu'aucun worker (Genetic, Bayesian, SA, PSO) n'évalue sur un tenseur vide ou sur 2 canaux seulement.
  */
@@ -182,8 +351,6 @@ export const buildMultiChannelTensorsFromHistory = (
 
   const maxSteps = Math.min(history.length - 5, Math.max(1, depth));
   const tensors: TensorContext[] = [];
-  const hawkesDecay = Math.LN2 / T0_CYCLE;
-  const recencyDecay = 1.0 / T0_CYCLE;
 
   for (let i = 0; i < maxSteps; i++) {
     const targetWinners = (history[i]?.gagnants || []).filter(
@@ -197,161 +364,7 @@ export const buildMultiChannelTensorsFromHistory = (
       Math.max(T0_CYCLE, Math.floor(past.length * (1.0 - VALIDATION_FRACTION)))
     );
     const subPast = past.slice(0, contextSize);
-    const lenPast = Math.max(1, subPast.length);
-
-    const freq = new Float64Array(DOMAIN_SIZE + 1);
-    const machineFreq = new Float64Array(DOMAIN_SIZE + 1);
-    const lastGap = new Int32Array(DOMAIN_SIZE + 1).fill(lenPast);
-    const prevGap = new Int32Array(DOMAIN_SIZE + 1).fill(lenPast);
-    const seenCount = new Int32Array(DOMAIN_SIZE + 1);
-    const momentum = new Float64Array(DOMAIN_SIZE + 1);
-    const hawkes = new Float64Array(DOMAIN_SIZE + 1);
-    const pairCooc = new Float64Array((DOMAIN_SIZE + 1) * (DOMAIN_SIZE + 1));
-
-    for (let k = 0; k < subPast.length; k++) {
-      const winners = subPast[k]?.gagnants || [];
-      const machines = subPast[k]?.machine || [];
-      const wDecayMom = Math.exp(-k * recencyDecay);
-      const wDecayHawkes = Math.exp(-(k + 1) * hawkesDecay);
-
-      for (let a = 0; a < winners.length; a++) {
-        const u = winners[a];
-        if (u < 1 || u > DOMAIN_SIZE) continue;
-        freq[u]++;
-        momentum[u] += wDecayMom;
-        hawkes[u] += wDecayHawkes;
-
-        if (seenCount[u] === 0) {
-          lastGap[u] = k;
-        } else if (seenCount[u] === 1) {
-          prevGap[u] = k - lastGap[u];
-        }
-        seenCount[u]++;
-
-        for (let b = a + 1; b < winners.length; b++) {
-          const v = winners[b];
-          if (v >= 1 && v <= DOMAIN_SIZE) {
-            pairCooc[u * (DOMAIN_SIZE + 1) + v]++;
-            pairCooc[v * (DOMAIN_SIZE + 1) + u]++;
-          }
-        }
-      }
-
-      if (hasMachine) {
-        for (const m of machines) {
-          if (m >= 1 && m <= DOMAIN_SIZE) machineFreq[m]++;
-        }
-      }
-    }
-
-    const prevDraw = subPast[0]?.gagnants || [];
-    const prevSet = new Set(prevDraw.filter((n) => n >= 1 && n <= DOMAIN_SIZE));
-    const maxFreq = Math.max(1, ...Array.from(freq));
-    const maxMom = Math.max(1e-6, ...Array.from(momentum));
-    const maxHawkes = Math.max(1e-6, ...Array.from(hawkes));
-
-    const matrix: Record<number, Record<AlgoKey, number>> = {};
-
-    for (let n = 1; n <= DOMAIN_SIZE; n++) {
-      const gap = lastGap[n];
-      const freqPct = (freq[n] / maxFreq) * 100.0;
-      const gapSurvival = (1.0 - Math.pow(1.0 - P0_5_90, gap)) * 100.0;
-      const momPct = (momentum[n] / maxMom) * 100.0;
-      const bayesPosterior =
-        ((freq[n] + 1.0) / (lenPast + T0_CYCLE)) * T0_CYCLE * 50.0;
-
-      let markovAcc = 0;
-      let affAcc = 0;
-      let jaccardAcc = 0;
-      let jaccardCnt = 0;
-      let minGridDist = GRID_DIAG;
-      let minLinearDist = DOMAIN_SIZE;
-      let neighborCount = 0;
-      let symmetryAcc = 0;
-
-      const rowN = Math.floor((n - 1) / 10);
-      const colN = (n - 1) % 10;
-      const mirN = getMirrorNumber(n);
-      const compN = getComplement90(n);
-
-      for (const pw of prevSet) {
-        const cooc = pairCooc[pw * (DOMAIN_SIZE + 1) + n];
-        markovAcc += (cooc + 1.0) / (freq[pw] + T0_CYCLE);
-        affAcc += cooc / (lenPast * P0_5_90 + 1.0);
-        const union = freq[pw] + freq[n] - cooc;
-        if (union > 0) {
-          jaccardAcc += (cooc + 1.0) / (union + 2.0);
-          jaccardCnt++;
-        }
-
-        const rowP = Math.floor((pw - 1) / 10);
-        const colP = (pw - 1) % 10;
-        const dGrid = Math.sqrt((rowN - rowP) ** 2 + (colN - colP) ** 2);
-        if (dGrid < minGridDist) minGridDist = dGrid;
-        const dLin = Math.abs(n - pw);
-        if (dLin < minLinearDist) minLinearDist = dLin;
-        if (dLin <= 2) neighborCount++;
-        if (dLin === 1) symmetryAcc += 40;
-        if (pw === compN) symmetryAcc += 50;
-        if (mirN >= 1 && mirN <= DOMAIN_SIZE && pw === mirN) symmetryAcc += 45;
-      }
-
-      const normMarkov = prevSet.size > 0 ? (markovAcc / prevSet.size) * 100.0 * T0_CYCLE * 0.5 : 50.0;
-      const normAffinity = prevSet.size > 0 ? Math.min(100.0, (affAcc / prevSet.size) * 40.0) : 50.0;
-      const normJaccard = jaccardCnt > 0 ? (jaccardAcc / jaccardCnt) * 100.0 : 50.0;
-      const spatialScore = Math.exp(-minGridDist / (GRID_DIAG / DRAW_SIZE)) * 100.0;
-      const hawkesScore = (hawkes[n] / maxHawkes) * 100.0;
-
-      // Ricker wavelet & harmonic resonance calibrated on physical 5/90 period T0 = 18
-      const phaseTheta = (2.0 * Math.PI * (n % T0_CYCLE)) / T0_CYCLE;
-      const spectralVal = (Math.cos((2.0 * Math.PI * n * DRAW_SIZE) / DOMAIN_SIZE) + 1.0) * 50.0;
-      const rickerU = (gap - T0_CYCLE) / (T0_CYCLE / 2.0);
-      const waveletVal = (1.0 - rickerU * rickerU) * Math.exp(-0.5 * rickerU * rickerU);
-      const rickerScore = (waveletVal + 0.5) * (100.0 / 1.5);
-
-      let netDeg = 0;
-      for (let c = 1; c <= DOMAIN_SIZE; c++) netDeg += pairCooc[n * (DOMAIN_SIZE + 1) + c];
-      const networkScore = Math.min(100.0, (netDeg / (lenPast * DRAW_SIZE + 1.0)) * 100.0);
-
-      const gapDrift = prevGap[n] > 0 ? Math.tanh((gap - prevGap[n]) / T0_CYCLE) : 0;
-      const trendScore = 50.0 + 45.0 * gapDrift;
-      const isingVal = 100.0 / (1.0 + Math.exp(-(gap - T0_CYCLE) / (T0_CYCLE / DRAW_SIZE)));
-      const permEntropyProxy = Math.abs(freq[n] / lenPast - P0_5_90) / P0_5_90;
-      const seqPatternScore = Math.min(100.0, (1.0 - Math.exp(-permEntropyProxy)) * 100.0);
-
-      const machScore = hasMachine
-        ? Math.min(100.0, (machineFreq[n] / lenPast) * T0_CYCLE * 50.0)
-        : 0.0;
-
-      matrix[n] = {
-        [AlgoKey.FREQUENCY]: freqPct,
-        [AlgoKey.GAPS]: gapSurvival,
-        [AlgoKey.SPECTRAL]: spectralVal,
-        [AlgoKey.MARKOV]: Math.min(100.0, normMarkov),
-        [AlgoKey.BAYES]: Math.min(100.0, bayesPosterior),
-        [AlgoKey.MOMENTUM]: momPct,
-        [AlgoKey.AFFINITY]: normAffinity,
-        [AlgoKey.SPATIAL]: spatialScore,
-        [AlgoKey.TEMPORAL]: 0.5 * momPct + 0.5 * hawkesScore,
-        [AlgoKey.FRACTAL]: 100.0 * Math.exp(-Math.abs(freq[n] / lenPast - P0_5_90) * T0_CYCLE),
-        [AlgoKey.SHADOW_PROBABILITY]: Math.exp(-neighborCount) * 100.0,
-        [AlgoKey.NETWORK_CORRELATION]: networkScore,
-        [AlgoKey.ECHO_STATE]: clamp(0.6 * freqPct + 0.4 * spatialScore, 0, 100),
-        [AlgoKey.GAP_SEQUENCE]: isingVal,
-        [AlgoKey.DERIVED_NEIGHBOR]: Math.min(100.0, symmetryAcc),
-        [AlgoKey.GAP_PATTERN]: hawkesScore,
-        [AlgoKey.SEQUENCE_PATTERN]: seqPatternScore,
-        [AlgoKey.GAP_CADENCE]: (Math.cos(phaseTheta) + 1.0) * 50.0,
-        [AlgoKey.GAP_TREND]: clamp(trendScore, 0, 100),
-        [AlgoKey.INTER_MONTHLY_RESONANCE]: clamp(rickerScore, 0, 100),
-        [AlgoKey.ISOLATION_ANOMALY]: (1.0 - Math.exp(-minLinearDist / DRAW_SIZE)) * 100.0,
-        [AlgoKey.GAP_BAND_SEQUENCE]: clamp(0.5 * gapSurvival + 0.5 * isingVal, 0, 100),
-        [AlgoKey.MACHINE_TRANSFER]: machScore,
-        [AlgoKey.INTER_DRAW_RESONANCE]:
-          (prevSet.has(n) ? 55.0 : 25.0) + (prevSet.has(compN) ? 35.0 : 0.0),
-        [AlgoKey.JACCARD]: normJaccard,
-      };
-    }
+    const matrix = computeCausalChannelMatrixFromPast(subPast, hasMachine);
 
     tensors.push({
       drawId: history[i]?.id || `draw_${i}`,
