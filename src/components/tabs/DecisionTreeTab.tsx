@@ -82,10 +82,6 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
     prunedNodesCount?: number;
     positiveRatio?: number;
     skewness?: number;
-    hasMachineData?: boolean;
-    causalExtractor?: string;
-    maskedChannels?: string[];
-    activeFeaturesCount?: number;
   } | null>(null);
   const [localLoading, setLocalLoading] = useState(true);
   const [filterMode, setFilterMode] = useState<FilterMode>("consensus");
@@ -180,7 +176,7 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
       <div className="flex flex-col items-center justify-center p-20 gap-6 bg-slate-900/30 rounded-3xl border border-slate-800 border-dashed">
         <div className="relative">
           <div className="w-28 h-28 border-4 border-slate-800 border-t-emerald-500 rounded-full animate-spin"></div>
-          <Vote className="absolute inset-0 m-auto text-emerald-500 w-12 h-12" />
+          <Vote className="absolute inset-0 m-auto text-emerald-500 w-12 h-12 animate-pulse" />
         </div>
         <p className="font-black text-emerald-600 uppercase tracking-[0.3em] text-sm">
           Consultation des Sages...
@@ -191,7 +187,7 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
   if (history.length < 40) {
     return (
       <div className="flex flex-col items-center justify-center p-12 text-center bg-slate-900/30 rounded-3xl border border-slate-800 border-dashed gap-4">
-        <BrainCircuit className="text-amber-500 w-16 h-16 mb-2" />
+        <BrainCircuit className="text-amber-500 w-16 h-16 animate-pulse mb-2" />
         <h3 className="text-xl font-bold text-white">
           Historique insuffisant pour Decision Forest
         </h3>
@@ -247,35 +243,20 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                         ? "Élagage Quantique"
                         : "Vote Consensus"}
                 </h3>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 mt-1 text-[10px] font-mono tabular-nums text-slate-400">
-                  <span className="font-bold text-indigo-300 uppercase tracking-wider">
-                    Fuzzy Soft Forest v7.0
-                  </span>
-                  <span>·</span>
-                  <span className="text-cyan-300 font-semibold">
-                    Extracteur Causal 90×25 Unifié
+                <div className="flex flex-wrap items-center gap-2 mt-1">
+                  <span className="text-[9px] font-black tracking-widest text-indigo-400 uppercase bg-indigo-500/10 border border-indigo-500/20 px-2 py-0.5 rounded-full inline-block">
+                    Fuzzy Soft Forest v7.0 (Strictement Déterministe)
                   </span>
                   {diagnostics && (
-                    <>
-                      <span>·</span>
-                      <span className="text-emerald-400">
-                        Gini {diagnostics.giniImpurity != null ? diagnostics.giniImpurity : "n/d"} · ΔH {diagnostics.entropyReduction != null ? diagnostics.entropyReduction : "n/d"}
-                      </span>
-                      <span>·</span>
-                      <span className={diagnostics.hasMachineData === false ? "text-amber-300 font-semibold" : "text-slate-300"}>
-                        {diagnostics.hasMachineData === false
-                          ? "Canal Machine masqué (tirage pur)"
-                          : "Canal Machine actif"}
-                      </span>
-                    </>
+                    <span className="text-[9px] font-black tracking-widest text-emerald-400 uppercase bg-emerald-500/10 border border-emerald-500/20 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                      Gini: {diagnostics.giniImpurity != null ? diagnostics.giniImpurity : "n/d"} • ΔH: {diagnostics.entropyReduction != null ? diagnostics.entropyReduction : "n/d"}
+                    </span>
                   )}
                   {dnaSieveInfo && (
-                    <>
-                      <span>·</span>
-                      <span className="text-amber-300">
-                        ADN : {dnaSieveInfo.dominantAlgos.slice(0, 2).join(" · ") || "Actif"} ({dnaSieveInfo.dnaConcordanceMean}%)
-                      </span>
-                    </>
+                    <span className="text-[9px] font-black tracking-widest text-amber-300 uppercase bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
+                      <Sparkles size={10} className="text-amber-400" />
+                      Tamis ADN : {dnaSieveInfo.dominantAlgos.slice(0, 2).join(' • ') || 'Actif'} ({dnaSieveInfo.dnaConcordanceMean}% • Tamisage: {dnaSieveInfo.sieveIntensityPercent != null ? `${dnaSieveInfo.sieveIntensityPercent}%` : "n/d"})
+                    </span>
                   )}
                 </div>
               </div>
@@ -393,12 +374,11 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                       )}
                     </div>
                     <div
-                      className={`text-xs font-medium font-mono tabular-nums flex items-center gap-1.5 flex-wrap ${selectedCandidate?.candidate === c.candidate ? "text-white/80" : "text-slate-400"}`}
+                      className={`text-xs font-medium flex items-center gap-1.5 flex-wrap ${selectedCandidate?.candidate === c.candidate ? "text-white/80" : "text-slate-400"}`}
                     >
                       <span className="font-bold">{c.score}%</span>
-                      <span className="text-[10px] opacity-80">
-                        · Forêt {c.rawScore ?? c.score}% · ADN {c.dnaAffinity ?? 50}%
-                        {typeof c.preDrawRank === "number" ? ` · Rang #${c.preDrawRank}/90` : ""}
+                      <span className="text-[10px] opacity-70">
+                        (Forêt: {c.rawScore ?? c.score}% • ADN: {c.dnaAffinity ?? 50}%)
                       </span>
                     </div>
                   </div>
@@ -442,18 +422,13 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                       <div className="text-6xl font-black text-white mb-2">
                         {selectedCandidate.score}%
                       </div>
-                      <div className="flex flex-wrap gap-1.5 pb-2 font-mono tabular-nums">
+                      <div className="flex flex-wrap gap-1.5 pb-2">
                         <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 text-slate-300">
                           Forêt Brute : {selectedCandidate.rawScore ?? selectedCandidate.score}%
                         </span>
                         <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 flex items-center gap-1">
                           <Sparkles size={10} /> Tamis ADN : {selectedCandidate.dnaAffinity ?? 50}% (x{selectedCandidate.dnaMultiplier ?? 1.0})
                         </span>
-                        {typeof selectedCandidate.preDrawRank === "number" && (
-                          <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 text-cyan-200">
-                            Rang Pré-Tirage : #{selectedCandidate.preDrawRank} / 90
-                          </span>
-                        )}
                       </div>
                     </div>
                     <h4 className="text-lg font-bold text-slate-300 mb-6">
@@ -508,15 +483,13 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                 <h4 className="text-xs font-black uppercase tracking-[0.2em] text-slate-400 mb-6 flex items-center gap-2">
                   <BrainCircuit
                     size={14}
-                    className="text-emerald-500"
+                    className="text-emerald-500 animate-pulse"
                   />{" "}
-                  Empreinte de Bifurcation &amp; Signaux 90×25 Unifiés
+                  Empreinte de Bifurcation &amp; Signaux d'Inférence
                 </h4>
                 <div className="grid sm:grid-cols-2 gap-4">
                   {selectedFeatures.map((featName, idx) => {
-                    const isMachineMasked =
-                      featName === "Machine Leak" && diagnostics?.hasMachineData === false;
-                    const val = isMachineMasked ? 0 : (selectedCandidate.features.values?.[idx] ?? 0);
+                    const val = selectedCandidate.features.values?.[idx] ?? 0;
                     const percent = Math.round(val * 100);
 
                     // Descriptions contextuelles continues (ZÉRO NOMBRE MAGIQUE)
@@ -568,14 +541,12 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                           ? "bg-blue-500/10 text-blue-400 border border-blue-500/20"
                           : "bg-slate-800 text-slate-400 border border-slate-700/50";
                     } else if (featName === "Machine Leak") {
-                      description = isMachineMasked
-                        ? "Canal strictement masqué (tirage sans plateau machine)."
-                        : val > 0.6
+                      description =
+                        val > 0.6
                           ? "Forte congruence harmonique avec la signature machine."
                           : "Signature machine neutre.";
-                      badgeColor = isMachineMasked
-                        ? "bg-amber-500/10 text-amber-300 border border-amber-500/20"
-                        : val > 0.6
+                      badgeColor =
+                        val > 0.6
                           ? "bg-fuchsia-500/10 text-fuchsia-400 border border-fuchsia-500/20"
                           : "bg-slate-800 text-slate-400 border border-slate-700/50";
                     } else if (featName === "Norm Gap") {
@@ -626,9 +597,9 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                             {featName}
                           </span>
                           <span
-                            className={`text-[9px] font-bold font-mono tabular-nums px-2 py-0.5 rounded-md ${badgeColor}`}
+                            className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${badgeColor}`}
                           >
-                            {isMachineMasked ? "Masqué" : `${percent}%`}
+                            {percent}%
                           </span>
                         </div>
                         <div className="space-y-2">

@@ -4,17 +4,9 @@ import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { packMatrix, packArray } from './workers/zeroCopy';
 import { calculateDnaSieveWeights } from './temporalAnalysisService';
 import { getAlgoWeights } from './prediction/weightsManager';
-import {
-  createMicroDnaContext,
-  computeCompositeRanksFromMicroDnaContext,
-} from './prediction/microDnaService';
-import {
-  computeCausalChannelMatrixFromPast,
-  DOMAIN_SIZE,
-} from './workers/sharedOptimizerCore';
-import { drawHasMachineNumbers } from '../constants';
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS, type AlgoWeights } from '../shared/prediction.types';
 import { LCG } from '../utils/mathUtils';
+import { getMirrorNumber, getComplement90 } from '../config/networks';
 
 export const FEATURES_LABELS = [
   'Critical Gap', 'Frequency', 'Shadow',
@@ -36,13 +28,8 @@ const addToConsensusCache = (key: string, value: Record<number, number>) => {
   consensusCache.set(key, value);
 };
 
-const getConsensusCacheKey = (
-  drawName: string,
-  historyLength: number,
-  headDrawId: string,
-  includeMachine: boolean
-): string => {
-  return `${drawName}_${historyLength}_${headDrawId}_${includeMachine ? 'm1' : 'm0'}`;
+const getConsensusCacheKey = (drawName: string, historyLength: number, headDrawId: string): string => {
+  return `${drawName}_${historyLength}_${headDrawId}`;
 };
 
 // Constante topologique dérivée du domaine (couvre 99.7% des distances spatiales dans un domaine de 90)
@@ -168,11 +155,20 @@ export interface DecisionForestDiagnostics {
   giniImpurity?: number;
   entropyReduction?: number;
   prunedNodesCount?: number;
-  hasMachineData?: boolean;
-  causalExtractor?: 'UNIFIED_90x25';
-  maskedChannels?: string[];
 }
 
+// Représente les précomputations effectuées une fois par bloc de contexte
+interface ContextState {
+  lastDrawWinners: number[];
+  lastDrawMachine: number[];
+  gaps: Record<number, number>;
+  recentFreqs: Record<number, number>;
+  longTermFreqs: Record<number, number>;
+}
+
+/**
+ * Calcule l'IQR (Interquartile Range) d'un tableau trié de nombres.
+ */
 const calculateIQR = (sortedValues: number[]): number => {
   if (sortedValues.length === 0) return 1;
   const q1 = sortedValues[Math.floor(sortedValues.length * 0.25)] || 0;
@@ -180,101 +176,171 @@ const calculateIQR = (sortedValues: number[]): number => {
   return Math.max(1e-6, q3 - q1);
 };
 
+/**
+ * Calcule la moyenne arithmétique.
+ */
 const calculateMean = (values: number[]): number => {
   if (values.length === 0) return 0;
   return values.reduce((sum, v) => sum + v, 0) / values.length;
 };
 
+/**
+ * Calcule l'écart-type d'un tableau de nombres de manière déterministe.
+ */
 const calculateStdDev = (values: number[], mean: number): number => {
   if (values.length === 0) return 1;
   const variance = values.reduce((sum, val) => sum + Math.pow(val - mean, 2), 0) / values.length;
   return Math.sqrt(variance) || 1;
 };
 
-const clamp01 = (v: number): number =>
-  Number.isFinite(v) ? Math.max(0.0, Math.min(1.0, v)) : 0.0;
+/**
+ * Précalcule le state contextuel pour un ensemble de tirages de manière hautement performante (complexité linéaire).
+ */
+const computeContextState = (results: DrawResult[]): ContextState => {
+  const lastDraw = results[0];
+  const lastDrawWinners = lastDraw ? (lastDraw.gagnants || []) : [];
+  const lastDrawMachine = lastDraw ? (lastDraw.machine || []) : [];
+  
+  const gaps: Record<number, number> = {};
+  const recentFreqs: Record<number, number> = {};
+  const longTermFreqs: Record<number, number> = {};
+  
+  for (let n = 1; n <= 90; n++) {
+    gaps[n] = results.length;
+    recentFreqs[n] = 0;
+    longTermFreqs[n] = 0;
+  }
+  
+  const windowBase = Math.floor(90 / Math.PI); // ~28 tirages
+  const limitFreq = Math.min(results.length, windowBase);
+  
+  for (let i = 0; i < results.length; i++) {
+    const draw = results[i];
+    const winners = draw.gagnants || [];
+    for (const n of winners) {
+      if (n >= 1 && n <= 90) {
+        if (gaps[n] === results.length) {
+          gaps[n] = i; // Premier index d'occurrence
+        }
+        if (i < limitFreq) {
+          recentFreqs[n]++;
+        }
+        longTermFreqs[n]++;
+      }
+    }
+  }
+  
+  return {
+    lastDrawWinners,
+    lastDrawMachine,
+    gaps,
+    recentFreqs,
+    longTermFreqs
+  };
+};
 
 /**
- * Projette les 25 canaux de la matrice causale unifiée 90 x 25 sur les 10 axes
- * décisionnels canoniques de la forêt, avec masquage strict du canal Machine
- * lorsque le tirage ne dispose pas de plateau machine.
+ * Extrait les caractéristiques numériques pures et décorrélées à partir d'un ContextState précalculé.
+ * ZÉRO NOMBRE MAGIQUE : Toutes les normalisations utilisent des métriques statistiques robustes.
  */
-const extractFeaturesFromCausalMatrix = (
+const extractNumericFeatures = (
   num: number,
   resultsLength: number,
-  causalMatrix: Record<number, Record<AlgoKey, number>>,
+  contextState: ContextState,
   globalConsensusMap: Record<number, number>,
   activeIndices: number[],
-  hasMachineData: boolean,
-  datasetStats: {
+  datasetStats: { 
     medianGap: number;
-    iqrGap: number;
+    iqrGap: number; 
     meanFreq: number;
-    stdFreq: number;
+    stdFreq: number; 
     medianConsensus: number;
     iqrConsensus: number;
     trapThresholdZ: number;
     sigmaTopology: number;
   }
 ): number[] => {
-  if (resultsLength < 5 || num < 1 || num > DOMAIN_SIZE || !causalMatrix[num]) {
+  if (resultsLength < 5 || num < 1 || num > 90) {
     return new Array(activeIndices.length).fill(0);
   }
 
-  const row = causalMatrix[num];
-  const ch = (key: AlgoKey): number => clamp01((row[key] ?? 0) / 100.0);
-
-  // Consensus Trap continu (sigmoïde robuste sur consensus + réseau + Echo State)
+  const rawFreq = contextState.recentFreqs[num] || 0;
+  const gap = contextState.gaps[num] || 0;
   const consensus = globalConsensusMap[num] || 0;
+
+  // --- DISTANCES TOPOLOGIQUES AVEC DÉCRUE GAUSSIENNE CONTINUE ---
+  const currentSigmaTopology = datasetStats.sigmaTopology || SIGMA_TOPOLOGY;
+
+  // Voisins récents
+  let neighborSum = 0;
+  for (const w of contextState.lastDrawWinners) {
+    const dist = Math.abs(num - w);
+    neighborSum += Math.exp(-0.5 * Math.pow(dist / currentSigmaTopology, 2));
+  }
+  const neighborFeature = Math.min(1.0, neighborSum);
+
+  // Machine Leak
+  let machineSum = 0;
+  for (const m of contextState.lastDrawMachine) {
+    const dist = Math.abs(num - m);
+    machineSum += Math.exp(-0.5 * Math.pow(dist / currentSigmaTopology, 2));
+  }
+  const machineFeature = Math.min(1.0, machineSum);
+
+  // A. Écart de retour critique : PDF Gaussienne basée sur le Z-score robuste (IQR)
+  const robustGapSigma = Math.max(1e-6, datasetStats.iqrGap / 1.349);
+  const zGap = (gap - datasetStats.medianGap) / robustGapSigma;
+  const criticalGapFeature = Math.exp(-0.5 * Math.pow(zGap, 2));
+
+  // B. Fréquence et Divergence (recent vs long terme)
+  const freqSigma = Math.max(1e-6, datasetStats.stdFreq);
+  const zFreq = (rawFreq - datasetStats.meanFreq) / freqSigma;
+  const baseFreqScore = 1.0 / (1.0 + Math.exp(-zFreq));
+  
+  const limitFreq = Math.min(resultsLength, Math.floor(90 / Math.PI));
+  const recentRatio = rawFreq / Math.max(1, limitFreq);
+  const longTermRatio = (contextState.longTermFreqs[num] || 0) / Math.max(1, resultsLength);
+  const divergence = longTermRatio - recentRatio; // Positif si historiquement chaud mais récemment absent
+  const divergenceScore = 1.0 / (1.0 + Math.exp(-divergence * 5.0));
+  
+  const frequencyFeature = 0.7 * baseFreqScore + 0.3 * divergenceScore;
+
+  // C. Shadow Density & Consensus Trap : Basés sur l'IQR de consensus robuste
   const robustConsensusSigma = Math.max(1e-6, datasetStats.iqrConsensus / 1.349);
   const zConsensus = (consensus - datasetStats.medianConsensus) / robustConsensusSigma;
-  const trapSigmoid = 1.0 / (1.0 + Math.exp(-(zConsensus - datasetStats.trapThresholdZ)));
+  
+  const smoothFactor = 0.5 + 0.5 / (1.0 + Math.exp(-zFreq));
+  const shadowDensity = (1.0 / (1.0 + Math.exp(-zConsensus))) * smoothFactor;
+  
+  const trapFeature = 1.0 / (1.0 + Math.exp(-(zConsensus - datasetStats.trapThresholdZ)));
 
-  // Couverture des 25 canaux orthogonaux de computeCausalChannelMatrixFromPast :
-  const criticalGapFeature = clamp01(
-    0.5 * ch(AlgoKey.INTER_MONTHLY_RESONANCE) +
-      0.3 * ch(AlgoKey.GAP_SEQUENCE) +
-      0.2 * ch(AlgoKey.GAP_TREND)
-  );
-  const frequencyFeature = clamp01(
-    0.5 * ch(AlgoKey.FREQUENCY) +
-      0.3 * ch(AlgoKey.BAYES) +
-      0.2 * ch(AlgoKey.MOMENTUM)
-  );
-  const shadowDensity = clamp01(
-    0.5 * ch(AlgoKey.SHADOW_PROBABILITY) +
-      0.3 * ch(AlgoKey.FRACTAL) +
-      0.2 * ch(AlgoKey.ISOLATION_ANOMALY)
-  );
-  const trapFeature = clamp01(
-    0.5 * trapSigmoid +
-      0.3 * ch(AlgoKey.ECHO_STATE) +
-      0.2 * ch(AlgoKey.NETWORK_CORRELATION)
-  );
-  const neighborFeature = clamp01(
-    0.5 * ch(AlgoKey.SPATIAL) +
-      0.25 * ch(AlgoKey.AFFINITY) +
-      0.25 * ch(AlgoKey.JACCARD)
-  );
-  const machineFeature = hasMachineData ? ch(AlgoKey.MACHINE_TRANSFER) : 0.0;
-  const normGapFeature = clamp01(
-    0.6 * ch(AlgoKey.GAPS) +
-      0.4 * ch(AlgoKey.GAP_BAND_SEQUENCE)
-  );
-  const harmonicFeature = clamp01(
-    0.65 * ch(AlgoKey.DERIVED_NEIGHBOR) +
-      0.35 * ch(AlgoKey.SEQUENCE_PATTERN)
-  );
-  const interDrawFluxFeature = clamp01(
-    0.55 * ch(AlgoKey.INTER_DRAW_RESONANCE) +
-      0.45 * ch(AlgoKey.MARKOV)
-  );
-  const spectralMemoryFeature = clamp01(
-    0.35 * ch(AlgoKey.TEMPORAL) +
-      0.25 * ch(AlgoKey.GAP_PATTERN) +
-      0.25 * ch(AlgoKey.SPECTRAL) +
-      0.15 * ch(AlgoKey.GAP_CADENCE)
-  );
+  // D. Norm Gap (Pression de retard asymétrique cumulée continue via logistique)
+  const normGapFeature = 1.0 / (1.0 + Math.exp(-zGap));
+
+  // E. Harmonic Resonance (Involution miroir & complément à 90 continue)
+  let harmonicSum = 0;
+  const validMir = getMirrorNumber(num);
+  const comp = getComplement90(num);
+  for (const w of contextState.lastDrawWinners) {
+    if (w === validMir || w === comp) harmonicSum += 1.0;
+    const distMir = Math.abs(validMir - w);
+    const distComp = Math.abs(comp - w);
+    harmonicSum += 0.5 * Math.exp(-0.5 * Math.pow(distMir / currentSigmaTopology, 2));
+    harmonicSum += 0.5 * Math.exp(-0.5 * Math.pow(distComp / currentSigmaTopology, 2));
+  }
+  const harmonicFeature = Math.min(1.0, harmonicSum / Math.max(1, contextState.lastDrawWinners.length));
+
+  // F. Inter-Draw Flux (Report direct carry-over et advection de voisinage)
+  let carrySum = 0;
+  for (const w of contextState.lastDrawWinners) {
+    if (w === num) carrySum += 1.0;
+  }
+  const interDrawFluxFeature = Math.min(1.0, carrySum * 0.7 + neighborFeature * 0.3);
+
+  // G. Spectral Memory (Résonance harmonique sur le cycle moyen d'apparition 90/5 = 18 tirages)
+  const expectedPeriod = 90.0 / 5.0;
+  const phase = (gap % expectedPeriod) / expectedPeriod;
+  const spectralMemoryFeature = 0.5 + 0.5 * Math.cos(2.0 * Math.PI * phase);
 
   const allFeatures = [
     criticalGapFeature,
@@ -286,29 +352,25 @@ const extractFeaturesFromCausalMatrix = (
     normGapFeature,
     harmonicFeature,
     interDrawFluxFeature,
-    spectralMemoryFeature,
+    spectralMemoryFeature
   ];
 
-  return activeIndices.map((idx) => allFeatures[idx] ?? 0);
+  return activeIndices.map(idx => allFeatures[idx]);
 };
 
 /**
- * Construit la carte de consensus (fréquence globale normalisée de manière robuste),
- * en ignorant strictement les numéros machine lorsque `includeMachine` est faux.
+ * Construit la carte de consensus (fréquence globale normalisée de manière robuste).
  */
-export const buildConsensusMap = (
-  history: DrawResult[],
-  includeMachine: boolean = true
-): Record<number, number> => {
+export const buildConsensusMap = (history: DrawResult[]): Record<number, number> => {
   const consensusMap: Record<number, number> = {};
   const windowSize = Math.max(20, Math.floor(Math.sqrt(history.length) * 5));
   const slice = history.slice(0, windowSize);
-
+  
   for (let i = 1; i <= 90; i++) {
     let freq = 0;
     for (const r of slice) {
       if (r.gagnants?.includes(i)) freq++;
-      if (includeMachine && r.machine?.includes(i)) freq += 0.5;
+      if (r.machine?.includes(i)) freq += 0.5;
     }
     consensusMap[i] = (freq / (windowSize / 10)) * 100;
   }
@@ -421,33 +483,28 @@ export const runDecisionForest = async (
     return { votes: [], dataset: [] };
   }
 
-  // Masquage strict du canal Machine sur les tirages sans plateau machine (ex: Fortune Thursday)
-  const hasMachineData =
-    drawHasMachineNumbers(inferredDrawName || undefined, history) &&
-    history.some((d) => Array.isArray(d.machine) && d.machine.some((v) => v >= 1 && v <= DOMAIN_SIZE));
+  // Vérifier si l'historique nettoyé du tirage contient au moins un tirage avec des numéros Machine
+  const hasMachineData = history.some(d => Array.isArray(d.machine) && d.machine.length > 0);
+  const effectiveFeatures = hasMachineData 
+    ? activeFeatures 
+    : activeFeatures.filter(f => f !== 'Machine Leak');
 
-  // On conserve l'alignement des colonnes avec activeFeatures (slot Machine Leak = 0 si masqué)
-  // pour préserver le contrat des index UI / PEARSON tout en empêchant tout split CART sur Machine Leak.
-  const activeIndices = activeFeatures.map((label) => FEATURES_LABELS.indexOf(label)).filter((idx) => idx !== -1);
+  const activeIndices = effectiveFeatures.map(label => FEATURES_LABELS.indexOf(label)).filter(idx => idx !== -1);
   if (activeIndices.length === 0) return { votes: [], dataset: [] };
 
-  const effectiveActiveFeaturesCount = hasMachineData
-    ? activeIndices.length
-    : activeIndices.filter((idx) => FEATURES_LABELS[idx] !== 'Machine Leak').length;
-
-  // 1. Calcul du Consensus Map (avec cache stable et isolation Machine)
+  // 1. Calcul du Consensus Map (avec cache stable)
   const firstDrawId = history[0]?.id || 'empty';
-  const cacheKey = getConsensusCacheKey(activeDrawName, history.length, firstDrawId, hasMachineData);
+  const cacheKey = getConsensusCacheKey(activeDrawName, history.length, firstDrawId);
   let consensusMap = consensusCache.get(cacheKey);
   if (!consensusMap) {
-    consensusMap = buildConsensusMap(history, hasMachineData);
+    consensusMap = buildConsensusMap(history);
     addToConsensusCache(cacheKey, consensusMap);
   }
 
   // 2. Calcul des Statistiques Dynamiques Rigoureuses
   const datasetStats = computeDatasetStats(history, consensusMap);
 
-  // 3. Préparation du Dataset d'entraînement via l'extracteur causal unifié 90x25
+  // 3. Préparation du Dataset d'entraînement (Sliding Window & Recency Weighting)
   const dataset: { features: number[], label: 0 | 1; weight: number }[] = [];
   const h = calculateFractalIndex(history);
   const trainingWindow = Math.max(30, Math.floor(history.length * (1.0 - Math.abs(h - 0.5))));
@@ -458,7 +515,7 @@ export const runDecisionForest = async (
 
   for (let idx = 0; idx < trainingSlice.length; idx++) {
     const target = trainingSlice[idx];
-    const context = history.slice(idx + 1);
+    const context = history.slice(idx + 1);    
     if (context.length < 20) continue;
 
     const winners = target.gagnants || [];
@@ -467,22 +524,14 @@ export const runDecisionForest = async (
     // Pondération temporelle par récence : décrue exponentielle fluide
     const weight = Number((0.2 + 0.8 * Math.exp(-idx / (trainingSlice.length * 0.5))).toFixed(4));
 
-    // Extracteur causal 90 x 25 unifié (strictement antécédent et isolé du canal Machine si désactivé)
-    const rowCausalMatrix = computeCausalChannelMatrixFromPast(context, hasMachineData);
+    // Précalcul contextuel optimisé pour cette ligne d'entraînement
+    const contextState = computeContextState(context);
 
     // Exemples Positifs
     for (const n of winners) {
       if (n >= 1 && n <= 90) {
-        dataset.push({
-          features: extractFeaturesFromCausalMatrix(
-            n,
-            context.length,
-            rowCausalMatrix,
-            consensusMap,
-            activeIndices,
-            hasMachineData,
-            datasetStats
-          ),
+        dataset.push({ 
+          features: extractNumericFeatures(n, context.length, contextState, consensusMap, activeIndices, datasetStats), 
           label: 1,
           weight
         });
@@ -560,16 +609,8 @@ export const runDecisionForest = async (
 
     // Push des négatifs
     for (const rnd of negativesSet) {
-      dataset.push({
-        features: extractFeaturesFromCausalMatrix(
-          rnd,
-          context.length,
-          rowCausalMatrix,
-          consensusMap,
-          activeIndices,
-          hasMachineData,
-          datasetStats
-        ),
+      dataset.push({ 
+        features: extractNumericFeatures(rnd, context.length, contextState, consensusMap, activeIndices, datasetStats), 
         label: 0,
         weight
       });
@@ -577,45 +618,19 @@ export const runDecisionForest = async (
     }
   }
 
-  // 4. Contexte unifié T+1 (90x25 causal matrix + rangs composites pré-tirage)
-  const t1MicroCtx = createMicroDnaContext(inferredDrawName, history);
-  const t1CausalMatrix =
-    t1MicroCtx.causalMatrix ?? computeCausalChannelMatrixFromPast(history, hasMachineData);
-
-  const baseForestWeights: AlgoWeights =
-    resolvedWeights && Object.keys(resolvedWeights).length > 0
-      ? resolvedWeights
-      : DEFAULT_ALGO_WEIGHTS;
-  const maskedForestWeights: AlgoWeights = {
-    ...baseForestWeights,
-    [AlgoKey.INTER_DRAW_RESONANCE]: 0,
-    ...(hasMachineData ? {} : { [AlgoKey.MACHINE_TRANSFER]: 0 }),
-  };
-
-  const t1CompositeRanks = computeCompositeRanksFromMicroDnaContext(
-    { ...t1MicroCtx, hasMachine: hasMachineData, causalMatrix: t1CausalMatrix },
-    maskedForestWeights as Record<string, number>
-  );
-
+  // 4. Préparation des candidats pour la prédiction (T+1)
+  const globalContextState = computeContextState(history);
   const candidates = Array.from({ length: 90 }, (_, i) => {
     const num = i + 1;
     return {
       number: num,
-      features: extractFeaturesFromCausalMatrix(
-        num,
-        history.length,
-        t1CausalMatrix,
-        consensusMap,
-        activeIndices,
-        hasMachineData,
-        datasetStats
-      )
+      features: extractNumericFeatures(num, history.length, globalContextState, consensusMap, activeIndices, datasetStats)
     };
   });
 
   // Configuration de la forêt dérivée continûment
   const numTrees = Math.min(100, Math.max(50, Math.floor(dataset.length / Math.log2(dataset.length + 1))));
-  const maxDepth = Math.max(3, Math.floor(Math.log2(dataset.length / Math.max(1, effectiveActiveFeaturesCount))));
+  const maxDepth = Math.max(3, Math.floor(Math.log2(dataset.length / activeIndices.length)));
 
   // 5. Délégation au Web Worker avec protection d'environnement et de secours synchrone
   const votesAndDataset = await new Promise<{ 
@@ -635,10 +650,13 @@ export const runDecisionForest = async (
         return;
       }
 
-      // Télémétrie ADN en lecture seule (zéro altération des scores, strictement isolée au tirage choisi & machine masquée)
+      // Télémétrie ADN en lecture seule (zéro altération des scores, strictement isolée au tirage choisi)
+      const baseForestWeights: AlgoWeights = resolvedWeights && Object.keys(resolvedWeights).length > 0
+        ? resolvedWeights
+        : DEFAULT_ALGO_WEIGHTS;
       const dnaReport = calculateDnaSieveWeights(
         history,
-        maskedForestWeights,
+        { ...baseForestWeights, [AlgoKey.INTER_DRAW_RESONANCE]: 0 },
         inferredDrawName || undefined
       );
       const { affinityPercent: dnaAffinity, dominantAlgos } = dnaReport;
@@ -664,8 +682,6 @@ export const runDecisionForest = async (
           dnaAffinity: Math.round(dnaAff),
           dnaMultiplier: 1.0,
           isDnaBoosted: false,
-          preDrawRank: t1CompositeRanks[num]?.rank,
-          causalChannelsCount: hasMachineData ? 25 : 24,
           votes: { temporal: Math.round(mDist * 10), spatial: 0, structural: 0 },
           decisionPath: pathTrace,
           features: { 
@@ -842,14 +858,11 @@ export const runDecisionForest = async (
     iqrGap: datasetStats.iqrGap,
     meanFreq: datasetStats.meanFreq,
     stdFreq: datasetStats.stdFreq,
-    activeFeaturesCount: effectiveActiveFeaturesCount,
+    activeFeaturesCount: activeIndices.length,
     elapsedMs: Date.now() - startTime,
     giniImpurity,
     entropyReduction,
-    prunedNodesCount,
-    hasMachineData,
-    causalExtractor: 'UNIFIED_90x25',
-    maskedChannels: hasMachineData ? [] : [AlgoKey.MACHINE_TRANSFER],
+    prunedNodesCount
   };
 
   return {
@@ -875,14 +888,14 @@ export const calculateFeatureImportance = (
   const meanY = dataset.reduce((acc, d) => acc + d.class, 0) / n;
 
   activeFeatures.forEach((label, featureIndex) => {
-    const meanX = dataset.reduce((acc, d) => acc + (d.features[featureIndex] ?? 0), 0) / n;
+    const meanX = dataset.reduce((acc, d) => acc + d.features[featureIndex], 0) / n;
     
     let numerator = 0;
     let denominatorX = 0;
     let denominatorY = 0;
  
     for (const d of dataset) {
-      const x = d.features[featureIndex] ?? 0;
+      const x = d.features[featureIndex];
       const y = d.class;
       const diffX = x - meanX;
       const diffY = y - meanY;
@@ -991,7 +1004,6 @@ function getSplit(prng: LCG, dataset: any[], nFeatures: number): { featureIdx: n
       valSet.add(dataset[k].features[index]);
     }
     const uniqueValues = Array.from(valSet);
-    if (uniqueValues.length <= 1) continue;
 
     for (let i = 0; i < uniqueValues.length; i++) {
       const val = uniqueValues[i];

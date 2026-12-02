@@ -19,7 +19,7 @@ import {
   calculateDnaPerformanceDrift,
   type DnaPerformanceDriftReport,
 } from "../../services/prediction/dnaAuditLogService";
-import { CATEGORY_META, DRIFT_STATUS_META } from "../prediction/dnaHistory/dnaHistoryUtils";
+import { CATEGORY_META } from "../prediction/dnaHistory/dnaHistoryUtils";
 import { NumberBall } from "../NumberBall";
 import { audioEngine } from "../../utils/audioEngine";
 import { useToast } from "../ui/Toast";
@@ -31,6 +31,28 @@ interface DnaPerformanceDriftPanelProps {
   activeWeights: AlgoWeights;
   onWeightsUpdated?: (newWeights: AlgoWeights) => void;
 }
+
+const DRIFT_STATUS_META: Record<
+  "OPTIMAL" | "OVER_WEIGHTED" | "UNDER_WEIGHTED" | "DIVERGENT",
+  { label: string; badgeClass: string }
+> = {
+  OPTIMAL: {
+    label: "Équilibré",
+    badgeClass: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
+  },
+  OVER_WEIGHTED: {
+    label: "Surpondéré",
+    badgeClass: "bg-amber-500/15 text-amber-300 border-amber-500/30",
+  },
+  UNDER_WEIGHTED: {
+    label: "Sous-pondéré",
+    badgeClass: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+  },
+  DIVERGENT: {
+    label: "Divergent",
+    badgeClass: "bg-rose-500/15 text-rose-300 border-rose-500/30",
+  },
+};
 
 export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> = ({
   drawName,

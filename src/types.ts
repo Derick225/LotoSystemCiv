@@ -817,8 +817,6 @@ export interface ForestVote {
   dnaAffinity?: number;
   dnaMultiplier?: number;
   isDnaBoosted?: boolean;
-  preDrawRank?: number;
-  causalChannelsCount?: number;
   votes: { temporal: number; spatial: number; structural: number };
   decisionPath: DecisionNode;
   features: { isConsensusTrap: boolean; values?: number[] };
