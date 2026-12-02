@@ -16,27 +16,78 @@ export const useFluxMath = (filteredHistory: DrawResult[]) => {
   const [isCalculating, setIsCalculating] = useState(false);
   const workerRef = useRef<Worker | null>(null);
   const currentReqIdRef = useRef<number>(0);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef<boolean>(true);
 
   useEffect(() => {
-    // Initialize worker
-    workerRef.current = new Worker(
-      new URL('../services/workers/fluxMath.worker.ts', import.meta.url),
-      { type: 'module' }
-    );
+    mountedRef.current = true;
+    if (typeof Worker === 'undefined') {
+      return () => {
+        mountedRef.current = false;
+      };
+    }
 
-    workerRef.current.onmessage = (e) => {
-      if (e.data.type === 'METRICS_RESULT' && e.data.reqId === currentReqIdRef.current) {
-        setMetrics(e.data.payload);
+    try {
+      const worker = new Worker(
+        new URL('../services/workers/fluxMath.worker.ts', import.meta.url),
+        { type: 'module' }
+      );
+      workerRef.current = worker;
+
+      worker.onmessage = (e) => {
+        if (!mountedRef.current) return;
+        if (e.data?.type === 'METRICS_RESULT' && e.data.reqId === currentReqIdRef.current) {
+          if (timeoutRef.current) {
+            clearTimeout(timeoutRef.current);
+            timeoutRef.current = null;
+          }
+          setMetrics(e.data.payload);
+          setIsCalculating(false);
+        }
+      };
+
+      worker.onerror = () => {
+        if (!mountedRef.current) return;
+        if (timeoutRef.current) {
+          clearTimeout(timeoutRef.current);
+          timeoutRef.current = null;
+        }
         setIsCalculating(false);
-      }
-    };
+      };
+
+      worker.onmessageerror = () => {
+        if (!mountedRef.current) return;
+        if (timeoutRef.current) {
+          clearTimeout(timeoutRef.current);
+          timeoutRef.current = null;
+        }
+        setIsCalculating(false);
+      };
+    } catch {
+      workerRef.current = null;
+    }
 
     return () => {
-      workerRef.current?.terminate();
+      mountedRef.current = false;
+      if (timeoutRef.current) {
+        clearTimeout(timeoutRef.current);
+        timeoutRef.current = null;
+      }
+      try {
+        workerRef.current?.terminate();
+      } catch {
+        // Ignorer erreur terminaison
+      }
+      workerRef.current = null;
     };
   }, []);
 
   useEffect(() => {
+    if (timeoutRef.current) {
+      clearTimeout(timeoutRef.current);
+      timeoutRef.current = null;
+    }
+
     if (workerRef.current && filteredHistory.length > 0) {
       setIsCalculating(true);
       const reqId = ++currentReqIdRef.current;
@@ -45,11 +96,25 @@ export const useFluxMath = (filteredHistory: DrawResult[]) => {
         date: d.date || ""
       }));
 
-      workerRef.current.postMessage({
-        type: 'CALCULATE_METRICS',
-        reqId,
-        payload: { draws: drawsLite }
-      });
+      timeoutRef.current = setTimeout(() => {
+        if (mountedRef.current && reqId === currentReqIdRef.current) {
+          setIsCalculating(false);
+        }
+      }, 20000);
+
+      try {
+        workerRef.current.postMessage({
+          type: 'CALCULATE_METRICS',
+          reqId,
+          payload: { draws: drawsLite }
+        });
+      } catch {
+        if (timeoutRef.current) {
+          clearTimeout(timeoutRef.current);
+          timeoutRef.current = null;
+        }
+        setIsCalculating(false);
+      }
     } else if (filteredHistory.length === 0) {
       currentReqIdRef.current++;
       setMetrics(initialMetrics);

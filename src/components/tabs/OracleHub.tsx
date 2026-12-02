@@ -65,7 +65,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
       mapSubTabToState(sub);
       const contentElement = document.getElementById("oracle-content");
       if (contentElement) {
-        contentElement.scrollIntoView({ behavior: "smooth", block: "start" });
+        contentElement.scrollIntoView({ behavior: "auto", block: "nearest" });
       }
     };
 

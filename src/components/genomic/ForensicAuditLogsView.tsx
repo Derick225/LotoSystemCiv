@@ -36,6 +36,23 @@ import {
   Hash,
 } from "lucide-react";
 import { LABELS_MAP } from "../../hooks/useAlgorithmSync";
+import { AlgoKey } from "../../shared/prediction.types";
+import { purifyHistoryForDraw } from "../../utils/arrayUtils";
+import {
+  calculateDnaPerformanceDrift,
+  getPredictionDnaLogs,
+  type DnaPerformanceDriftReport,
+  type PredictionDnaAuditLog,
+} from "../../services/prediction/dnaAuditLogService";
+import {
+  buildForensicSnapshotsMap,
+  type ForensicEntrySnapshot,
+} from "../../services/prediction/forensicLogDiagnostics";
+import {
+  CATEGORY_META,
+  DRIFT_STATUS_META,
+  getDriftRegimeMeta,
+} from "../prediction/dnaHistory/dnaHistoryUtils";
 
 interface ForensicAuditLogsViewProps {
   drawName: string;
@@ -60,8 +77,10 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
     deleteReport,
   } = useForensicData(drawName);
 
-  // État de l'audit ADN et de la synchronisation des poids
+  // État de l'audit ADN, du drift harmonisé et des journaux pré-tirage
   const [dnaAudit, setDnaAudit] = useState<DnaAuditReport | null>(null);
+  const [driftReport, setDriftReport] = useState<DnaPerformanceDriftReport | null>(null);
+  const [storedDnaLogs, setStoredDnaLogs] = useState<PredictionDnaAuditLog[]>([]);
   const [auditLoading, setAuditLoading] = useState<boolean>(true);
   const [isSyncingWeights, setIsSyncingWeights] = useState<boolean>(false);
 
@@ -74,14 +93,21 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
   // Élément étendu pour analyse approfondie
   const [expandedReportId, setExpandedReportId] = useState<string | null>(null);
 
-  // Exécution de l'audit ADN synchronisé
+  // Exécution de l'audit ADN synchronisé et du diagnostic de dérive harmonisé
   const loadDnaAudit = useCallback(async () => {
     try {
       setAuditLoading(true);
-      const audit = await runSystematicDnaAudit(drawName, history, globalWeights);
+      const pureHistory = purifyHistoryForDraw(drawName, history);
+      const [audit, drift, dnaLogs] = await Promise.all([
+        runSystematicDnaAudit(drawName, history, globalWeights),
+        calculateDnaPerformanceDrift(drawName, pureHistory, globalWeights),
+        getPredictionDnaLogs(drawName),
+      ]);
       setDnaAudit(audit);
-    } catch (e: any) {
-      console.error("[FORENSIC LOGS DNA AUDIT ERROR]", e);
+      setDriftReport(drift);
+      setStoredDnaLogs(dnaLogs);
+    } catch (e: unknown) {
+      logger.error({ err: e }, "[FORENSIC LOGS DNA AUDIT ERROR]");
     } finally {
       setAuditLoading(false);
     }
@@ -174,6 +200,50 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
     return dnaAudit.algorithmAuditList.filter((a) => !a.isAligned);
   }, [dnaAudit]);
 
+  // Table de correspondance harmonisée des statuts de dérive par algorithme
+  const driftBreakdownByKey = useMemo(() => {
+    const map: Record<string, DnaPerformanceDriftReport["algorithmDriftBreakdown"][number]> = {};
+    if (!driftReport) return map;
+    driftReport.algorithmDriftBreakdown.forEach((item) => {
+      map[item.algoKey] = item;
+      map[item.label.toLowerCase()] = item;
+    });
+    return map;
+  }, [driftReport]);
+
+  // Reconstruction causale déterministe des rangs pré-tirage (#1..90) par rapport
+  const snapshotsByReportId = useMemo<Record<string, ForensicEntrySnapshot>>(() => {
+    const safeReports = Array.isArray(reports) ? reports : [];
+    if (safeReports.length === 0 || history.length === 0) return {};
+    const queries = safeReports
+      .filter((r): r is ForensicReport => Boolean(r && r.id))
+      .map((r) => ({
+        entryId: r.id,
+        predictedNumbers: Array.isArray(r.matches)
+          ? r.matches
+              .map((m) => Number(m?.predicted))
+              .filter((n) => Number.isFinite(n) && n >= 1 && n <= 90)
+          : [],
+        targetDraw:
+          Array.isArray(r.combo) && r.combo.length > 0
+            ? {
+                id: r.id,
+                date: r.date,
+                gagnants: r.combo,
+                drawName: r.drawName,
+              }
+            : null,
+        dateHint: r.date,
+      }));
+    return buildForensicSnapshotsMap(
+      drawName,
+      history,
+      globalWeights,
+      queries,
+      storedDnaLogs
+    );
+  }, [reports, history, drawName, globalWeights, storedDnaLogs]);
+
   // Mapping des anomalies de poids pour chaque rapport
   const enrichedReports = useMemo(() => {
     const safeReports = Array.isArray(reports) ? reports : [];
@@ -185,16 +255,13 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
       const missedOpportunities = Array.isArray(report.missedOpportunities) ? report.missedOpportunities : [];
       const divergences = Array.isArray(report.scoreDivergence) ? report.scoreDivergence : [];
 
-      // Détection des anomalies algorithmiques croisées avec l'audit ADN.
-      // Seules les divergences de scores RÉELLEMENT enregistrées dans ce rapport
-      // sont attribuées au tirage : la dérive globale du système (audit ADN courant)
-      // reste affichée dans l'en-tête et n'est jamais imputée à un tirage sans preuve.
       const affectedAlgorithms: {
         key: string;
         label: string;
         deltaWeight: number;
         reason: string;
         isDrifted: boolean;
+        status: keyof typeof DRIFT_STATUS_META;
       }[] = [];
 
       divergences.forEach((div: ScoreDivergence) => {
@@ -202,20 +269,22 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
         const driftItem = driftedAlgorithms.find(
           (d) => d.key === div.algo || d.label.toLowerCase() === div.algo.toLowerCase()
         );
+        const driftStat =
+          driftBreakdownByKey[div.algo] ||
+          driftBreakdownByKey[div.algo.toLowerCase()];
         if (driftItem) {
           affectedAlgorithms.push({
             key: driftItem.key,
-            label: driftItem.label,
+            label: LABELS_MAP[driftItem.key] || driftItem.label,
             deltaWeight: driftItem.weightDriftDelta,
             reason: `Poids décalé de ${(driftItem.weightDriftDelta * 100).toFixed(1)}% par rapport à l'ADN canonique.`,
             isDrifted: true,
+            status: driftStat?.status ?? "DIVERGENT",
           });
         }
       });
 
       const hasWeightAnomaly = affectedAlgorithms.length > 0;
-      // Divergence mesurée ; à défaut, proxy recalculé selon la définition canonique du
-      // service (1 - (hits + 0,5×frôlements)/5) — 5 = numéros par tirage (règle du jeu).
       const divergencePct =
         report.divergenceMetric ??
         Math.max(
@@ -234,9 +303,10 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
         affectedAlgorithms,
         hasWeightAnomaly,
         divergencePct,
+        snapshot: snapshotsByReportId[report.id] || null,
       };
     }).filter((r): r is NonNullable<typeof r> => r !== null);
-  }, [reports, driftedAlgorithms]);
+  }, [reports, driftedAlgorithms, driftBreakdownByKey, snapshotsByReportId]);
 
   // Seuil « forte divergence » dérivé des données : quartile supérieur (Q3) des
   // divergences réellement observées sur ce tirage, au lieu d'un pourcentage fixe
@@ -349,12 +419,12 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
               </span>
 
               {driftedAlgorithms.length > 0 ? (
-                <span className="px-3 py-1 bg-amber-500/20 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase tracking-widest rounded-full flex items-center gap-1.5 animate-pulse">
+                <span className="px-3 py-1 bg-amber-500/15 border border-amber-500/35 text-amber-300 text-[10px] font-black uppercase tracking-widest rounded-md flex items-center gap-1.5 tabular-nums">
                   <AlertTriangle size={12} />
-                  {driftedAlgorithms.length} Anomalie(s) de Poids Active(s)
+                  {driftedAlgorithms.length} Anomalie(s) de Poids
                 </span>
               ) : (
-                <span className="px-3 py-1 bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 text-[10px] font-black uppercase tracking-widest rounded-full flex items-center gap-1.5">
+                <span className="px-3 py-1 bg-emerald-500/15 border border-emerald-500/35 text-emerald-400 text-[10px] font-black uppercase tracking-widest rounded-md flex items-center gap-1.5">
                   <CheckCircle2 size={12} />
                   Poids Canoniques Synchronisés
                 </span>
@@ -406,8 +476,8 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
           </div>
         </div>
 
-        {/* Métriques d'Agrégation */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 md:gap-4 mt-6 pt-6 border-t border-white/5">
+        {/* Métriques d'Agrégation & Diagnostics de Dérive Harmonisés */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 md:gap-4 mt-6 pt-6 border-t border-white/5 tabular-nums">
           <div className="bg-slate-950/60 p-3.5 rounded-2xl border border-white/5">
             <div className="text-[10px] uppercase font-black tracking-widest text-slate-500 flex items-center gap-1.5">
               <FileText size={12} className="text-indigo-400" />
@@ -455,6 +525,68 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
             </div>
           </div>
         </div>
+
+        {driftReport && (
+          <div className="mt-4 pt-4 border-t border-white/5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-2.5">
+              {(() => {
+                const regimeMeta = getDriftRegimeMeta(driftReport.overallDriftPercentage);
+                return (
+                  <span className={`px-2.5 py-1 rounded-md border text-[10px] font-black uppercase tracking-wider ${regimeMeta.badgeClass}`}>
+                    {regimeMeta.label} · {driftReport.overallDriftPercentage.toFixed(1)}%
+                  </span>
+                );
+              })()}
+              <span className="text-[11px] font-mono text-slate-300">
+                KL <strong className="text-white">{driftReport.klDivergence.toFixed(3)}</strong> nats
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="text-[11px] font-mono text-slate-300">
+                Brier <strong className="text-cyan-300">{driftReport.brierScore.toFixed(4)}</strong>
+              </span>
+              {(() => {
+                const ranks = enrichedReports
+                  .map((r) => r.snapshot?.meanWinnerRank)
+                  .filter((v): v is number => typeof v === "number" && Number.isFinite(v));
+                if (ranks.length === 0) return null;
+                const avgWinnerRank = ranks.reduce((a, b) => a + b, 0) / ranks.length;
+                return (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span className="text-[11px] font-mono text-slate-300">
+                      Rang moy. gagnants{" "}
+                      <strong className={avgWinnerRank <= 35 ? "text-emerald-400" : "text-amber-300"}>
+                        #{avgWinnerRank.toFixed(1)}/90
+                      </strong>
+                      <span className="text-slate-500 ml-1">(réf. 45.5)</span>
+                    </span>
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {driftReport.algorithmDriftBreakdown
+                .filter((a) => a.status !== "OPTIMAL")
+                .slice(0, 4)
+                .map((algo) => {
+                  const statusMeta = DRIFT_STATUS_META[algo.status];
+                  return (
+                    <span
+                      key={algo.algoKey}
+                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold flex items-center gap-1 ${statusMeta.badgeClass}`}
+                    >
+                      <span>{LABELS_MAP[algo.algoKey as AlgoKey] || algo.label}</span>
+                      <span className="opacity-75 font-mono">
+                        {statusMeta.label} {algo.driftDelta >= 0 ? "+" : ""}
+                        {(algo.driftDelta * 100).toFixed(1)}%
+                      </span>
+                    </span>
+                  );
+                })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Alerte si des Dérives de Poids Sont Détectées */}
@@ -574,56 +706,101 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
                     )}
                   </div>
 
-                  {/* Numéros Prédits vs Résultats Réels */}
-                  <div className="flex items-center gap-4 flex-wrap pt-1 text-xs">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-slate-500 text-[10px] uppercase font-black">
+                  {/* Numéros Prédits vs Résultats Réels + Rangs Pré-Tirage #r/90 */}
+                  <div className="flex items-start gap-4 flex-wrap pt-1 text-xs tabular-nums">
+                    <div className="flex items-start gap-1.5">
+                      <span className="text-slate-500 text-[10px] uppercase font-black mt-1">
                         Prédits :
                       </span>
-                      <div className="flex items-center gap-1">
-                        {matches.map((m: any, idx: number) => {
+                      <div className="flex items-center gap-1.5">
+                        {matches.map((m: ForensicEvidence, idx: number) => {
                           const isHit = m.errorType === "Hit";
                           const isNear = m.errorType === "Voisin" || m.errorType === "Miroir";
+                          const predDetail = report.snapshot?.predictedDetails?.[m.predicted];
                           return (
-                            <span
-                              key={idx}
-                              className={`w-6 h-6 rounded-lg flex items-center justify-center font-mono font-bold text-[10px] ${
-                                isHit
-                                  ? "bg-emerald-500 text-slate-950 ring-2 ring-emerald-400 shadow-md shadow-emerald-500/30"
-                                  : isNear
-                                  ? "bg-amber-500/30 text-amber-300 border border-amber-500/50"
-                                  : "bg-slate-800 text-slate-300 border border-white/10"
-                              }`}
-                            >
-                              {m.predicted}
-                            </span>
+                            <div key={idx} className="flex flex-col items-center gap-0.5">
+                              <span
+                                className={`w-6 h-6 rounded-lg flex items-center justify-center font-mono font-bold text-[10px] ${
+                                  isHit
+                                    ? "bg-emerald-500 text-slate-950 ring-2 ring-emerald-400 shadow-md shadow-emerald-500/30"
+                                    : isNear
+                                    ? "bg-amber-500/30 text-amber-300 border border-amber-500/50"
+                                    : "bg-slate-800 text-slate-300 border border-white/10"
+                                }`}
+                              >
+                                {m.predicted}
+                              </span>
+                              {predDetail && (
+                                <span className="text-[8.5px] font-mono text-slate-400">
+                                  #{predDetail.preDrawRank}
+                                </span>
+                              )}
+                            </div>
                           );
                         })}
                       </div>
                     </div>
 
                     {combo.length > 0 && (
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-slate-500 text-[10px] uppercase font-black">
+                      <div className="flex items-start gap-1.5">
+                        <span className="text-slate-500 text-[10px] uppercase font-black mt-1">
                           Résultats Réels :
                         </span>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1.5">
                           {combo.map((num: number, idx: number) => {
-                            const isMatched = matches.some((m: any) => m.predicted === num);
+                            const isMatched = matches.some((m: ForensicEvidence) => m.predicted === num);
+                            const winDetail = report.snapshot?.winnerDetails?.[num];
                             return (
-                              <span
-                                key={idx}
-                                className={`w-6 h-6 rounded-lg flex items-center justify-center font-mono font-bold text-[10px] ${
-                                  isMatched
-                                    ? "bg-indigo-600 text-white ring-1 ring-indigo-400"
-                                    : "bg-slate-950 text-slate-400 border border-white/5"
-                                }`}
-                              >
-                                {num}
-                              </span>
+                              <div key={idx} className="flex flex-col items-center gap-0.5">
+                                <span
+                                  className={`w-6 h-6 rounded-lg flex items-center justify-center font-mono font-bold text-[10px] ${
+                                    isMatched
+                                      ? "bg-indigo-600 text-white ring-1 ring-indigo-400"
+                                      : "bg-slate-950 text-slate-400 border border-white/5"
+                                  }`}
+                                >
+                                  {num}
+                                </span>
+                                {winDetail && (
+                                  <span
+                                    className={`text-[8.5px] font-mono ${
+                                      winDetail.preDrawRank <= 18
+                                        ? "text-emerald-400"
+                                        : "text-slate-500"
+                                    }`}
+                                  >
+                                    #{winDetail.preDrawRank}
+                                  </span>
+                                )}
+                              </div>
                             );
                           })}
                         </div>
+                      </div>
+                    )}
+
+                    {report.snapshot && (
+                      <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 mt-1">
+                        {report.snapshot.meanWinnerRank !== null && (
+                          <span>
+                            Moy. réels{" "}
+                            <strong
+                              className={
+                                report.snapshot.meanWinnerRank <= 35
+                                  ? "text-emerald-400"
+                                  : "text-slate-200"
+                              }
+                            >
+                              #{report.snapshot.meanWinnerRank}/90
+                            </strong>
+                          </span>
+                        )}
+                        <span className="text-slate-600">·</span>
+                        <span className="text-indigo-300">
+                          {report.snapshot.traceability === "LOG_PRE_TIRAGE"
+                            ? "Log pré-tirage"
+                            : "Causal ante-tirage"}
+                        </span>
                       </div>
                     )}
                   </div>
@@ -688,37 +865,49 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
                         Anomalies de Poids et Dérives Constatées
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
-                        {report.affectedAlgorithms.map((algo, aIdx) => (
-                          <div
-                            key={aIdx}
-                            className="bg-slate-950/70 p-2.5 rounded-xl border border-amber-500/20 flex flex-col justify-between text-[11px]"
-                          >
-                            <div className="flex justify-between items-center">
-                              <span className="font-bold text-white">{algo.label}</span>
-                              <span className="text-amber-300 font-mono font-bold">
-                                Δ = {algo.deltaWeight > 0 ? "+" : ""}
-                                {(algo.deltaWeight * 100).toFixed(1)}%
-                              </span>
+                        {report.affectedAlgorithms.map((algo, aIdx) => {
+                          const statusMeta = DRIFT_STATUS_META[algo.status];
+                          return (
+                            <div
+                              key={aIdx}
+                              className="bg-slate-950/70 p-2.5 rounded-xl border border-amber-500/20 flex flex-col justify-between text-[11px] tabular-nums"
+                            >
+                              <div className="flex justify-between items-center gap-2">
+                                <span className="font-bold text-white">{algo.label}</span>
+                                <div className="flex items-center gap-2">
+                                  <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold ${statusMeta.badgeClass}`}>
+                                    {statusMeta.label}
+                                  </span>
+                                  <span className="text-amber-300 font-mono font-bold">
+                                    Δ = {algo.deltaWeight > 0 ? "+" : ""}
+                                    {(algo.deltaWeight * 100).toFixed(1)}%
+                                  </span>
+                                </div>
+                              </div>
+                              <p className="text-[10px] text-slate-400 mt-1 leading-snug">
+                                {algo.reason}
+                              </p>
                             </div>
-                            <p className="text-[10px] text-slate-400 mt-1 leading-snug">
-                              {algo.reason}
-                            </p>
-                          </div>
-                        ))}
+                          );
+                        })}
                       </div>
                     </div>
                   )}
 
-                  {/* Tableau des Écarts Par Numéro */}
-                  <div className="space-y-2">
+                  {/* Tableau des Écarts & Rangs Pré-Tirage Par Numéro */}
+                  <div className="space-y-2 tabular-nums">
                     <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
                       <Layers size={12} className="text-indigo-400" />
-                      Détail des Écarts Par Numéro Prédit
+                      Détail des Écarts & Rangs Pré-Tirage Par Numéro Prédit
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5">
-                      {matches.map((m: any, mIdx: number) => {
+                      {matches.map((m: ForensicEvidence, mIdx: number) => {
                         const isHit = m.errorType === "Hit";
                         const isNear = m.errorType === "Voisin" || m.errorType === "Miroir";
+                        const predDetail = report.snapshot?.predictedDetails?.[m.predicted];
+                        const attr = predDetail?.attribution;
+                        const catMeta = attr ? CATEGORY_META[attr.causalCategory] : null;
+                        const domDelta = attr ? (attr.algoDeltas?.[attr.dominantAlgo] ?? 0) : 0;
                         return (
                           <div
                             key={mIdx}
@@ -735,7 +924,7 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
                                 #{m.predicted}
                               </span>
                               <span
-                                className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
+                                className={`text-[9px] font-bold px-2 py-0.5 rounded-md ${
                                   isHit
                                     ? "bg-emerald-500/20 text-emerald-300"
                                     : isNear
@@ -746,6 +935,24 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
                                 {m.errorType || "Écart"} {m.delta ? `(${m.delta})` : ""}
                               </span>
                             </div>
+                            {predDetail && (
+                              <div className="flex items-center justify-between text-[10px] font-mono text-slate-300">
+                                <span>
+                                  Rang <strong className="text-indigo-300">#{predDetail.preDrawRank}/90</strong>
+                                </span>
+                                {catMeta && (
+                                  <span className={catMeta.accent}>{catMeta.shortLabel}</span>
+                                )}
+                              </div>
+                            )}
+                            {attr && (
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {LABELS_MAP[attr.dominantAlgo as AlgoKey] || attr.dominantAlgoLabel}{" "}
+                                <span className={domDelta >= 0 ? "text-emerald-400 font-mono" : "text-rose-400 font-mono"}>
+                                  ({domDelta >= 0 ? "+" : ""}{domDelta.toFixed(1)}%)
+                                </span>
+                              </div>
+                            )}
                             <div className="text-[10px] text-slate-400">
                               {isHit ? (
                                 <span className="text-emerald-400">Sorti exactement au tirage</span>
@@ -760,6 +967,47 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
                       })}
                     </div>
                   </div>
+
+                  {/* Diagnostic Causal & Rangs Pré-Tirage des Numéros Gagnants */}
+                  {combo.length > 0 && report.snapshot && (
+                    <div className="space-y-2 tabular-nums">
+                      <div className="text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                        <Fingerprint size={12} className="text-emerald-400" />
+                        Rangs Pré-Tirage des Gagnants Officiels ({report.snapshot.top18WinnerCount}/5 dans le Top 18)
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2">
+                        {combo.map((winNum: number) => {
+                          const winDetail = report.snapshot?.winnerDetails?.[winNum];
+                          if (!winDetail) return null;
+                          const catMeta = CATEGORY_META[winDetail.attribution.causalCategory];
+                          const domDelta =
+                            winDetail.attribution.algoDeltas?.[winDetail.attribution.dominantAlgo] ?? 0;
+                          return (
+                            <div
+                              key={winNum}
+                              className="p-2.5 rounded-xl bg-slate-950/60 border border-white/5 space-y-1 text-[10px]"
+                            >
+                              <div className="flex items-center justify-between font-mono">
+                                <span className="font-black text-white">Boule {winNum}</span>
+                                <span className={winDetail.preDrawRank <= 18 ? "text-emerald-400 font-bold" : "text-slate-300 font-bold"}>
+                                  #{winDetail.preDrawRank}/90
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between">
+                                <span className={catMeta.accent}>{catMeta.shortLabel}</span>
+                                <span className={`font-mono ${domDelta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                  {domDelta >= 0 ? "+" : ""}{domDelta.toFixed(1)}%
+                                </span>
+                              </div>
+                              <div className="text-slate-400 truncate">
+                                {LABELS_MAP[winDetail.attribution.dominantAlgo as AlgoKey] || winDetail.attribution.dominantAlgoLabel}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Occasions Manquées (Signaux forts non retenus) */}
                   {report.missedOpportunities.length > 0 && (

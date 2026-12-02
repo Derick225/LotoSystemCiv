@@ -26,17 +26,39 @@ export function useDnaAuditMonitor(targetDrawName?: string) {
   const [isDismissed, setIsDismissed] = useState<boolean>(false);
 
   const lastAlertedFingerprint = useRef<string>("");
+  const lastEvaluatedKeyRef = useRef<string>("");
+  const auditSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const weightsFingerprint = JSON.stringify(globalWeights || {});
+  const evalFingerprint = `${drawName}|${history?.length || 0}|${history?.[0]?.date || ""}|${weightsFingerprint}`;
 
   // Évaluation déterministe de l'ADN de référence
   const evaluateDna = useCallback(async () => {
     if (!drawName || !history || history.length === 0) {
-      setAuditReport(null);
+      auditSeqRef.current++;
+      lastEvaluatedKeyRef.current = "";
+      if (mountedRef.current) {
+        setAuditReport(null);
+        setIsEvaluating(false);
+      }
       return;
     }
 
+    const reqSeq = ++auditSeqRef.current;
     try {
-      setIsEvaluating(true);
+      if (mountedRef.current) setIsEvaluating(true);
       const report = await runSystematicDnaAudit(drawName, history, globalWeights);
+      if (!mountedRef.current || reqSeq !== auditSeqRef.current) return;
+
+      lastEvaluatedKeyRef.current = evalFingerprint;
       setAuditReport(report);
 
       // Alerte sonore et log système si un nouveau seuil critique est franchi
@@ -53,15 +75,33 @@ export function useDnaAuditMonitor(targetDrawName?: string) {
         }
       }
     } catch (err) {
-      console.warn("[USE_DNA_AUDIT_MONITOR ERROR]", err);
+      if (mountedRef.current && reqSeq === auditSeqRef.current) {
+        console.warn("[USE_DNA_AUDIT_MONITOR ERROR]", err);
+      }
     } finally {
-      setIsEvaluating(false);
+      if (mountedRef.current && reqSeq === auditSeqRef.current) {
+        setIsEvaluating(false);
+      }
     }
-  }, [drawName, history, globalWeights]);
+  }, [drawName, history, globalWeights, evalFingerprint]);
 
   useEffect(() => {
-    evaluateDna();
-  }, [evaluateDna]);
+    if (!drawName || !history || history.length === 0) {
+      auditSeqRef.current++;
+      lastEvaluatedKeyRef.current = "";
+      setAuditReport(null);
+      return;
+    }
+    if (lastEvaluatedKeyRef.current === evalFingerprint) {
+      return;
+    }
+    const debounceTimer = setTimeout(() => {
+      evaluateDna();
+    }, 300);
+    return () => {
+      clearTimeout(debounceTimer);
+    };
+  }, [evaluateDna, evalFingerprint, drawName, history]);
 
   // Réinitialiser le dismiss lors d'un changement de tirage
   useEffect(() => {

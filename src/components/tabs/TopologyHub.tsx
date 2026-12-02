@@ -87,7 +87,7 @@ export const TopologyHub: React.FC<TopologyHubProps> = ({ drawName }) => {
 
       const contentElement = document.getElementById("topology-content");
       if (contentElement) {
-        contentElement.scrollIntoView({ behavior: "smooth", block: "start" });
+        contentElement.scrollIntoView({ behavior: "auto", block: "nearest" });
       }
     };
 

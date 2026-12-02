@@ -72,7 +72,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", handleScroll);
+    window.addEventListener("scroll", handleScroll, { passive: true });
 
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);

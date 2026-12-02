@@ -107,7 +107,7 @@ export const SignalHub: React.FC = () => {
 
       const contentElement = document.getElementById("signal-content");
       if (contentElement) {
-        contentElement.scrollIntoView({ behavior: "smooth", block: "start" });
+        contentElement.scrollIntoView({ behavior: "auto", block: "nearest" });
       }
     };
 
