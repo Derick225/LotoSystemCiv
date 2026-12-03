@@ -447,7 +447,7 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                           Forêt Brute : {selectedCandidate.rawScore ?? selectedCandidate.score}%
                         </span>
                         <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 flex items-center gap-1">
-                          <Sparkles size={10} /> Tamis ADN : {selectedCandidate.dnaAffinity ?? 50}% (x{selectedCandidate.dnaMultiplier ?? 1.0})
+                          <Sparkles size={10} /> Concordance ADN : {selectedCandidate.dnaAffinity ?? 50}%
                         </span>
                         {typeof selectedCandidate.preDrawRank === "number" && (
                           <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-cyan-500/15 border border-cyan-500/35 text-cyan-200">
@@ -457,7 +457,7 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                       </div>
                     </div>
                     <h4 className="text-lg font-bold text-slate-300 mb-6">
-                      De probabilité estimée après tamisage par l'ADN Algorithmique
+                      De probabilité estimée par la Forêt de Décision &amp; l'ADN Algorithmique
                     </h4>
 
                     <div className="bg-black/30 p-6 rounded-3xl border border-white/10 backdrop-blur-md space-y-3">
@@ -471,11 +471,11 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                             ? "Ce numéro est dans le 'ventre mou' statistique. Il n'est pas sous les projecteurs, ce qui le rend moins sujet aux corrections brutales de probabilité."
                             : "Ce numéro coche toutes les cases logiques : fréquence élevée récemment, bon écart temporel et validation par les algorithmes de voisinage."}
                       </p>
-                      {selectedCandidate.isDnaBoosted && (
+                      {(selectedCandidate.dnaAffinity ?? 50) >= 65 && (
                         <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 p-3 rounded-2xl flex items-center gap-2.5">
                           <Sparkles size={16} className="text-amber-400 shrink-0" />
                           <span>
-                            <strong>Validation Tamis ADN :</strong> Amplification de +{Math.round(((selectedCandidate.dnaMultiplier ?? 1) - 1) * 100)}% due à une forte concordance avec les moteurs algorithmiques actifs du moment ({dnaSieveInfo?.dominantAlgos.slice(0, 3).join(', ') || 'Actifs'}).
+                            <strong>Alignement Génomique ({selectedCandidate.dnaAffinity}%) :</strong> Forte concordance avec les moteurs algorithmiques dominants ({dnaSieveInfo?.dominantAlgos.slice(0, 3).join(', ') || 'Actifs'}).
                           </span>
                         </div>
                       )}

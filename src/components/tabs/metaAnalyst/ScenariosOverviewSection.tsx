@@ -22,6 +22,7 @@ import {
 } from "recharts";
 import { AnimatePresence, motion } from "framer-motion";
 import type { PlatinumResult, PlatinumScenario } from "../../../types";
+import { ACTIVE_ALGO_COUNT } from "../../../shared/prediction.types";
 import { PlatinumStochasticModelCard } from "../../analysis/PlatinumStochasticModelCard";
 import { TicketXRay } from "../../TicketXRay";
 import { ScenarioCard } from "./ScenarioCard";
@@ -77,7 +78,7 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
             unifié à partir de tous les modèles disponibles.
           </p>
           <p className="text-slate-500 max-w-md text-xs leading-relaxed mb-8">
-            Astuce : Vous pouvez explorer l'autopsie génomique et le radar des 22 gènes
+            Astuce : Vous pouvez explorer l'autopsie génomique et le radar des {ACTIVE_ALGO_COUNT} gènes
             dès maintenant dans l'onglet{" "}
             <button
               onClick={onSwitchToGenome}
@@ -139,7 +140,7 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                 Dominants :{" "}
                 {result.dnaSieveInfo?.dominantAlgos?.length
                   ? result.dnaSieveInfo.dominantAlgos.slice(0, 2).join(" • ")
-                  : "22 gènes actifs"}
+                  : `${ACTIVE_ALGO_COUNT} gènes actifs`}
               </span>
             </div>
 

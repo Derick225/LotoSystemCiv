@@ -66,7 +66,11 @@ export const initiateRealPayment = async (config: PaymentConfig, request: Paymen
     const validatedConfig = parsedConfig.data;
     const validatedRequest = parsedRequest.data;
 
-    if (validatedConfig.provider === 'CINETPAY') {
+    if (validatedConfig.provider === 'CINETPAY' || validatedConfig.provider === 'WAVE') {
+        if (!validatedConfig.siteId || !validatedConfig.siteId.trim()) {
+            return { success: false, message: "Site ID CinetPay requis pour initialiser le paiement." };
+        }
+
         try {
             const cinetPay = await loadCinetPay();
             
@@ -82,7 +86,7 @@ export const initiateRealPayment = async (config: PaymentConfig, request: Paymen
                     transaction_id: validatedRequest.transactionId,
                     amount: validatedRequest.amount,
                     currency: validatedRequest.currency,
-                    channels: 'ALL',
+                    channels: validatedConfig.provider === 'WAVE' ? 'WALLET' : 'ALL',
                     description: validatedRequest.description,
                     customer_name: validatedRequest.customerName,
                     customer_surname: "",
@@ -118,18 +122,27 @@ export const initiateRealPayment = async (config: PaymentConfig, request: Paymen
             return { success: false, message: "Erreur chargement CinetPay" };
         }
     }
+
+    if (validatedConfig.provider === 'STRIPE') {
+        return {
+            success: false,
+            message: "Le paiement par carte Stripe doit être initialisé via une session serveur sécurisée."
+        };
+    }
     
-    // Fallback / Simulation for other providers or if config missing
-    console.error("Provider not implemented or config missing.");
     return { success: false, message: "Configuration de paiement manquante ou fournisseur non supporté." };
 };
 
 export const verifyTransaction = async (transactionId: string): Promise<boolean> => {
+    if (!transactionId || !transactionId.trim()) {
+        return false;
+    }
+
     const { data, error } = await supabase
         .from('transactions')
         .select('status')
-        .eq('id', transactionId)
-        .single();
+        .eq('transaction_id', transactionId.trim())
+        .maybeSingle();
         
     if (error || !data) {
         console.error("Erreur lors de la vérification de la transaction:", error);

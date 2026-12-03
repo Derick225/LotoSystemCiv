@@ -1,7 +1,7 @@
-import type { AlgoWeights, DrawResult } from '../../types';
+import { AlgoWeights, DrawResult } from '../../types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { drawHasMachineNumbers } from '../../config/networks';
-import { getDefaultWeights } from './weightsManager';
+import { DOMAIN_SIZE } from '../workers/sharedOptimizerCore';
 import {
   createMicroDnaContext,
   computeCompositeRanksFromMicroDnaContext,
@@ -14,266 +14,275 @@ import {
   type NumberDnaAttribution,
   type PredictionDnaAuditLog,
 } from './dnaAuditLogService';
-import { DOMAIN_SIZE } from '../workers/sharedOptimizerCore';
 
-export interface ForensicPreDrawNumberDetail {
+export interface ForensicBallDetail {
   number: number;
   preDrawRank: number;
-  compositeScore: number;
   attribution: NumberDnaAttribution;
 }
 
 export interface ForensicEntrySnapshot {
   entryId: string;
-  traceability: 'LOG_PRE_TIRAGE' | 'CAUSAL_ANTE_TIRAGE';
-  hasMachine: boolean;
-  predictedDetails: Record<number, ForensicPreDrawNumberDetail>;
-  winnerDetails: Record<number, ForensicPreDrawNumberDetail>;
+  traceability: 'LOG_PRE_TIRAGE' | 'RECONSTITUTION_CAUSALE';
+  dominantDriverLabel: string | null;
   meanPredictedRank: number | null;
   meanWinnerRank: number | null;
-  top18PredictedCount: number;
   top18WinnerCount: number;
-  dominantDriverLabel: string | null;
+  predictedDetails: Record<number, ForensicBallDetail>;
+  winnerDetails: Record<number, ForensicBallDetail>;
 }
 
 export interface ForensicSnapshotQuery {
   entryId: string;
   predictedNumbers: number[];
   targetDraw?: DrawResult | null;
-  dateHint?: string;
   weightsOverride?: AlgoWeights | Record<string, number> | null;
+  dateHint?: string;
 }
 
-const findDrawIndexInHistory = (
+const findDrawIndex = (
   pureHistory: DrawResult[],
   targetDraw?: DrawResult | null,
   dateHint?: string
 ): number => {
   if (pureHistory.length === 0) return -1;
+
   if (targetDraw) {
-    const byIdOrCombo = pureHistory.findIndex(
+    const idx = pureHistory.findIndex(
       (d) =>
         (targetDraw.id && d.id === targetDraw.id) ||
         (d.date === targetDraw.date &&
-          Array.isArray(targetDraw.gagnants) &&
           d.gagnants.length === targetDraw.gagnants.length &&
+          d.gagnants.every((g, i) => g === targetDraw.gagnants[i])) ||
+        (d.gagnants.length === targetDraw.gagnants.length &&
           d.gagnants.every((g, i) => g === targetDraw.gagnants[i]))
     );
-    if (byIdOrCombo >= 0) return byIdOrCombo;
+    if (idx >= 0) return idx;
   }
+
   if (dateHint) {
-    const cleanHint = dateHint.trim();
-    const byDate = pureHistory.findIndex((d) => d.date === cleanHint);
-    if (byDate >= 0) return byDate;
+    const hintPrefix = dateHint.slice(0, 10);
+    const idx = pureHistory.findIndex(
+      (d) => d.date === dateHint || (hintPrefix.length === 10 && d.date.startsWith(hintPrefix))
+    );
+    if (idx >= 0) return idx;
   }
+
   return -1;
 };
 
-/**
- * Construit de manière strictement causale et déterministe les rangs pré-tirage (#1..90)
- * et les attributions ADN pour une liste d'entrées de journaux forensiques (mémoïsant par tranche d'historique).
- */
+const computeTop18Cutoff = (): number => Math.round(DOMAIN_SIZE * 0.2);
+
 export const buildForensicSnapshotsMap = (
   drawName: string,
-  rawHistory: DrawResult[],
+  history: DrawResult[],
   defaultWeights: AlgoWeights,
   queries: ForensicSnapshotQuery[],
   storedDnaLogs: PredictionDnaAuditLog[] = []
 ): Record<string, ForensicEntrySnapshot> => {
-  const pureHistory = purifyHistoryForDraw(drawName, rawHistory);
-  const allowMachineByDraw = drawHasMachineNumbers(drawName || undefined, pureHistory);
+  const result: Record<string, ForensicEntrySnapshot> = {};
+  if (!Array.isArray(queries) || queries.length === 0) return result;
 
-  interface CachedSlice {
-    antecedent: DrawResult[];
-    ctx: PrecomputedMicroDnaContext;
-    ranks: Record<number, { rank: number; compositeScore: number }>;
-    effectiveWeights: AlgoWeights;
-    hasMachine: boolean;
-  }
-  const sliceCache = new Map<string, CachedSlice>();
+  const pureHistory = purifyHistoryForDraw(drawName, history);
+  const ctxCache = new Map<number, PrecomputedMicroDnaContext>();
+  const ranksCache = new Map<
+    string,
+    Record<number, { rank: number; compositeScore: number }>
+  >();
 
-  const getSliceContext = (
-    drawIdx: number,
-    weightsInput?: AlgoWeights | Record<string, number> | null
-  ): CachedSlice => {
-    const rawW =
-      weightsInput && Object.keys(weightsInput).length > 0
-        ? (weightsInput as AlgoWeights)
-        : defaultWeights && Object.keys(defaultWeights).length > 0
-        ? defaultWeights
-        : getDefaultWeights();
-    const weightSig = Object.keys(rawW)
-      .sort()
-      .map((k) => `${k}:${Number((rawW as Record<string, number>)[k] ?? 0).toFixed(4)}`)
-      .join('|');
-    const cacheKey = `${drawIdx}_${weightSig}`;
-    const existing = sliceCache.get(cacheKey);
-    if (existing) return existing;
-
-    const antecedent = drawIdx >= 0 ? pureHistory.slice(drawIdx + 1) : pureHistory;
-    const ctx = createMicroDnaContext(drawName, antecedent);
-    const hasMachine = allowMachineByDraw && ctx.hasMachine;
-    const effectiveWeights = prepareEffectiveNormalizedWeights(rawW, hasMachine);
-    const ranks = computeCompositeRanksFromMicroDnaContext(
-      { ...ctx, hasMachine },
-      effectiveWeights as Record<string, number>
-    );
-    const computed: CachedSlice = {
-      antecedent,
-      ctx: { ...ctx, hasMachine },
-      ranks,
-      effectiveWeights,
-      hasMachine,
-    };
-    sliceCache.set(cacheKey, computed);
-    return computed;
+  const getContextForOffset = (offset: number): PrecomputedMicroDnaContext => {
+    const cached = ctxCache.get(offset);
+    if (cached) return cached;
+    const antecedentHistory =
+      offset >= 0 && offset < pureHistory.length
+        ? pureHistory.slice(offset)
+        : pureHistory;
+    const ctx = createMicroDnaContext(drawName, antecedentHistory);
+    ctxCache.set(offset, ctx);
+    return ctx;
   };
 
-  const out: Record<string, ForensicEntrySnapshot> = {};
+  const getRanksForKey = (
+    offset: number,
+    ctx: PrecomputedMicroDnaContext,
+    effectiveWeights: AlgoWeights
+  ): Record<number, { rank: number; compositeScore: number }> => {
+    const weightSig = Object.entries(effectiveWeights)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([k, v]) => `${k}:${Number(v || 0).toFixed(5)}`)
+      .join('|');
+    const cacheKey = `${offset}::${weightSig}`;
+    const cached = ranksCache.get(cacheKey);
+    if (cached) return cached;
+    const ranks = computeCompositeRanksFromMicroDnaContext(
+      ctx,
+      effectiveWeights as Record<string, number>
+    );
+    ranksCache.set(cacheKey, ranks);
+    return ranks;
+  };
 
-  for (const q of queries) {
-    const drawIdx = findDrawIndexInHistory(pureHistory, q.targetDraw, q.dateHint);
-    const resolvedDraw =
-      q.targetDraw || (drawIdx >= 0 ? pureHistory[drawIdx] : null);
-    const matchedLog = resolvedDraw
-      ? findMatchingAuditLogForDraw(storedDnaLogs, resolvedDraw)
-      : null;
+  const top18Limit = computeTop18Cutoff();
 
-    const slice = getSliceContext(
-      drawIdx,
-      q.weightsOverride || matchedLog?.activeWeights
+  for (const query of queries) {
+    if (!query || !query.entryId) continue;
+
+    const drawIndex = findDrawIndex(pureHistory, query.targetDraw, query.dateHint);
+    const antecedentOffset = drawIndex >= 0 ? drawIndex + 1 : 0;
+    const ctx = getContextForOffset(antecedentOffset);
+    const antecedentHistory = ctx.drawHistory;
+
+    const matchingLog =
+      (query.targetDraw
+        ? findMatchingAuditLogForDraw(storedDnaLogs, query.targetDraw)
+        : null) ||
+      storedDnaLogs.find((l) => l.predictionId === query.entryId) ||
+      null;
+
+    const traceability: ForensicEntrySnapshot['traceability'] = matchingLog
+      ? 'LOG_PRE_TIRAGE'
+      : 'RECONSTITUTION_CAUSALE';
+
+    const effectiveHasMachine =
+      ctx.hasMachine && drawHasMachineNumbers(drawName, antecedentHistory);
+    const effectiveWeights = prepareEffectiveNormalizedWeights(
+      (query.weightsOverride as AlgoWeights | undefined) ||
+        matchingLog?.activeWeights ||
+        defaultWeights,
+      effectiveHasMachine
+    );
+    const ranks = getRanksForKey(antecedentOffset, ctx, effectiveWeights);
+
+    const matchedDraw = drawIndex >= 0 ? pureHistory[drawIndex] : query.targetDraw;
+    const machineContext = {
+      currentMachine: matchedDraw?.machine,
+      prevMachine: antecedentHistory[0]?.machine,
+    };
+
+    const validPredicted = (query.predictedNumbers || []).filter(
+      (n) => Number.isFinite(n) && n >= 1 && n <= DOMAIN_SIZE
     );
 
-    const predictedUnique = Array.from(
-      new Set(
-        (q.predictedNumbers || []).filter(
-          (n) => Number.isFinite(n) && n >= 1 && n <= DOMAIN_SIZE
-        )
-      )
-    );
-    const winnersUnique = Array.from(
-      new Set(
-        (resolvedDraw?.gagnants || []).filter(
-          (n) => Number.isFinite(n) && n >= 1 && n <= DOMAIN_SIZE
-        )
-      )
-    );
+    const predictedDetails: Record<number, ForensicBallDetail> = {};
+    const predictedRankValues: number[] = [];
+    const driverCounts = new Map<string, number>();
 
-    const machineContext = resolvedDraw
-      ? {
-          currentMachine: resolvedDraw.machine,
-          prevMachine: slice.antecedent[0]?.machine,
-        }
-      : undefined;
-
-    const predictedDetails: Record<number, ForensicPreDrawNumberDetail> = {};
-    let predRankSum = 0;
-    let top18PredictedCount = 0;
-    const driverFreq: Record<string, number> = {};
-
-    predictedUnique.forEach((num, idx) => {
+    validPredicted.forEach((num, idx) => {
       const attr = qualifyNumberDna(
         num,
         drawName,
-        slice.antecedent,
-        slice.effectiveWeights,
-        predictedUnique,
+        antecedentHistory,
+        effectiveWeights,
+        validPredicted,
         idx + 1,
-        slice.ctx,
-        slice.ranks,
+        ctx,
+        ranks,
         machineContext
       );
-      const rankInfo = slice.ranks[num] || {
-        rank: attr.preDrawRank ?? DOMAIN_SIZE,
-        compositeScore: attr.compositeScore ?? attr.predictedScore,
-      };
+      const preDrawRank = attr.preDrawRank ?? ranks[num]?.rank ?? DOMAIN_SIZE;
       predictedDetails[num] = {
         number: num,
-        preDrawRank: rankInfo.rank,
-        compositeScore: rankInfo.compositeScore,
+        preDrawRank,
         attribution: attr,
       };
-      predRankSum += rankInfo.rank;
-      if (rankInfo.rank <= 18) top18PredictedCount++;
+      predictedRankValues.push(preDrawRank);
       if (attr.dominantAlgoLabel) {
-        driverFreq[attr.dominantAlgoLabel] =
-          (driverFreq[attr.dominantAlgoLabel] || 0) + 1;
+        driverCounts.set(
+          attr.dominantAlgoLabel,
+          (driverCounts.get(attr.dominantAlgoLabel) || 0) + 1
+        );
       }
     });
 
-    const winnerDetails: Record<number, ForensicPreDrawNumberDetail> = {};
-    let winnerRankSum = 0;
-    let top18WinnerCount = 0;
-    let hasReconciledLogAttribution = false;
+    const winners = Array.isArray(query.targetDraw?.gagnants)
+      ? query.targetDraw!.gagnants.filter(
+          (n) => Number.isFinite(n) && n >= 1 && n <= DOMAIN_SIZE
+        )
+      : [];
 
-    winnersUnique.forEach((num, idx) => {
-      const storedAttr = matchedLog?.winningNumbersAttribution?.[num];
-      if (storedAttr && typeof storedAttr.preDrawRank === 'number') {
-        hasReconciledLogAttribution = true;
-        winnerDetails[num] = {
-          number: num,
-          preDrawRank: storedAttr.preDrawRank,
-          compositeScore:
-            storedAttr.compositeScore ?? slice.ranks[num]?.compositeScore ?? 0,
-          attribution: storedAttr,
-        };
-        winnerRankSum += storedAttr.preDrawRank;
-        if (storedAttr.preDrawRank <= 18) top18WinnerCount++;
-      } else {
-        const attr = qualifyNumberDna(
-          num,
-          drawName,
-          slice.antecedent,
-          slice.effectiveWeights,
-          predictedUnique,
-          idx + 1,
-          slice.ctx,
-          slice.ranks,
-          machineContext
+    const winnerDetails: Record<number, ForensicBallDetail> = {};
+    const winnerRankValues: number[] = [];
+    let top18WinnerCount = 0;
+
+    winners.forEach((gn, idx) => {
+      const loggedAttr = matchingLog?.winningNumbersAttribution?.[gn];
+      const hasCompleteLoggedAttr =
+        !!loggedAttr &&
+        typeof loggedAttr.preDrawRank === 'number' &&
+        !!loggedAttr.algoDeltas &&
+        Boolean(loggedAttr.causalCategory);
+
+      const attr = hasCompleteLoggedAttr
+        ? loggedAttr!
+        : qualifyNumberDna(
+            gn,
+            drawName,
+            antecedentHistory,
+            effectiveWeights,
+            validPredicted,
+            idx + 1,
+            ctx,
+            ranks,
+            machineContext
+          );
+      const preDrawRank = attr.preDrawRank ?? ranks[gn]?.rank ?? DOMAIN_SIZE;
+      winnerDetails[gn] = {
+        number: gn,
+        preDrawRank,
+        attribution: attr,
+      };
+      winnerRankValues.push(preDrawRank);
+      if (preDrawRank <= top18Limit) {
+        top18WinnerCount++;
+      }
+      if (predictedRankValues.length === 0 && attr.dominantAlgoLabel) {
+        driverCounts.set(
+          attr.dominantAlgoLabel,
+          (driverCounts.get(attr.dominantAlgoLabel) || 0) + 1
         );
-        const rankInfo = slice.ranks[num] || {
-          rank: attr.preDrawRank ?? DOMAIN_SIZE,
-          compositeScore: attr.compositeScore ?? attr.predictedScore,
-        };
-        winnerDetails[num] = {
-          number: num,
-          preDrawRank: rankInfo.rank,
-          compositeScore: rankInfo.compositeScore,
-          attribution: attr,
-        };
-        winnerRankSum += rankInfo.rank;
-        if (rankInfo.rank <= 18) top18WinnerCount++;
       }
     });
 
     let dominantDriverLabel: string | null = null;
-    let maxDriverCnt = 0;
-    for (const [label, cnt] of Object.entries(driverFreq)) {
-      if (cnt > maxDriverCnt) {
-        maxDriverCnt = cnt;
+    let bestDriverCount = 0;
+    driverCounts.forEach((count, label) => {
+      if (count > bestDriverCount) {
+        bestDriverCount = count;
         dominantDriverLabel = label;
       }
-    }
+    });
 
-    out[q.entryId] = {
-      entryId: q.entryId,
-      traceability: hasReconciledLogAttribution ? 'LOG_PRE_TIRAGE' : 'CAUSAL_ANTE_TIRAGE',
-      hasMachine: slice.hasMachine,
+    const meanPredictedRank =
+      predictedRankValues.length > 0
+        ? Number(
+            (
+              predictedRankValues.reduce((sum, r) => sum + r, 0) /
+              predictedRankValues.length
+            ).toFixed(1)
+          )
+        : null;
+
+    const meanWinnerRank =
+      winnerRankValues.length > 0
+        ? Number(
+            (
+              winnerRankValues.reduce((sum, r) => sum + r, 0) /
+              winnerRankValues.length
+            ).toFixed(1)
+          )
+        : null;
+
+    result[query.entryId] = {
+      entryId: query.entryId,
+      traceability,
+      dominantDriverLabel,
+      meanPredictedRank,
+      meanWinnerRank,
+      top18WinnerCount,
       predictedDetails,
       winnerDetails,
-      meanPredictedRank:
-        predictedUnique.length > 0
-          ? Number((predRankSum / predictedUnique.length).toFixed(1))
-          : null,
-      meanWinnerRank:
-        winnersUnique.length > 0
-          ? Number((winnerRankSum / winnersUnique.length).toFixed(1))
-          : null,
-      top18PredictedCount,
-      top18WinnerCount,
-      dominantDriverLabel,
     };
   }
 
-  return out;
+  return result;
 };

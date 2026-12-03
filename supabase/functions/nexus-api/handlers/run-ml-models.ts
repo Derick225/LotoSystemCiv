@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts";
 import { DrawResult } from "../../_shared/types.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { requireEdgeSession } from "../../_shared/auth.ts";
 
 const MLRequestSchema = z.object({
   model: z.enum(['aco', 'genetic', 'forest']),
@@ -275,6 +275,11 @@ export async function handleRunMlModels(req: Request, reqBody?: any): Promise<Re
     return new Response('ok', { headers: corsHeaders });
   }
 
+  const auth = await requireEdgeSession(req, corsHeaders, { allowServiceRole: true });
+  if (!auth.ok) {
+    return auth.response;
+  }
+
   try {
     const body = reqBody || await req.json();
     const validation = MLRequestSchema.safeParse(body);
@@ -293,12 +298,7 @@ export async function handleRunMlModels(req: Request, reqBody?: any): Promise<Re
         if (!drawName) {
             throw new Error("L'historique ou le drawName doit être fourni");
         }
-        const supabaseUrl = Deno.env.get('SUPABASE_URL');
-        const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-        if (!supabaseUrl || !supabaseKey) throw new Error("Config Supabase manquante");
-        
-        const supabase = createClient(supabaseUrl, supabaseKey);
-        const { data, error } = await supabase
+        const { data, error } = await auth.supabase
             .from('draw_results')
             .select('*')
             .eq('draw_name', drawName)

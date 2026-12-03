@@ -1,14 +1,20 @@
-import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
-import { GoogleGenAI } from "npm:@google/genai";
-
-const corsHeaders = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
-};
+import { GoogleGenAI } from "genai";
+import { corsHeaders } from "../../_shared/cors.ts";
+import { requireEdgeSession } from "../../_shared/auth.ts";
+import {
+  CANONICAL_ALGO_KEYS,
+  CANONICAL_ALGO_METADATA,
+  normalizeCanonicalWeights,
+} from "../../_shared/algo-keys.ts";
 
 export async function handleHybridPrediction(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders });
+  }
+
+  const auth = await requireEdgeSession(req, corsHeaders, { allowServiceRole: true });
+  if (!auth.ok) {
+    return auth.response;
   }
 
   try {
@@ -35,8 +41,16 @@ export async function handleHybridPrediction(req: Request, reqBody?: any): Promi
 
     const ai = new GoogleGenAI({ apiKey });
 
+    const channelListPrompt = CANONICAL_ALGO_METADATA.map(
+      (meta, idx) => `${idx + 1}. ${meta.key} (${meta.description})`
+    ).join('\n');
+
+    const schemaWeightProperties = Object.fromEntries(
+      CANONICAL_ALGO_KEYS.map((key) => [key, { type: "NUMBER" }])
+    );
+
     // --- CONSIGNES STRICTES DE NON-INVENTION DES MÉTRIQUES ---
-    const prompt = `En tant qu'expert en stochastique appliquée, théorie de la mesure et cybernétique pour les loteries 5/90 (notamment ${drawName}), votre rôle est de configurer optimalement les poids de notre ensemble d'algorithmes mathématiques de prédiction.
+    const prompt = `En tant qu'expert en stochastique appliquée, théorie de la mesure et cybernétique pour les loteries 5/90 (notamment ${drawName}), votre rôle est de configurer optimalement les poids de notre ensemble de ${CANONICAL_ALGO_KEYS.length} algorithmes mathématiques de prédiction.
 
 Données du tirage actuel (CALCULÉES EMPIRIQUEMENT PAR LE CŒUR STATISTIQUE LOCAL) :
 - Jeu : ${drawName}
@@ -47,36 +61,15 @@ Données du tirage actuel (CALCULÉES EMPIRIQUEMENT PAR LE CŒUR STATISTIQUE LOC
 Historique récent (les 15 derniers tirages réels) :
 ${JSON.stringify(history.slice(0, 15).map((h: any) => ({ date: h.date, gagnants: h.gagnants })), null, 2)}
 
-Liste EXHAUSTIVE des 20 canaux ACTIFS de l'ensemble pour lesquels vous devez attribuer des poids relatifs continus (de 0.1 à 10.0). Cette liste est la source de vérité du moteur : vous devez fournir un poids pour CHACUN, sans en omettre ni en inventer :
-1. frequency (analyse classique de fréquence de sortie)
-2. gap (analyse d'écarts de sortie)
-3. spectral (transformation de Fourier spectrale)
-4. markov (chaînes de transition markoviennes de premier ordre)
-5. bayes (loi bayésienne de probabilités a posteriori)
-6. momentum (vitesse locale de sortie)
-7. affinity (indices d'affinités de co-occurrence de paires)
-8. spatial (topologie et géométrie des numéros sur la grille)
-9. temporal (processus de Hawkes spatio-temporel)
-10. fractal (analyse multi-fractale des séries de tirages)
-11. shadow (lissage topologique gaussien du spillover des derniers gagnants)
-12. network (lift moyen continu de co-occurrence sur le graphe d'affinités réelles)
-13. echo_state (réseau à état d'écho de réservoir)
-14. derived_neighbor (corrélation par voisinage dérivé)
-15. gap_cadence (rythme et cadence harmonique des écarts)
-16. gap_trend (tendance de dérive locale, lissage de Holt niveau + tendance)
-17. isolation_anomaly (fusion à variance inverse des scores d'anomalie et d'écart)
-18. gap_band_sequence (chaînes de Markov sur les tranches d'écarts)
-19. machine_transfer (carry-over cinématique du plateau Machine vers les Gagnants ; le moteur annule ce canal de lui-même sur les tirages sans numéros machine)
-20. inter_draw_resonance (flux inter-tirages à familles étanches : transitions markoviennes d'ordre 1 et 2, persistance carry-over modulée par Hurst, résonance harmonique miroir / complément 91)
-
-Quatre canaux retirés de l'ensemble actif (gap_sequence, gap_pattern, sequence_pattern, inter_monthly_resonance) subsistent dans le code pour l'audit et l'affichage, mais leurs poids sont forcés à zéro par le moteur : ne les mentionnez pas et ne leur attribuez aucun poids.
+Liste EXHAUSTIVE des ${CANONICAL_ALGO_KEYS.length} canaux ACTIFS de l'ensemble pour lesquels vous devez attribuer des poids relatifs continus (de 0.1 à 10.0). Cette liste est la source de vérité du moteur : vous devez fournir un poids pour CHACUN des ${CANONICAL_ALGO_KEYS.length} canaux, sans en omettre ni en inventer :
+${channelListPrompt}
 
 DIRECTIVES DE QUANTIFICATION ET DE NARRATION (NON NÉGOCIABLES) :
 1. RIGUEUR DES MÉTRIQUES : Le champ 'rationale' et 'strategicAdvice' doivent s'appuyer UNIQUEMENT et EXCLUSIVEMENT sur les indicateurs chiffrés locaux fournis ci-dessus (Exposant de Hurst, Entropie de Shannon). Il vous est STRICTEMENT INTERDIT d'inventer, d'estimer ou d'halluciner d'autres métriques spéculatives non calculées par notre moteur.
-2. CONTINUITÉ ET CYBERNÉTIQUE : Ajustez les poids de façon différentiable et continue. Si l'exposant de Hurst est bas (H < 0.5, régime anti-persistant), augmentez les poids des algorithmes de transition (markov, bayes, shadow, fractal) et réduisez la fréquence linéaire. Si Hurst est élevé (H > 0.5, régime persistant), favorisez la tendance et la cadence (gap_trend, gap_cadence, frequency, momentum).
+2. CONTINUITÉ ET CYBERNÉTIQUE : Ajustez les poids de façon différentiable et continue. Si l'exposant de Hurst est bas (H < 0.5, régime anti-persistant), augmentez les poids des algorithmes de transition et d'équilibre (markov, bayes, shadow, fractal, gap_sequence, gap_pattern) et réduisez la fréquence linéaire. Si Hurst est élevé (H > 0.5, régime persistant), favorisez la tendance et la cadence (gap_trend, gap_cadence, frequency, momentum, inter_monthly_resonance).
 3. EXPLICATION SCIENTIFIQUE : Évitez toute métaphore ésotérique, jargon marketing ou discours flou. Utilisez un ton académique, rigoureux et précis centré sur la dynamique des systèmes chaotiques et les transitions de phase stochastiques.
 
-Générez la meilleure configuration de poids dans le schéma JSON spécifié.`;
+Générez la meilleure configuration des ${CANONICAL_ALGO_KEYS.length} poids dans le schéma JSON spécifié.`;
 
     const response = await ai.models.generateContent({
       model: "gemini-3.5-flash",
@@ -88,34 +81,8 @@ Générez la meilleure configuration de poids dans le schéma JSON spécifié.`;
           properties: {
             weights: {
               type: "OBJECT",
-              properties: {
-                frequency: { type: "NUMBER" },
-                gap: { type: "NUMBER" },
-                spectral: { type: "NUMBER" },
-                markov: { type: "NUMBER" },
-                bayes: { type: "NUMBER" },
-                momentum: { type: "NUMBER" },
-                affinity: { type: "NUMBER" },
-                spatial: { type: "NUMBER" },
-                temporal: { type: "NUMBER" },
-                fractal: { type: "NUMBER" },
-                shadow: { type: "NUMBER" },
-                network: { type: "NUMBER" },
-                echo_state: { type: "NUMBER" },
-                derived_neighbor: { type: "NUMBER" },
-                gap_cadence: { type: "NUMBER" },
-                gap_trend: { type: "NUMBER" },
-                isolation_anomaly: { type: "NUMBER" },
-                gap_band_sequence: { type: "NUMBER" },
-                machine_transfer: { type: "NUMBER" },
-                inter_draw_resonance: { type: "NUMBER" }
-              },
-              required: [
-                "frequency", "gap", "spectral", "markov", "bayes", "momentum", "affinity",
-                "spatial", "temporal", "fractal", "shadow", "network", "echo_state",
-                "derived_neighbor", "gap_cadence", "gap_trend", "isolation_anomaly",
-                "gap_band_sequence", "machine_transfer", "inter_draw_resonance"
-              ]
+              properties: schemaWeightProperties,
+              required: [...CANONICAL_ALGO_KEYS]
             },
             rationale: { type: "STRING" },
             confidence: { type: "NUMBER" },
@@ -132,6 +99,7 @@ Générez la meilleure configuration de poids dans le schéma JSON spécifié.`;
     }
 
     const parsedData = JSON.parse(responseText.trim());
+    parsedData.weights = normalizeCanonicalWeights(parsedData.weights);
 
     return new Response(JSON.stringify(parsedData), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }

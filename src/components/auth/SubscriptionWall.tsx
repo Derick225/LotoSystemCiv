@@ -27,26 +27,35 @@ export const SubscriptionWall: React.FC<SubscriptionWallProps> = ({
   const [selectedProvider, setSelectedProvider] = useState<
     "ORANGE" | "MTN" | "WAVE" | null
   >(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const handlePayment = async (provider: "ORANGE" | "MTN" | "WAVE") => {
     setLoading(true);
     setSelectedProvider(provider);
+    setErrorMessage(null);
     audioEngine.play("click");
 
     try {
-      const success = await processMobileMoneyPayment(userId, provider);
-      if (success) {
+      const result = await processMobileMoneyPayment(userId, provider);
+      if (result.success) {
         audioEngine.play("success");
-        showToast("Paiement validé ! Accès débloqué pour 30 jours.", "success");
-        setTimeout(() => {
+        showToast(result.message, "success");
+        if (!result.paymentUrl) {
           onPaymentSuccess();
-        }, 1000);
+        }
       } else {
         audioEngine.play("error");
-        showToast("Échec de la transaction. Réessayez.", "error");
+        setErrorMessage(result.message);
+        showToast(result.message, "error");
       }
-    } catch (e) {
-      showToast("Erreur de connexion.", "error");
+    } catch (e: unknown) {
+      audioEngine.play("error");
+      const message =
+        e instanceof Error && e.message
+          ? e.message
+          : "Erreur de connexion au service de paiement.";
+      setErrorMessage(message);
+      showToast(message, "error");
     } finally {
       setLoading(false);
       setSelectedProvider(null);
@@ -102,6 +111,15 @@ export const SubscriptionWall: React.FC<SubscriptionWallProps> = ({
           </div>
         </div>
 
+        {errorMessage && (
+          <div
+            role="alert"
+            className="mb-4 px-4 py-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-semibold text-left"
+          >
+            {errorMessage}
+          </div>
+        )}
+
         <div className="space-y-3">
           <button
             onClick={() => handlePayment("ORANGE")}
@@ -143,7 +161,7 @@ export const SubscriptionWall: React.FC<SubscriptionWallProps> = ({
 
         <button
           onClick={onLogout}
-          className="mt-8 text-xs font-bold text-slate-500 hover:text-white flex items-center justify-center gap-2 transition-colors"
+          className="mt-8 mx-auto text-xs font-bold text-slate-500 hover:text-white flex items-center justify-center gap-2 transition-colors"
         >
           <LogOut size={12} /> Se déconnecter
         </button>
