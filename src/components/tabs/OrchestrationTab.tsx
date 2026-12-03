@@ -360,7 +360,7 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
           }
           const [res, mim] = await Promise.all([
             getFullOrchestrationAnalysis(drawName, validHistory, globalWeights), // Passage des poids ADN
-            Promise.resolve(analyzeShortTermMimicry(validHistory, drawName)),
+            Promise.resolve(analyzeShortTermMimicry(validHistory)),
           ]);
 
           if (isMounted.current) {

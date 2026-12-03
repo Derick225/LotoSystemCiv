@@ -32,10 +32,7 @@ export function fnv1a64To53(bytes: ArrayLike<number>): number {
  * Hash FNV-1a sur tous les éléments de contexte du tirage (date, nom, gagnants, machine, id)
  * en normalisant les nombres pour éviter les collisions de contenu équivalent.
  */
-export function deriveSeedFromHistory(
-  history: ReadonlyArray<SeedableDraw>,
-  includeMachine: boolean = true
-): number {
+export function deriveSeedFromHistory(history: ReadonlyArray<SeedableDraw>): number {
   if (!history || history.length === 0) return 0;
 
   const normalizeNumbers = (values: Array<number | string> | null | undefined): number[] =>
@@ -59,7 +56,7 @@ export function deriveSeedFromHistory(
     for (const n of numbers) bytes.push(n);
     bytes.push(0xfe);
 
-    const machine = includeMachine ? normalizeNumbers(draw.machine ?? []) : [];
+    const machine = normalizeNumbers(draw.machine ?? []);
     for (const n of machine) bytes.push(n);
     bytes.push(0xfd);
 

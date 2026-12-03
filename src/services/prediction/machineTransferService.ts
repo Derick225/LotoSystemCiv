@@ -1,14 +1,7 @@
 import { DrawResult } from '../../types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { extractDrawNumbers } from './featureExtractor';
-import { isDrawWithoutMachine, drawHasMachineNumbers } from '../../constants';
-import { getMirrorNumber } from '../../config/networks';
-import { DEFAULT_ALGO_WEIGHTS } from '../../shared/prediction.types';
-import {
-  createMicroDnaContext,
-  computeCompositeRanksFromMicroDnaContext,
-} from './microDnaService';
-import { DOMAIN_SIZE, DRAW_SIZE, P0_5_90 } from '../workers/sharedOptimizerCore';
+import { isDrawWithoutMachine } from '../../constants';
 
 export interface MachineCandidate {
   number: number;
@@ -19,7 +12,6 @@ export interface MachineCandidate {
   historicalLags: number[];
   averageLag: number;
   confidenceScore: number; // 0 - 100
-  preDrawRank?: number; // Rang pré-tirage unifié (#r / 90)
   recommendationTag: 'CANDIDAT MAJEUR' | 'RÉSONANCE FORTE' | 'SURVEILLANCE' | 'MIROIR MACHINE';
 }
 
@@ -44,18 +36,15 @@ export interface MachineTransferReport {
   diagnosticRemark: string;
 }
 
-// Probabilité combinatoire exacte sous hypothèse nulle qu'au moins 1 des 5 numéros Machine
-// ressorte parmi les 5 Gagnants suivants : 1 - C(85,5)/C(90,5) ≈ 0.2528 (25.3%)
-const NULL_DIRECT_TRANSFER_HIT_RATE =
-  100.0 *
-  (1.0 -
-    ((85 / 90) * (84 / 89) * (83 / 88) * (82 / 87) * (81 / 86)));
+const getMirrorNumber = (n: number): number => {
+  if (n < 10) return n * 10 <= 90 ? n * 10 : n;
+  const s = String(n);
+  const rev = Number(s.split('').reverse().join(''));
+  return !isNaN(rev) && rev >= 1 && rev <= 90 ? rev : n;
+};
 
 /**
- * Moteur d'Analyse du Transfert Machine -> Gagnants
- * - Isolation stricte par tirage (`purifyHistoryForDraw`)
- * - Masquage canonique (`isDrawWithoutMachine` + `drawHasMachineNumbers`)
- * - Enrichissement par le rang pré-tirage unifié 90x25 (#r / 90)
+ * Moteur d'Analyse du Transfert Machine -> Gagnants (Zero Magic Numbers)
  */
 export const calculateMachineTransferReport = (
   drawName: string,
@@ -96,41 +85,35 @@ export const calculateMachineTransferReport = (
     };
   }
 
-  const hasValidMachineSupport = drawHasMachineNumbers(drawName, history);
+  // Vérification de la présence effective de numéros machine
   let drawsWithMachine = 0;
-  if (hasValidMachineSupport) {
-    for (let i = 0; i < totalDraws; i++) {
-      const { machine } = extractDrawNumbers(history[i]);
-      if (machine.length > 0) drawsWithMachine++;
-    }
-  }
-
-  if (!hasValidMachineSupport || drawsWithMachine < 2 || totalDraws < 2) {
-    return {
-      drawName,
-      totalDrawsWithMachine: hasValidMachineSupport ? drawsWithMachine : 0,
-      directTransferRate: 0,
-      meanTransfersPerDraw: 0,
-      hasMachineData: false,
-      latestMachineNumbers: [],
-      topHistoricalTransfers: [],
-      activeSieveCandidates: [],
-      crossAffinityMatrix: [],
-      lagDistribution: { lag1: 0, lag2: 0, lag3: 0, lag4Plus: 0 },
-      diagnosticRemark: `Le tirage ${drawName} ne comporte pas encore assez de plateaux Machine exploitables dans son historique.`,
-    };
+  for (let i = 0; i < totalDraws; i++) {
+    const { machine } = extractDrawNumbers(history[i]);
+    if (machine.length > 0) drawsWithMachine++;
   }
 
   const latestDraw = history[0];
   const latestMachine = latestDraw ? extractDrawNumbers(latestDraw).machine : [];
 
-  // Rangs pré-tirage unifiés (#r / 90) issus de la matrice causale 90x25
-  const microCtx = createMicroDnaContext(drawName, history);
-  const compositeRanks = computeCompositeRanksFromMicroDnaContext(microCtx, DEFAULT_ALGO_WEIGHTS);
+  if (drawsWithMachine < 3) {
+    return {
+      drawName,
+      totalDrawsWithMachine: drawsWithMachine,
+      directTransferRate: 0,
+      meanTransfersPerDraw: 0,
+      hasMachineData: false,
+      latestMachineNumbers: latestMachine,
+      topHistoricalTransfers: [],
+      activeSieveCandidates: [],
+      crossAffinityMatrix: [],
+      lagDistribution: { lag1: 0, lag2: 0, lag3: 0, lag4Plus: 0 },
+      diagnosticRemark: `Le tirage ${drawName} ne comporte pas de plateau Machine régulier dans son historique.`,
+    };
+  }
 
   // Statistiques de transfert
-  const machineAppearances = new Array(DOMAIN_SIZE + 1).fill(0);
-  const transferCounts = new Array(DOMAIN_SIZE + 1).fill(0);
+  const machineAppearances = new Array(91).fill(0);
+  const transferCounts = new Array(91).fill(0);
   const lagCounts = { lag1: 0, lag2: 0, lag3: 0, lag4Plus: 0 };
   const crossMatrix: Record<string, number> = {};
 
@@ -157,12 +140,14 @@ export const calculateMachineTransferReport = (
         lagCounts.lag1++;
       }
 
+      // Matrice de transition Machine -> Gagnants
       current.winners.forEach((w) => {
         const key = `${m}->${w}`;
         crossMatrix[key] = (crossMatrix[key] || 0) + 1;
       });
     });
 
+    // Recherche de lags plus profonds (lag 2 et 3)
     if (t < totalDraws - 3) {
       const prev2 = extractDrawNumbers(history[t + 2]);
       const prev3 = extractDrawNumbers(history[t + 3]);
@@ -189,7 +174,7 @@ export const calculateMachineTransferReport = (
 
   // Top transferts historiques
   const topHistoricalTransfers: { number: number; transfersToWinnersCount: number; totalMachineAppearances: number; conversionRate: number }[] = [];
-  for (let n = 1; n <= DOMAIN_SIZE; n++) {
+  for (let n = 1; n <= 90; n++) {
     if (machineAppearances[n] >= 2) {
       topHistoricalTransfers.push({
         number: n,
@@ -216,10 +201,10 @@ export const calculateMachineTransferReport = (
       };
     })
     .filter((p) => p.coOccurrenceCount >= 2)
-    .sort((a, b) => b.coOccurrenceCount - a.coOccurrenceCount || b.affinityRatio - a.affinityRatio)
+    .sort((a, b) => b.coOccurrenceCount - a.coOccurrenceCount)
     .slice(0, 15);
 
-  // Construction du Crible Actif (Candidats pour le Prochain Tirage)
+  // 4. Construction du Crible Actif (Candidats pour le Prochain Tirage)
   const activeSieveCandidates: MachineCandidate[] = [];
   const processedNumbers = new Set<number>();
 
@@ -227,18 +212,15 @@ export const calculateMachineTransferReport = (
     const totalApps = machineAppearances[m] || 1;
     const directTrans = transferCounts[m] || 0;
     const convRate = (directTrans / totalApps) * 100;
+    // Bonus de confiance CONTINU : rampe saturante (1 - e^-directTrans) de la base 10 vers le
+    // plafond 25, au lieu du palier binaire `directTrans >= 2 ? 25 : 10` et de son seuil magique
+    // (AGENTS.md règles #1 & #3). Chaque transfert supplémentaire rapproche du plafond sans saut.
+    const transferEvidenceBonus = 10.0 + 15.0 * (1.0 - Math.exp(-directTrans));
+    const conf = Math.min(99, Math.round(convRate * 1.5 + transferEvidenceBonus));
 
-    // Estimation bayésienne lissée par la prior uniforme P0 = 5/90 (~5.56%)
-    const smoothedProb = (directTrans + P0_5_90) / (totalApps + 1.0);
-    const liftRatio = smoothedProb / P0_5_90;
-    const evidenceFactor = 1.0 - Math.exp(-directTrans);
-    const continuousConfidence = 100.0 / (1.0 + Math.exp(-(liftRatio - 1.5 + evidenceFactor)));
-    const conf = Math.min(99, Math.max(5, Math.round(continuousConfidence)));
-
-    // Catégorisation continue basée sur l'intensité de confiance normalisée
-    let tag: MachineCandidate['recommendationTag'] = 'SURVEILLANCE';
-    if (conf >= 72) tag = 'CANDIDAT MAJEUR';
-    else if (conf >= 48) tag = 'RÉSONANCE FORTE';
+    let tag: 'CANDIDAT MAJEUR' | 'RÉSONANCE FORTE' | 'SURVEILLANCE' | 'MIROIR MACHINE' = 'SURVEILLANCE';
+    if (directTrans >= 3 || convRate >= 40) tag = 'CANDIDAT MAJEUR';
+    else if (directTrans >= 1 || convRate >= 20) tag = 'RÉSONANCE FORTE';
 
     if (!processedNumbers.has(m)) {
       processedNumbers.add(m);
@@ -251,14 +233,13 @@ export const calculateMachineTransferReport = (
         historicalLags: [1],
         averageLag: 1.0,
         confidenceScore: conf,
-        preDrawRank: compositeRanks[m]?.rank,
         recommendationTag: tag,
       });
     }
 
-    // Candidat Miroir via fonction canonique unique
+    // Candidat Miroir
     const mirror = getMirrorNumber(m);
-    if (mirror !== m && mirror >= 1 && mirror <= DOMAIN_SIZE && !processedNumbers.has(mirror)) {
+    if (mirror !== m && !processedNumbers.has(mirror)) {
       processedNumbers.add(mirror);
       activeSieveCandidates.push({
         number: mirror,
@@ -269,12 +250,11 @@ export const calculateMachineTransferReport = (
         historicalLags: [1, 2],
         averageLag: 1.4,
         confidenceScore: Math.round(conf * 0.75),
-        preDrawRank: compositeRanks[mirror]?.rank,
         recommendationTag: 'MIROIR MACHINE',
       });
     }
 
-    // Top transition croisée
+    // Top transitions croisées
     const topTransitions = crossAffinityMatrix
       .filter((p) => p.machineNum === m && p.winnerNum !== m)
       .slice(0, 1);
@@ -282,10 +262,6 @@ export const calculateMachineTransferReport = (
     topTransitions.forEach((tPair) => {
       if (!processedNumbers.has(tPair.winnerNum)) {
         processedNumbers.add(tPair.winnerNum);
-        const crossConf = Math.min(
-          95,
-          Math.max(5, Math.round(100.0 / (1.0 + Math.exp(-((tPair.affinityRatio / P0_5_90) - 2.0)))))
-        );
         activeSieveCandidates.push({
           number: tPair.winnerNum,
           sourceMachineNumber: m,
@@ -294,28 +270,23 @@ export const calculateMachineTransferReport = (
           transferProbability: Math.min(100, Math.round(tPair.affinityRatio * 100)),
           historicalLags: [1],
           averageLag: 1.0,
-          confidenceScore: crossConf,
-          preDrawRank: compositeRanks[tPair.winnerNum]?.rank,
+          confidenceScore: Math.min(95, Math.round(tPair.affinityRatio * 120)),
           recommendationTag: 'RÉSONANCE FORTE',
         });
       }
     });
   });
 
-  activeSieveCandidates.sort((a, b) =>
-    b.confidenceScore !== a.confidenceScore
-      ? b.confidenceScore - a.confidenceScore
-      : (a.preDrawRank ?? DOMAIN_SIZE) - (b.preDrawRank ?? DOMAIN_SIZE)
-  );
+  activeSieveCandidates.sort((a, b) => b.confidenceScore - a.confidenceScore);
 
-  // Diagnostic narratif ancré sur la probabilité combinatoire nulle (~25.3%)
+  // Diagnostic narratif
   let diagnosticRemark = `Analyse du plateau Machine pour ${drawName} : `;
-  if (directTransferRate >= NULL_DIRECT_TRANSFER_HIT_RATE) {
-    diagnosticRemark += `Résonance supérieure à la référence combinatoire (${directTransferRate.toFixed(1)}% vs ${NULL_DIRECT_TRANSFER_HIT_RATE.toFixed(1)}% attendu). Le vecteur Machine agit comme attracteur actif.`;
-  } else if (directTransferRate >= NULL_DIRECT_TRANSFER_HIT_RATE * 0.5) {
-    diagnosticRemark += `Résonance modérée de transfert (${directTransferRate.toFixed(1)}% vs ${NULL_DIRECT_TRANSFER_HIT_RATE.toFixed(1)}% théorique). Suivi prioritaire de ${topHistoricalTransfers.slice(0, 3).map((t) => t.number).join(', ') || 'la matrice croisée'}.`;
+  if (directTransferRate >= 20) {
+    diagnosticRemark += `Haute résonance de transfert direct (${directTransferRate.toFixed(1)}% des tirages capturent au moins 1 numéro machine au tirage suivant). Le vecteur Machine est un puissant attracteur stochastique.`;
+  } else if (directTransferRate >= 10) {
+    diagnosticRemark += `Résonance modérée de transfert (${directTransferRate.toFixed(1)}%). Prise en compte prioritaire des leaders de conversion (${topHistoricalTransfers.slice(0, 3).map((t) => t.number).join(', ')}).`;
   } else {
-    diagnosticRemark += `Transfert direct diffus (${directTransferRate.toFixed(1)}%). Privilégier les transitions croisées et les résonances de rang pré-tirage.`;
+    diagnosticRemark += `Transfert direct diffus (${directTransferRate.toFixed(1)}%). Favoriser les transitions croisées et les résonances harmoniques.`;
   }
 
   return {
@@ -325,7 +296,7 @@ export const calculateMachineTransferReport = (
     meanTransfersPerDraw,
     hasMachineData: true,
     latestMachineNumbers: latestMachine,
-    topHistoricalTransfers: topHistoricalTransfers.slice(0, DRAW_SIZE * 2),
+    topHistoricalTransfers: topHistoricalTransfers.slice(0, 10),
     activeSieveCandidates: activeSieveCandidates.slice(0, 8),
     crossAffinityMatrix,
     lagDistribution: lagCounts,

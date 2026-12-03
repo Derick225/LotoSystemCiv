@@ -21,6 +21,7 @@ import {
   Sparkles,
   Activity,
   Dna,
+  Zap,
   Layers,
   Filter,
   Compass,
@@ -270,7 +271,7 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       </div>
 
       {/* ========================================================= */}
-      {/* 2. MODULE "RÉSONANCE INTER-MENSUELLE & COHORTE"           */}
+      {/* 2. MODULE "RÉSONANCE INTER-MENSUELLE & TAMIS ADN"         */}
       {/* ========================================================= */}
       {crossMonthResonance && crossMonthResonance.sourceMonthIndex !== -1 && (
         <motion.div
@@ -283,7 +284,7 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
           </div>
 
           <div className="flex flex-col lg:flex-row gap-8 items-start relative z-10">
-            {/* Info Card & Cohort Genome Telemetry */}
+            {/* Info Card & DNA Sieve Breakdown */}
             <div className="lg:w-5/12 space-y-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-amber-500/10 rounded-2xl text-amber-400 border border-amber-500/30 shadow-inner">
@@ -294,7 +295,7 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                     Couplage Cohorte & Génome Algorithmique
                   </span>
                   <h3 className="text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-                    Résonance Inter-Mensuelle & Cohorte
+                    Résonance Inter-Mensuelle & Tamis ADN
                   </h3>
                 </div>
               </div>
@@ -304,7 +305,7 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                 <span className="text-white font-bold">{crossMonthResonance.currentMonthName}</span>, similarité cosinus{" "}
                 <strong className="text-emerald-400 font-mono">
                   {(crossMonthResonance.correlation * 100).toFixed(1)}%
-                </strong>). Les projections multivariées de cohorte intègrent directement la compatibilité génomique en lecture seule.
+                </strong>). Les projections multivariées de cohorte sont filtrées par le tamis continu de l'ADN algorithmique actif.
               </p>
 
               {/* Concordance Gauge & Telemetry Box */}
@@ -325,9 +326,11 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                 </div>
                 <div className="grid grid-cols-2 gap-2 pt-1 text-[10px] border-t border-slate-800/80">
                   <div>
-                    <span className="text-slate-500 uppercase font-black block">Corrélation Pic :</span>
+                    <span className="text-slate-500 uppercase font-black block">Intensité Tamis :</span>
                     <span className="text-amber-400 font-mono font-bold">
-                      {(crossMonthResonance.correlation * 100).toFixed(1)}%
+                      {crossMonthResonance.dnaSieveInfo?.sieveIntensityPercent != null
+                        ? `${crossMonthResonance.dnaSieveInfo.sieveIntensityPercent}%`
+                        : "n/d"}
                     </span>
                   </div>
                   <div className="text-right">
@@ -381,15 +384,15 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
               </div>
             </div>
 
-            {/* Top Cohort Candidates & Cross Matrix */}
+            {/* Top Sieved Candidates & Cross Matrix */}
             <div className="lg:w-7/12 w-full space-y-6">
               <div>
                 <div className="flex justify-between items-center mb-3">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    Sélection Élite Cohorte &amp; Compatibilité ADN
+                    Sélection Élite Tamisée (Brut vs Tamisé)
                   </span>
                   <span className="text-[9px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20 flex items-center gap-1">
-                    <Sparkles size={10} /> Transfert Continu Boltzmann
+                    <Sparkles size={10} /> Transfert Continu Boltzmann & Tamis ADN
                   </span>
                 </div>
 
@@ -401,14 +404,20 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                     >
                       <div className="flex items-center justify-between">
                         <NumberBall number={item.number} size="sm" />
-                        <span className="text-[8px] font-mono text-slate-400">
-                          Brut {item.rawScore}%
-                        </span>
+                        {item.isDnaBoosted ? (
+                          <span className="text-[8px] font-black text-amber-400 uppercase bg-amber-400/10 border border-amber-400/20 px-1.5 py-0.5 rounded-md flex items-center gap-0.5">
+                            <Zap size={8} /> +ADN
+                          </span>
+                        ) : (
+                          <span className="text-[8px] font-mono text-slate-500">
+                            Δ {item.sieveDeltaPercent > 0 ? `+${item.sieveDeltaPercent}` : item.sieveDeltaPercent}%
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex items-end justify-between pt-1 border-t border-slate-800/60">
                         <div>
-                          <span className="text-[8px] text-slate-500 uppercase font-black block">Score Cohorte</span>
+                          <span className="text-[8px] text-slate-500 uppercase font-black block">Score Tamisé</span>
                           <span className="text-xs font-mono font-black text-emerald-400">{item.score}%</span>
                         </div>
                         <div className="text-right">

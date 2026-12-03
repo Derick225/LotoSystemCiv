@@ -22,7 +22,6 @@ import {
 } from "recharts";
 import { AnimatePresence, motion } from "framer-motion";
 import type { PlatinumResult, PlatinumScenario } from "../../../types";
-import { ACTIVE_ALGO_COUNT } from "../../../shared/prediction.types";
 import { PlatinumStochasticModelCard } from "../../analysis/PlatinumStochasticModelCard";
 import { TicketXRay } from "../../TicketXRay";
 import { ScenarioCard } from "./ScenarioCard";
@@ -78,13 +77,13 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
             unifié à partir de tous les modèles disponibles.
           </p>
           <p className="text-slate-500 max-w-md text-xs leading-relaxed mb-8">
-            Astuce : Vous pouvez explorer l'autopsie génomique et le radar des {ACTIVE_ALGO_COUNT} gènes
+            Astuce : Vous pouvez explorer l'autopsie génomique et le tamisage fréquentiel
             dès maintenant dans l'onglet{" "}
             <button
               onClick={onSwitchToGenome}
               className="text-violet-400 font-bold underline hover:text-violet-300"
             >
-              Génome &amp; Radar ADN
+              Génome &amp; Tamis ADN
             </button>
             , sans attendre l'inférence.
           </p>
@@ -123,7 +122,7 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
 
             <div className="bg-slate-900 p-4 rounded-3xl border border-white/5 flex flex-col justify-between">
               <span className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center justify-between">
-                <span>ADN Algorithmique Actif</span>
+                <span>Tamis ADN Actif</span>
                 <Dna size={14} className="text-violet-400" />
               </span>
               <div className="mt-2 text-2xl font-black text-violet-400 flex items-baseline gap-1">
@@ -137,10 +136,10 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                 )}
               </div>
               <span className="text-[9px] font-mono text-slate-400 mt-1 truncate">
-                Dominants :{" "}
-                {result.dnaSieveInfo?.dominantAlgos?.length
-                  ? result.dnaSieveInfo.dominantAlgos.slice(0, 2).join(" • ")
-                  : `${ACTIVE_ALGO_COUNT} gènes actifs`}
+                Intensité :{" "}
+                {typeof result.dnaSieveInfo?.sieveIntensityPercent === "number"
+                  ? `${result.dnaSieveInfo.sieveIntensityPercent}%`
+                  : "n/d"}
               </span>
             </div>
 

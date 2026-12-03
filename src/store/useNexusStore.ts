@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { useShallow } from "zustand/react/shallow";
 import { idbStorage } from "./idbStorage";
 import {
   AlgoWeights,
@@ -130,9 +129,6 @@ interface NexusState {
   resetInfrastructure: () => void;
   initialize: () => void;
 }
-
-let latestRefreshSeq = 0;
-let latestDrawWeightsSeq = 0;
 
 export const useNexusStore = create<NexusState>()(
   persist(
@@ -293,23 +289,17 @@ export const useNexusStore = create<NexusState>()(
         const predMismatched =
           Boolean(currentPred?.drawName) &&
           normalizeDrawName(currentPred!.drawName!) !== normalizeDrawName(name);
-        const reqSeq = ++latestDrawWeightsSeq;
         set({
           drawName: name,
           currentDrawName: name,
           ...(drawChanged || predMismatched ? { lastPrediction: null } : {}),
         });
         if (name) {
-          getAlgoWeights(name)
-            .then((weights) => {
-              if (
-                reqSeq === latestDrawWeightsSeq &&
-                normalizeDrawName(get().drawName) === normalizeDrawName(name)
-              ) {
-                set({ globalWeights: weights });
-              }
-            })
-            .catch(() => {});
+          getAlgoWeights(name).then((weights) => {
+            if (normalizeDrawName(get().drawName) === normalizeDrawName(name)) {
+              set({ globalWeights: weights });
+            }
+          }).catch(() => {});
         }
       },
       markAutonomousDrawProcessed: (name, signature) => {
@@ -440,7 +430,6 @@ export const useNexusStore = create<NexusState>()(
       setLoading: (loading) => set({ loading }),
 
       refreshData: async (name, force) => {
-        const refreshSeq = ++latestRefreshSeq;
         const prevDraw = get().drawName;
         const currentPred = get().lastPrediction;
         const drawChanged = normalizeDrawName(name) !== normalizeDrawName(prevDraw);
@@ -455,12 +444,6 @@ export const useNexusStore = create<NexusState>()(
         });
         try {
           const { data } = await fetchResults(name, force);
-          if (
-            refreshSeq !== latestRefreshSeq ||
-            normalizeDrawName(get().drawName) !== normalizeDrawName(name)
-          ) {
-            return;
-          }
           const historyData = data || [];
           
           const counts: Record<number, number> = {};
@@ -497,25 +480,14 @@ export const useNexusStore = create<NexusState>()(
             gaps.push({ number: i, gap: gapLookup[i] });
           }
 
-          if (
-            refreshSeq !== latestRefreshSeq ||
-            normalizeDrawName(get().drawName) !== normalizeDrawName(name)
-          ) {
-            return;
-          }
-
           // Synchronisation immédiate zéro-copie avec le store natif Rust/WASM
           syncHistoryToRustStore(historyData, name);
 
           set({ history: historyData, stats, gaps });
         } catch (error) {
-          if (refreshSeq === latestRefreshSeq) {
-            console.error("Failed to refresh data:", error);
-          }
+          console.error("Failed to refresh data:", error);
         } finally {
-          if (refreshSeq === latestRefreshSeq) {
-            set({ loading: false });
-          }
+          set({ loading: false });
         }
       },
       updateGlobalWeights: async (weights, targetDrawName) => {
@@ -620,37 +592,35 @@ export const useNexusLoading = () => useNexusStore((s) => s.loading);
 
 // Actions selectors
 export const useNexusActions = () =>
-  useNexusStore(
-    useShallow((s) => ({
-      setDrawName: s.setDrawName,
-      setInspectingNumber: s.setInspectingNumber,
-      setHoveredNumber: s.setHoveredNumber,
-      setFocusMode: s.setFocusMode,
-      navigateToModule: s.navigateToModule,
-      setGlobalWeights: s.setGlobalWeights,
-      setForensicOptimized: s.setForensicOptimized,
-      setAutonomousAgentActive: s.setAutonomousAgentActive,
-      markAutonomousDrawProcessed: s.markAutonomousDrawProcessed,
-      addAgentLog: s.addAgentLog,
-      addNeuralFeedbackLogs: s.addNeuralFeedbackLogs,
-      setVocalContext: s.setVocalContext,
-      setUseCloudEngine: s.setUseCloudEngine,
-      setUseSpatioTemporalHawkes: s.setUseSpatioTemporalHawkes,
-      setTemporalDepth: s.setTemporalDepth,
-      setInterDrawMatrixScope: s.setInterDrawMatrixScope,
-      setStrategicPosture: s.setStrategicPosture,
-      setForcedOutsiderCount: s.setForcedOutsiderCount,
-      setLastPrediction: s.setLastPrediction,
-      setSmartInsights: s.setSmartInsights,
-      setCalibration: s.setCalibration,
-      setEmpiricalCalibration: s.setEmpiricalCalibration,
-      setHistoryData: s.setHistoryData,
-      setAnalyticsData: s.setAnalyticsData,
-      setLoading: s.setLoading,
-      refreshData: s.refreshData,
-      updateGlobalWeights: s.updateGlobalWeights,
-      refresh: s.refresh,
-      resetInfrastructure: s.resetInfrastructure,
-    })),
-  );
+  useNexusStore((s) => ({
+    setDrawName: s.setDrawName,
+    setInspectingNumber: s.setInspectingNumber,
+    setHoveredNumber: s.setHoveredNumber,
+    setFocusMode: s.setFocusMode,
+    navigateToModule: s.navigateToModule,
+    setGlobalWeights: s.setGlobalWeights,
+    setForensicOptimized: s.setForensicOptimized,
+    setAutonomousAgentActive: s.setAutonomousAgentActive,
+    markAutonomousDrawProcessed: s.markAutonomousDrawProcessed,
+    addAgentLog: s.addAgentLog,
+    addNeuralFeedbackLogs: s.addNeuralFeedbackLogs,
+    setVocalContext: s.setVocalContext,
+    setUseCloudEngine: s.setUseCloudEngine,
+    setUseSpatioTemporalHawkes: s.setUseSpatioTemporalHawkes,
+    setTemporalDepth: s.setTemporalDepth,
+    setInterDrawMatrixScope: s.setInterDrawMatrixScope,
+    setStrategicPosture: s.setStrategicPosture,
+    setForcedOutsiderCount: s.setForcedOutsiderCount,
+    setLastPrediction: s.setLastPrediction,
+    setSmartInsights: s.setSmartInsights,
+    setCalibration: s.setCalibration,
+    setEmpiricalCalibration: s.setEmpiricalCalibration,
+    setHistoryData: s.setHistoryData,
+    setAnalyticsData: s.setAnalyticsData,
+    setLoading: s.setLoading,
+    refreshData: s.refreshData,
+    updateGlobalWeights: s.updateGlobalWeights,
+    refresh: s.refresh,
+    resetInfrastructure: s.resetInfrastructure,
+  }));
 

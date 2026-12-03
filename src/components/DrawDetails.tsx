@@ -92,29 +92,23 @@ export const DrawDetails: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
 
   // Système de Navigation Réactif (Sub-Tab Propagation)
   useEffect(() => {
-    let navTimer: ReturnType<typeof setTimeout> | null = null;
-    let scrollTimer: ReturnType<typeof setTimeout> | null = null;
-
     if (activeMainTab && activeSubTab) {
       // On laisse un tick au React pour monter le composant avant de propager le subTab
-      navTimer = setTimeout(() => {
+      setTimeout(() => {
+        // On re-dispatch un événement local que le sous-composant (ex: SignalHub) écoutera
         window.dispatchEvent(
           new CustomEvent(`NAVIGATE_SUB_${activeMainTab.toUpperCase()}`, {
             detail: { subTab: activeSubTab },
           }),
         );
       }, 100);
-
-      scrollTimer = setTimeout(() => {
-        const el = document.getElementById("module-container");
-        if (el) el.scrollIntoView({ behavior: "auto", block: "nearest" });
-      }, 60);
     }
 
-    return () => {
-      if (navTimer) clearTimeout(navTimer);
-      if (scrollTimer) clearTimeout(scrollTimer);
-    };
+    // 3. Scroll automatique vers le contenu
+    setTimeout(() => {
+      const el = document.getElementById("module-container");
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }, 50);
   }, [activeMainTab, activeSubTab]);
 
   const handleTabChange = useCallback(

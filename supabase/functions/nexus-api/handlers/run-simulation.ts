@@ -1,8 +1,6 @@
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts";
 import { DrawResult } from "../../_shared/types.ts";
-import { requireEdgeSession } from "../../_shared/auth.ts";
-import { normalizeCanonicalWeights } from "../../_shared/algo-keys.ts";
 
 // --- VALIDATION SCHEMA ---
 const SimulationRequestSchema = z.object({
@@ -18,9 +16,8 @@ const executeSimulation = (
   history: DrawResult[],
   weights: Record<string, number>,
   depth: number,
-  strategy: "FLAT" | "MARTINGALE" | "KELLY" | "CONFIDENCE_SMART",
+  strategy: "FLAT" | "MARTINGALE" | "KELLY",
 ) => {
-  const canonicalWeights = normalizeCanonicalWeights(weights);
   let balance = 50000;
   const initialBalance = 50000;
   const ticketCost = 100;
@@ -113,18 +110,12 @@ const executeSimulation = (
         const avgGap = fGet && fGet > 0 ? (recentHistory.length / fGet) : recentHistory.length;
         const gapVelocity = currentGap / avgGap; 
 
-        const rawPoisson = typeof weights?.poisson === 'number' ? weights.poisson : 0;
-        const rawGapVel = typeof weights?.gap_velocity === 'number' ? weights.gap_velocity : 0;
-        const wPoisson = rawPoisson > 0
-          ? rawPoisson
-          : (canonicalWeights.frequency + canonicalWeights.bayes + canonicalWeights.momentum);
-        const wMarkov = canonicalWeights.markov + canonicalWeights.gap_band_sequence + canonicalWeights.inter_draw_resonance;
-        const wGap = rawGapVel > 0
-          ? rawGapVel
-          : (canonicalWeights.gap + canonicalWeights.gap_trend + canonicalWeights.gap_cadence + canonicalWeights.gap_pattern);
-        const wSum = wPoisson + wMarkov + wGap || 1;
+        const uniformWeight = 1.0 / 3.0;
+        const wPoisson = weights?.poisson || uniformWeight;
+        const wMarkov = weights?.markov || uniformWeight;
+        const wGap = weights?.gap_velocity || uniformWeight;
 
-        finalScore = ((poissonScore * wPoisson) + (markovScore * wMarkov) + (gapVelocity * wGap)) / wSum;
+        finalScore = (poissonScore * wPoisson) + (markovScore * wMarkov) + (gapVelocity * wGap);
         masterScores.push({ num, score: finalScore });
     }
 
@@ -186,9 +177,6 @@ const executeSimulation = (
 
 export async function handleRunSimulation(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
-
-  const auth = await requireEdgeSession(req, corsHeaders, { allowServiceRole: true });
-  if (!auth.ok) return auth.response;
 
   try {
     const body = reqBody || await req.json();

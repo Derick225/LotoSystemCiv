@@ -27,7 +27,6 @@ import {
   GapBinId,
   GapRangeSequenceReport,
   GapBallCandidate,
-  GapRangeWalkForwardReport,
 } from '../../services/prediction/gapRangeSequenceService';
 import { saveTicket } from '../../services/userPreferencesService';
 import { NumberBall } from '../NumberBall';
@@ -101,35 +100,12 @@ export const GapRangeSequenceWidget: React.FC<GapRangeSequenceWidgetProps> = ({
     return Array.from(set).sort();
   }, [globalHistory]);
 
-  const [report, setReport] = useState<GapRangeSequenceReport | null>(null);
-  const [isComputingReport, setIsComputingReport] = useState<boolean>(false);
-  const [compareReport, setCompareReport] = useState<GapRangeSequenceReport | null>(null);
-  const [backtestMetrics, setBacktestMetrics] = useState<GapRangeWalkForwardReport | null>(null);
-
-  useEffect(() => {
-    if (!globalHistory || globalHistory.length < 12) {
-      setReport(null);
-      setIsComputingReport(false);
-      return;
-    }
-    let cancelled = false;
-    setIsComputingReport(true);
-    gapRangeSequenceService
-      .analyzeGapRangeSequencesAsync(drawName, globalHistory)
-      .then((res) => {
-        if (!cancelled) setReport(res);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setReport(gapRangeSequenceService.analyzeGapRangeSequences(drawName, globalHistory));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) setIsComputingReport(false);
-      });
-    return () => {
-      cancelled = true;
-    };
+  const report: GapRangeSequenceReport | null = useMemo(() => {
+    if (!globalHistory || globalHistory.length < 12) return null;
+    return gapRangeSequenceService.analyzeGapRangeSequences(
+      drawName,
+      globalHistory
+    );
   }, [drawName, globalHistory]);
 
   // Synchronize default tactical selection when report changes
@@ -139,26 +115,15 @@ export const GapRangeSequenceWidget: React.FC<GapRangeSequenceWidgetProps> = ({
     }
   }, [report]);
 
-  useEffect(() => {
-    if (activeSubTab !== 'simulator' || !globalHistory || globalHistory.length < 12 || !report) {
-      return;
-    }
-    let cancelled = false;
-    const target = compareDrawName === drawName ? 'ALL' : compareDrawName;
-    gapRangeSequenceService
-      .analyzeGapRangeSequencesAsync(target, globalHistory)
-      .then((res) => {
-        if (!cancelled) setCompareReport(res);
-      })
-      .catch(() => {
-        if (!cancelled) {
-          setCompareReport(gapRangeSequenceService.analyzeGapRangeSequences(target, globalHistory));
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSubTab, compareDrawName, drawName, globalHistory, report]);
+  const compareReport: GapRangeSequenceReport | null = useMemo(() => {
+    if (!globalHistory || globalHistory.length < 12 || !report) return null;
+    const target =
+      compareDrawName === drawName ? 'ALL' : compareDrawName;
+    return gapRangeSequenceService.analyzeGapRangeSequences(
+      target,
+      globalHistory
+    );
+  }, [compareDrawName, drawName, globalHistory, report]);
 
   // Candidate lookup map for O(1) access
   const candidateMap = useMemo(() => {
@@ -398,42 +363,16 @@ export const GapRangeSequenceWidget: React.FC<GapRangeSequenceWidgetProps> = ({
     };
   }, [report, simPrevBin, simCurrBin]);
 
-  // 3. Évaluation Walk-Forward Strictement Hors-Échantillon (0 Fuite Future) déportée dans wasmHpcWorkerPool
-  useEffect(() => {
-    if (activeSubTab !== 'simulator' || !globalHistory || globalHistory.length < 14) {
-      return;
-    }
-    let cancelled = false;
-    gapRangeSequenceService
-      .evaluateGapRangeWalkForwardAsync(drawName, globalHistory, backtestWindow)
-      .then((wf) => {
-        if (!cancelled) {
-          setBacktestMetrics(wf.evalCount > 0 ? wf : null);
-        }
-      })
-      .catch(() => {
-        if (!cancelled) {
-          const wf = gapRangeSequenceService.evaluateGapRangeWalkForward(
-            drawName,
-            globalHistory,
-            backtestWindow
-          );
-          setBacktestMetrics(wf.evalCount > 0 ? wf : null);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [activeSubTab, drawName, globalHistory, backtestWindow]);
-
-  if (isComputingReport && !report) {
-    return (
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 shadow-sm flex items-center gap-3 text-xs font-bold text-indigo-600 dark:text-indigo-400">
-        <Layers size={18} className="animate-pulse" />
-        Analyse des séquences d&apos;écarts (Markov • 1-Wasserstein • Stouffer Z) en cours via Worker HPC…
-      </div>
+  // 3. Évaluation Walk-Forward Strictement Hors-Échantillon (0 Fuite Future)
+  const backtestMetrics = useMemo(() => {
+    if (!globalHistory || globalHistory.length < 14) return null;
+    const wf = gapRangeSequenceService.evaluateGapRangeWalkForward(
+      drawName,
+      globalHistory,
+      backtestWindow
     );
-  }
+    return wf.evalCount > 0 ? wf : null;
+  }, [drawName, globalHistory, backtestWindow]);
 
   if (!report || report.totalAnalyzedDraws < 5) {
     return null;

@@ -27,9 +27,6 @@ const CommandPalette = lazy(() =>
 const QuantumInspector = lazy(() =>
   import("../QuantumInspector").then((m) => ({ default: m.QuantumInspector })),
 );
-const UserSettingsModal = lazy(() =>
-  import("../ui/UserSettingsModal").then((m) => ({ default: m.UserSettingsModal })),
-);
 
 export type ViewMode = "home" | "admin";
 
@@ -57,7 +54,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   onLogout,
 }) => {
   const [showPalette, setShowPalette] = useState(false);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [confirmDialog, setConfirmDialog] = useState<null | "reset_infra" | "sw_update">(null);
@@ -76,7 +72,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("scroll", handleScroll);
 
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
@@ -391,17 +387,17 @@ export const AppShell: React.FC<AppShellProps> = ({
           }}
           onAction={(action) => {
             if (action === "settings") {
-              setShowSettingsModal(true);
+              if (isAdmin) {
+                setViewMode("admin");
+              } else {
+                window.dispatchEvent(
+                  new CustomEvent("CROSS_MODULE_NAVIGATE", {
+                    detail: { view: "home", mainTab: "intelligence" },
+                  }),
+                );
+              }
             }
           }}
-        />
-        <UserSettingsModal
-          isOpen={showSettingsModal}
-          onClose={() => setShowSettingsModal(false)}
-          theme={theme}
-          setTheme={setTheme}
-          isAdmin={isAdmin}
-          onOpenAdmin={() => setViewMode("admin")}
         />
       </Suspense>
 

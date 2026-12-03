@@ -110,8 +110,7 @@ export const UserManagement: React.FC = () => {
       }
     } catch (e: unknown) {
       audioEngine.play("error");
-      const message = e instanceof Error && e.message ? e.message : "Erreur mise à jour rôle";
-      showToast(message, "error");
+      showToast("Erreur mise à jour rôle", "error");
     } finally {
       setProcessingId(null);
     }
@@ -159,10 +158,9 @@ export const UserManagement: React.FC = () => {
       } else {
         throw new Error("Erreur de sauvegarde");
       }
-    } catch (e: unknown) {
+    } catch {
       audioEngine.play("error");
-      const message = e instanceof Error && e.message ? e.message : "Erreur modification abonnement";
-      showToast(message, "error");
+      showToast("Erreur modification abonnement", "error");
     } finally {
       setIsUpdatingSub(false);
     }
@@ -188,10 +186,9 @@ export const UserManagement: React.FC = () => {
       setUsers((prev) => [created, ...prev]);
       setShowAddModal(false);
       setNewEmail("");
-    } catch (err: unknown) {
+    } catch (err) {
       audioEngine.play("error");
-      const message = err instanceof Error && err.message ? err.message : "Erreur lors de la création";
-      showToast(message, "error");
+      showToast("Erreur lors de la création", "error");
     } finally {
       setIsCreating(false);
     }
@@ -211,10 +208,9 @@ export const UserManagement: React.FC = () => {
       } else {
         throw new Error("Erreur");
       }
-    } catch (e: unknown) {
+    } catch {
       audioEngine.play("error");
-      const message = e instanceof Error && e.message ? e.message : "Erreur suppression";
-      showToast(message, "error");
+      showToast("Erreur suppression", "error");
     } finally {
       setProcessingId(null);
     }

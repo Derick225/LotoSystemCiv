@@ -106,7 +106,7 @@ const calculateAdaptiveHalfLife = (history: DrawResult[], thermoState: ThermoSta
  * CONFIGURATION DÉRIVÉE DES DONNÉES
  * Modulée par les états Thermo-Statistiques.
  */
-export const adaptConfigurationToPhase = (history: DrawResult[], drawName?: string): OrchestrationConfig => {
+export const adaptConfigurationToPhase = (history: DrawResult[]): OrchestrationConfig => {
   const thermoState = detectThermoStatisticalRegime(history);
 
   if (history.length === 0) {
@@ -120,8 +120,6 @@ export const adaptConfigurationToPhase = (history: DrawResult[], drawName?: stri
     };
   }
 
-  const effectiveDrawName = drawName || history[0]?.drawName;
-  const hasMachine = drawHasMachineNumbers(effectiveDrawName, history);
   const halfLife = calculateAdaptiveHalfLife(history, thermoState);
   const timeDecay = Math.pow(0.5, 1.0 / halfLife); // Décroissance exponentielle exacte
 
@@ -134,7 +132,7 @@ export const adaptConfigurationToPhase = (history: DrawResult[], drawName?: stri
     const draw = history[i];
     const prev = history[i + 1];
 
-    if (hasMachine && prev?.machine) {
+    if (prev?.machine) {
       totalMachineNumbers += prev.machine.length;
       machineHits += draw.gagnants.filter(n => prev.machine?.includes(n)).length;
     }
@@ -342,7 +340,7 @@ export const runOrchestrationPipeline = (
     confidenceInRegime: maxProb
   };
 
-  const config = adaptConfigurationToPhase(history, drawName);
+  const config = adaptConfigurationToPhase(history);
   const lookBack = Math.min(Math.floor(config.adaptiveHalfLife), history.length);
   const totalDraws = history.length;
   const hasMachineData = drawHasMachineNumbers(drawName, history);
@@ -1059,23 +1057,19 @@ export const calculateOrchestrationScores = (
   return result;
 };
 
-export const analyzeShortTermMimicry = (history: DrawResult[], drawName?: string): MimicryMetric[] => {
+export const analyzeShortTermMimicry = (history: DrawResult[]): MimicryMetric[] => {
   if (history.length < 3) return [];
 
-  const effectiveDrawName = drawName || history[0]?.drawName;
-  const hasMachine = drawHasMachineNumbers(effectiveDrawName, history);
-
   const metrics: MimicryMetric[] = [];
-  const recentWinners = Array.from(new Set([...history[0].gagnants, ...history[1].gagnants]));
-  const historySets = history.slice(1, 6).map(draw => ({
+  const recentWinners = Array.from(new Set([...history[0].gagnants, ...history[1].gagnants]));  const historySets = history.slice(1, 6).map(draw => ({
     gagnants: new Set(draw.gagnants),
-    machine: hasMachine ? new Set(draw.machine || []) : new Set<number>()
+    machine: new Set(draw.machine || [])
   }));
 
-  const baseImpact = 90.0 / 5.0; // T0 = 18.0
-  const maxPossibleScore = 5 * (baseImpact + (baseImpact / 2.0) + (hasMachine ? baseImpact : 0));
-  const pivotScore = maxPossibleScore * (5.0 / 90.0 * 3.0); // Point d'inflexion proportionnel à 3*P0
-  const logisticScale = 4.0 / Math.max(1.0, pivotScore);
+  const baseImpact = 90.0 / 5.0;
+  // Le score maximum théorique dans cette fenêtre de 5 tirages
+  const maxPossibleScore = 5 * (baseImpact + (baseImpact / 2.0) + baseImpact); 
+  const pivotScore = maxPossibleScore * 0.15; // Point d'inflexion pour le gradient continu
 
   recentWinners.forEach(n => {
     let score = 0;
@@ -1084,33 +1078,38 @@ export const analyzeShortTermMimicry = (history: DrawResult[], drawName?: string
 
     historySets.forEach((drawSet, idx) => {
       const i = idx + 1;
-      const timeWeight = 1.0 / i;
+      const timeWeight = 1.0 / i; // Décroissance harmonique simple et déterministe
 
-      if (drawSet.gagnants.has(n)) {
-        score += baseImpact * timeWeight;
-        type = i === 1 ? 'Répétition' : 'Lag';
-        sourceSet.add(`T-${i}`);
-      } else if (drawSet.gagnants.has(n - 1) || drawSet.gagnants.has(n + 1)) {
-        score += (baseImpact / 2.0) * timeWeight;
-        if (type === 'Complexe') type = 'Voisin';
-        sourceSet.add(`T-${i}`);
+      if (drawSet.gagnants.has(n)) { 
+         score += baseImpact * timeWeight; 
+         type = i === 1 ? 'Répétition' : 'Lag'; 
+         sourceSet.add(`T-${i}`); 
+      } else if (drawSet.gagnants.has(n - 1) || drawSet.gagnants.has(n + 1)) { 
+         score += (baseImpact / 2.0) * timeWeight; 
+         if (type === 'Complexe') type = 'Voisin'; 
+         sourceSet.add(`T-${i}`); 
       }
-      if (hasMachine && drawSet.machine.has(n)) {
+      if (drawSet.machine.has(n)) {
         score += baseImpact * timeWeight;
         type = 'Machine';
         sourceSet.add(`Mac-${i}`);
       }
     });
 
-    const continuousWeight = 1.0 / (1.0 + Math.exp(-logisticScale * (score - pivotScore)));
+    // Remplacement du seuil binaire arbitraire par une fonction de pondération continue
+    const k = 0.5; // Pente de la sigmoïde
+    const continuousWeight = 1.0 / (1.0 + Math.exp(-k * (score - pivotScore)));
+    
+    // Le score final est pondéré par sa propre probabilité sigmoïdale
     const finalScore = score * continuousWeight;
-
-    if (sourceSet.size > 0 && finalScore > 0) {
+    
+    // On conserve toutes les probabilités non-nulles pour respecter la continuité
+    if (finalScore > 0.1) {
       metrics.push({
-        number: n,
-        score: Math.round(finalScore * 10) / 10,
-        type,
-        sourceDraw: Array.from(sourceSet).slice(0, 2).join(' & ')
+        number: n, 
+        score: Math.round(finalScore * 10) / 10, 
+        type: type, 
+        sourceDraw: Array.from(sourceSet).slice(0, 2).join(' & ') 
       });
     }
   });
@@ -1154,7 +1153,7 @@ export const getFullOrchestrationAnalysis = async (
   const cached = orchestrationAnalysisCache.get(cacheKey);
   if (cached) return cached;
 
-  const config = adaptConfigurationToPhase(history, drawName);
+  const config = adaptConfigurationToPhase(history);
   const pipeline = runOrchestrationPipeline(history, weights);
 
   if (!pipeline) {
@@ -1170,7 +1169,6 @@ export const getFullOrchestrationAnalysis = async (
 
   const finalScores = pipeline.scores;
   const candidatesDetails = pipeline.candidatesDetails;
-  const hasMachine = drawHasMachineNumbers(drawName || history[0]?.drawName, history);
 
   const trend = analyzeImmediateTrend(history, config);
   const activePatterns: DetectedPattern[] = trend.lessons.map(l => ({ 
@@ -1188,7 +1186,7 @@ export const getFullOrchestrationAnalysis = async (
      
     const lookBackReasons = Math.min(3, history.length);
     for(let j = 0; j < lookBackReasons; j++) {
-      if (hasMachine && history[j].machine?.includes(num) && !reasons.includes("Sortie Machine Récents")) {
+      if (history[j].machine?.includes(num) && !reasons.includes("Sortie Machine Récents")) {
         reasons.push("Sortie Machine Récents");
       }
       const mir = 91 - num;
@@ -1202,7 +1200,7 @@ export const getFullOrchestrationAnalysis = async (
     }
 
     if (reasons.length === 0) {
-      if (hasMachine && details.machine > 50) reasons.push("Canal Machine");
+      if (details.machine > 50) reasons.push("Canal Machine");
       else if (details.structural > 50) reasons.push("Symétrie T-1");
       else if (details.trend > 50) reasons.push("Inertie");
       else reasons.push("Résonance stochastique");
@@ -1254,12 +1252,10 @@ export const getFullOrchestrationAnalysis = async (
   return result;
 };
 
-export const analyzePredictionError = (drawName: string, actualResult: DrawResult, predictedNumbers?: number[]): { auditLessons: ImmediateLesson[] } => {
+export const analyzePredictionError = (_drawName: string, actualResult: DrawResult, predictedNumbers?: number[]): { auditLessons: ImmediateLesson[] } => {
   const lessons: ImmediateLesson[] = [];
-  const effectiveDrawName = drawName || actualResult.drawName;
-  const allowMachine = drawHasMachineNumbers(effectiveDrawName, [actualResult]);
 
-  if (allowMachine && actualResult.machine && actualResult.machine.length > 0) {        
+  if (actualResult.machine && actualResult.machine.length > 0) {        
     const machineSet = new Set(actualResult.machine);
     const machineHits = actualResult.gagnants.filter(n => machineSet.has(n));
     if (machineHits.length > 0) {
