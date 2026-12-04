@@ -12,9 +12,8 @@ import { audioEngine } from '../utils/audioEngine';
 
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { normalizeDrawName } from '../constants';
-import { Prediction, AlgoWeights } from '../types';
-import { buildBallTraceabilityMap } from '../services/prediction/ballTraceabilityService';
-import { buildBaselineGenomicProfile } from '../services/prediction/genomicPipelineService';
+import { Prediction } from '../types';
+import { AlgoWeights } from '../types';
 
 export const usePredictionGenerator = (drawName: string) => {
     const { showToast } = useToast();
@@ -33,9 +32,6 @@ export const usePredictionGenerator = (drawName: string) => {
     const fractal = useNexusStore(state => state.fractal);
     const isForensicOptimized = useNexusStore(state => state.isForensicOptimized);
     const useSpatioTemporalHawkes = useNexusStore(state => state.useSpatioTemporalHawkes);
-    const genomicProfilesByDraw = useNexusStore(state => state.genomicProfilesByDraw);
-    const genomicLoadingByDraw = useNexusStore(state => state.genomicLoadingByDraw);
-    const refreshGenomicProfile = useNexusStore(state => state.refreshGenomicProfile);
 
     const [isComputing, setIsComputing] = useState(false);
     const [computingStep, setComputingStep] = useState<string>("");
@@ -66,25 +62,6 @@ export const usePredictionGenerator = (drawName: string) => {
         }
         return true;
     }, [drawName, storeDrawName]);
-
-    const normalizedDrawKey = useMemo(() => normalizeDrawName(drawName), [drawName]);
-    const storedGenomicProfile = normalizedDrawKey ? genomicProfilesByDraw[normalizedDrawKey] ?? null : null;
-    const isGenomicLoading = normalizedDrawKey ? Boolean(genomicLoadingByDraw[normalizedDrawKey]) : false;
-
-    const activeGenomicProfile = useMemo(() => {
-        if (storedGenomicProfile) return storedGenomicProfile;
-        if (!drawName || drawName === 'ALL') return null;
-        return buildBaselineGenomicProfile(drawName, activeHistory, globalWeights);
-    }, [storedGenomicProfile, drawName, activeHistory, globalWeights]);
-
-    useEffect(() => {
-        if (!drawName || drawName === 'ALL' || !isIsolated || activeHistory.length < 5) return;
-        if (storedGenomicProfile && !storedGenomicProfile.isFallbackBaseline) return;
-        const timer = setTimeout(() => {
-            refreshGenomicProfile(drawName).catch(() => {});
-        }, 40);
-        return () => clearTimeout(timer);
-    }, [drawName, isIsolated, activeHistory.length, storedGenomicProfile, refreshGenomicProfile]);
 
     const activeSpectral = useMemo(() => {
         return spectral;
@@ -237,14 +214,7 @@ export const usePredictionGenerator = (drawName: string) => {
     }, [globalWeights]);
 
     const resolveWeights = useCallback(async (forcedWeights?: AlgoWeights | null): Promise<AlgoWeights> => {
-        if (forcedWeights) return forcedWeights;
-        if (
-            storedGenomicProfile?.appliedWeights &&
-            Object.keys(storedGenomicProfile.appliedWeights).length > 0
-        ) {
-            return { ...storedGenomicProfile.appliedWeights };
-        }
-        let specificWeights = Object.keys(globalWeights || {}).length > 0 ? { ...globalWeights } as AlgoWeights : null;
+        let specificWeights = forcedWeights || (Object.keys(globalWeights || {}).length > 0 ? { ...globalWeights } as AlgoWeights : null);
         if (!specificWeights) {
             try {
                 specificWeights = await getAlgoWeights(drawName);
@@ -254,7 +224,7 @@ export const usePredictionGenerator = (drawName: string) => {
             }
         }
         return specificWeights;
-    }, [drawName, globalWeights, storedGenomicProfile]);
+    }, [drawName, globalWeights]);
 
     const runInference = useCallback(async (forcedWeights?: AlgoWeights) => {
         if (!isIsolated) {
@@ -326,36 +296,13 @@ export const usePredictionGenerator = (drawName: string) => {
                 'optimal_selection'
             );
             
-            const tracedNumbers = Array.from(
-                new Set([
-                    ...(res.suggestedNumbers || []),
-                    ...(res.candidates || []).slice(0, 10),
-                    ...(res.simulationScenarios || []).flatMap((s) => s.ticket),
-                ])
-            );
-            const enrichedTraceability = buildBallTraceabilityMap({
-                drawName,
-                history: activeHistory,
-                weights: specificWeights,
-                numbersToTrace: tracedNumbers,
-                selectedNumbers: res.suggestedNumbers,
-                prediction: res,
-                genomicProfile: activeGenomicProfile,
-            });
-
-            const enrichedPrediction: Prediction = {
-                ...res,
-                ballTraceability: enrichedTraceability,
-                genomicProfileSignature: activeGenomicProfile?.sequenceSignature || res.genomicProfileSignature,
-            };
-
             const activeStoreDraw = useNexusStore.getState().drawName;
             if (!activeStoreDraw || normalizeDrawName(activeStoreDraw) === normalizeDrawName(drawName)) {
-                setLastPrediction(enrichedPrediction);
+                setLastPrediction(res);
             }
             
             try {
-                await savePredictionToHistory(drawName, enrichedPrediction, undefined, metrics, activeHistory);
+                await savePredictionToHistory(drawName, res, undefined, metrics, activeHistory);
             } catch (dbErr) {
                 console.warn("[Oracle Base] Local execution success: Prediction not committed to distant repository (network isolated).", dbErr);
             }
@@ -372,7 +319,7 @@ export const usePredictionGenerator = (drawName: string) => {
             setIsComputing(false);
             setComputingStep("");
         }
-    }, [isIsolated, storeDrawName, drawName, activeHistory, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, activeGenomicProfile, globalWeights, quantumMode, flags.adversarialMode, isForensicOptimized, temporalDepth, useSpatioTemporalHawkes, resolvedNoiseLevel, resolveWeights, setLastPrediction, showToast]);
+    }, [isIsolated, storeDrawName, drawName, activeHistory, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, globalWeights, quantumMode, flags.adversarialMode, resolvedNoiseLevel, setLastPrediction, showToast]);
 
     const handleOptimizeWeights = async () => {
         // Self-learning optimization retired
@@ -398,9 +345,6 @@ export const usePredictionGenerator = (drawName: string) => {
         // l'historique isolé du tirage) : toujours un nombre réel, jamais une constante de repli.
         volatilityScore: activeVolatility.score,
         activeHistory,
-        activeGenomicProfile,
-        isGenomicLoading,
-        refreshGenomicProfile,
         runInference,
         handleOptimizeWeights
     };

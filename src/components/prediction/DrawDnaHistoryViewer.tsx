@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { DrawResult } from '../../types';
 import { useNexusStore } from '../../store/useNexusStore';
 import {
@@ -79,10 +79,8 @@ export const DrawDnaHistoryViewer: React.FC<DrawDnaHistoryViewerProps> = ({
   }, [initialDrawId, cleanHistory]);
 
   const selectedDraw = cleanHistory[selectedDrawIndex] || cleanHistory[0];
-  const fetchSeqRef = useRef(0);
 
   const fetchAttribution = useCallback(async () => {
-    const seq = ++fetchSeqRef.current;
     if (!selectedDraw) {
       setAttributions({});
       setLoading(false);
@@ -91,7 +89,6 @@ export const DrawDnaHistoryViewer: React.FC<DrawDnaHistoryViewerProps> = ({
     setLoading(true);
     try {
       const logs = await getPredictionDnaLogs(drawName);
-      if (seq !== fetchSeqRef.current) return;
       setDnaLogs(logs);
 
       const attr = await getOrReconstructWinningNumbersDna(
@@ -100,7 +97,6 @@ export const DrawDnaHistoryViewer: React.FC<DrawDnaHistoryViewerProps> = ({
         cleanHistory,
         globalWeights
       );
-      if (seq !== fetchSeqRef.current) return;
       setAttributions(attr);
 
       if (selectedDraw.gagnants && selectedDraw.gagnants.length > 0) {
@@ -109,21 +105,15 @@ export const DrawDnaHistoryViewer: React.FC<DrawDnaHistoryViewerProps> = ({
         );
       }
     } catch (err) {
-      if (seq !== fetchSeqRef.current) return;
       console.error('[DrawDnaHistoryViewer] Erreur:', err);
       showToast("Erreur de chargement de l'ADN prédictif", 'error');
     } finally {
-      if (seq === fetchSeqRef.current) {
-        setLoading(false);
-      }
+      setLoading(false);
     }
   }, [drawName, selectedDraw, cleanHistory, globalWeights, showToast]);
 
   useEffect(() => {
     fetchAttribution();
-    return () => {
-      fetchSeqRef.current += 1;
-    };
   }, [fetchAttribution]);
 
   // Correspondance stricte : aucun repli vers dnaLogs[0]

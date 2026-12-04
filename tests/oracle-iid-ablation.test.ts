@@ -93,7 +93,7 @@ describe('Oracle Prediction Pipeline & Calibration Tests (i.i.d. Noise & Invaria
     // Z-score doit être à l'intérieur de ±3.0 (p > 0.0027)
     const zScore = Math.abs(meanHits - expectedH0) / se;
     expect(zScore).toBeLessThan(3.0);
-  }, 120000);
+  });
 
   it('Test 2: Sur du bruit pur, λ = 0, marginales exactement 5/90, confiance neutre (~6%, lift 1.00x) avec note honnête', async () => {
     const history = generateIidDrawHistory(60, 'NATIONAL', 999);

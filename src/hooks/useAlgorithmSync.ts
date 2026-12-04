@@ -3,14 +3,48 @@ import { AlgoWeights } from '../types';
 import { AlgoKey } from '../shared/prediction.types';
 import { useMemo, useCallback } from 'react';
 
-import {
-  CANONICAL_LABELS_MAP,
-  CANONICAL_ALGO_CATEGORIES,
-} from '../shared/algorithmRegistry';
+export const LABELS_MAP: Record<AlgoKey, string> = {
+  [AlgoKey.FREQUENCY]: 'Fréquence',
+  [AlgoKey.GAPS]: 'Écart',
+  [AlgoKey.SPECTRAL]: 'Spectral',
+  [AlgoKey.MARKOV]: 'Markov',
+  [AlgoKey.BAYES]: 'Bayes',
+  [AlgoKey.MOMENTUM]: 'Momentum',
+  [AlgoKey.AFFINITY]: 'Affinité',
+  [AlgoKey.SPATIAL]: 'Spatial',
+  [AlgoKey.TEMPORAL]: 'Temporel',
+  [AlgoKey.FRACTAL]: 'Fractal',
+  [AlgoKey.SHADOW_PROBABILITY]: 'Probabilité Ombre',
+  [AlgoKey.NETWORK_CORRELATION]: 'Corrélation Réseau',
+  [AlgoKey.ECHO_STATE]: 'Echo State (ESN)',
+  [AlgoKey.GAP_SEQUENCE]: 'Champ Moyen d\'Ising (Spin Network)',
+  [AlgoKey.DERIVED_NEIGHBOR]: 'Voisin/Miroir/Ombre',
+  [AlgoKey.GAP_PATTERN]: 'Processus de Hawkes (Excitation Mutuelle)',
+  [AlgoKey.SEQUENCE_PATTERN]: 'Entropie de Permutation Locale',
+  [AlgoKey.GAP_CADENCE]: 'Cadence d\'Écarts',
+  [AlgoKey.GAP_TREND]: 'Tendance des Écarts',
+  [AlgoKey.INTER_MONTHLY_RESONANCE]: 'Ondelettes Multi-Échelles (Cycle 18)',
+  [AlgoKey.ISOLATION_ANOMALY]: 'Anomalie d\'Isolation (Inverse-Variance)',
+  [AlgoKey.GAP_BAND_SEQUENCE]: 'Transition de Bandes d\'Écart',
+  [AlgoKey.MACHINE_TRANSFER]: 'Transfert Machine',
+  [AlgoKey.INTER_DRAW_RESONANCE]: 'Résonance Inter-Tirages',
+  [AlgoKey.JACCARD]: 'Similitude de Jaccard',
+};
 
-export const LABELS_MAP: Record<AlgoKey, string> = CANONICAL_LABELS_MAP;
-
-export const ALGO_CATEGORIES = CANONICAL_ALGO_CATEGORIES;
+export const ALGO_CATEGORIES = [
+  {
+    name: "Fréquentiel & Transition",
+    keys: [AlgoKey.FREQUENCY, AlgoKey.MARKOV, AlgoKey.BAYES, AlgoKey.GAPS, AlgoKey.MOMENTUM, AlgoKey.GAP_CADENCE, AlgoKey.GAP_TREND, AlgoKey.GAP_BAND_SEQUENCE, AlgoKey.MACHINE_TRANSFER, AlgoKey.INTER_DRAW_RESONANCE]
+  },
+  {
+    name: "Mathématique & Structural",
+    keys: [AlgoKey.SPECTRAL, AlgoKey.FRACTAL, AlgoKey.TEMPORAL, AlgoKey.SHADOW_PROBABILITY, AlgoKey.ISOLATION_ANOMALY, AlgoKey.SEQUENCE_PATTERN, AlgoKey.INTER_MONTHLY_RESONANCE, AlgoKey.JACCARD]
+  },
+  {
+    name: "Dynamiques Avancées",
+    keys: [AlgoKey.SPATIAL, AlgoKey.AFFINITY, AlgoKey.NETWORK_CORRELATION, AlgoKey.ECHO_STATE, AlgoKey.DERIVED_NEIGHBOR, AlgoKey.GAP_PATTERN, AlgoKey.GAP_SEQUENCE]
+  }
+];
 
 export function useAlgorithmSync() {
   const globalWeights = useNexusStore((state) => state.globalWeights);

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Bar,
   BarChart,
@@ -12,13 +12,12 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { CheckCircle2, Download, RefreshCw, Sliders } from 'lucide-react';
+import { CheckCircle2, Download, Sliders } from 'lucide-react';
 import type { AlgoWeights, DrawResult } from '../../../types';
 import {
   computeMultiDrawRecalibratedWeights,
-  computeMultiDrawWinningDnaSummaryAsync,
+  computeMultiDrawWinningDnaSummary,
   type CausalDnaCategory,
-  type MultiDrawDnaSummary,
 } from '../../../services/prediction/dnaAuditLogService';
 import { applyOptimizedWeights } from '../../../services/prediction/optimizationController';
 import { useNexusStore } from '../../../store/useNexusStore';
@@ -46,52 +45,27 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
 }) => {
   const { showToast } = useToast();
   const updateGlobalWeights = useNexusStore((state) => state.updateGlobalWeights);
-  const refreshGenomicProfile = useNexusStore((state) => state.refreshGenomicProfile);
   const [windowSize, setWindowSize] = useState<number>(20);
   const [sortBy, setSortBy] = useState<'dominance' | 'lift' | 'activation'>('dominance');
   const [applyingCalibration, setApplyingCalibration] = useState<boolean>(false);
-  const [isComputingSummary, setIsComputingSummary] = useState<boolean>(true);
-  const [summary, setSummary] = useState<MultiDrawDnaSummary | null>(null);
   const [lastAppliedInfo, setLastAppliedInfo] = useState<{
     fingerprint: string;
     wasDamped: boolean;
     windowCount: number;
   } | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    setIsComputingSummary(true);
-    computeMultiDrawWinningDnaSummaryAsync(
-      drawName,
-      history,
-      activeWeights,
-      windowSize,
-      () => cancelled
-    )
-      .then((res) => {
-        if (!cancelled) {
-          setSummary(res);
-          setIsComputingSummary(false);
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          console.error('[MultiDrawDnaRetroAuditPanel] Erreur calcul async:', err);
-          setIsComputingSummary(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [drawName, history, activeWeights, windowSize]);
+  const summary = useMemo(
+    () => computeMultiDrawWinningDnaSummary(drawName, history, activeWeights, windowSize),
+    [drawName, history, activeWeights, windowSize]
+  );
 
   const recalibrationPreview = useMemo(
-    () => (summary ? computeMultiDrawRecalibratedWeights(summary, activeWeights) : null),
+    () => computeMultiDrawRecalibratedWeights(summary, activeWeights),
     [summary, activeWeights]
   );
 
   const handleApplyRetroRecalibration = async () => {
-    if (!summary || !recalibrationPreview || summary.evaluatedDrawsCount < 2 || applyingCalibration) return;
+    if (summary.evaluatedDrawsCount < 2 || applyingCalibration) return;
     setApplyingCalibration(true);
     try {
       const optResult = await applyOptimizedWeights({
@@ -112,7 +86,6 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
       });
 
       await updateGlobalWeights(optResult.appliedWeights, drawName);
-      await refreshGenomicProfile(drawName, { force: true });
       audioEngine.play('success');
       setLastAppliedInfo({
         fingerprint: optResult.fingerprint,
@@ -135,7 +108,6 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
   };
 
   const sortedAlgos = useMemo(() => {
-    if (!summary) return [];
     const copy = [...summary.algoStats];
     copy.sort((a, b) => {
       if (sortBy === 'lift') return b.liftRatio - a.liftRatio;
@@ -146,10 +118,9 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
         : b.liftRatio - a.liftRatio;
     });
     return copy;
-  }, [summary, sortBy]);
+  }, [summary.algoStats, sortBy]);
 
   const topChartAlgos = useMemo(() => {
-    if (!summary) return [];
     return [...summary.algoStats]
       .sort((a, b) => b.meanWinningActivationPct - a.meanWinningActivationPct)
       .slice(0, 8)
@@ -158,10 +129,9 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
         shortLabel:
           item.label.length > 16 ? `${item.label.slice(0, 15)}…` : item.label,
       }));
-  }, [summary]);
+  }, [summary.algoStats]);
 
   const categoryEntries = useMemo(() => {
-    if (!summary) return [];
     const keys: CausalDnaCategory[] = [
       'RESONANT_HARMONIC',
       'GAP_RECOVERY',
@@ -179,16 +149,7 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
       .filter((item) => item.count > 0);
   }, [summary]);
 
-  if (isComputingSummary && !summary) {
-    return (
-      <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 flex items-center justify-center gap-3 text-sm text-slate-300">
-        <RefreshCw size={16} className="animate-spin text-indigo-400" />
-        <span>Rétro-audit causal anté-tirage sur {windowSize} tirages en cours...</span>
-      </div>
-    );
-  }
-
-  if (!summary || !recalibrationPreview || summary.evaluatedDrawsCount === 0) {
+  if (summary.evaluatedDrawsCount === 0) {
     return (
       <div className="bg-slate-900 border border-slate-800 rounded-2xl p-8 text-center text-sm text-slate-400">
         Historique insuffisant pour exécuter un rétro-audit causal multi-tirages (au

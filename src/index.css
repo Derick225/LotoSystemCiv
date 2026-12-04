@@ -3,22 +3,21 @@
 @tailwind utilities;
 
 @layer base {
-  html {
-    font-family: "IBM Plex Sans", "Inter", system-ui, -apple-system, sans-serif;
-  }
-
   body {
-    @apply bg-slate-50 text-slate-900 dark:bg-nexus-950 dark:text-slate-100 antialiased overflow-x-hidden;
-    overscroll-behavior-y: none;
-    -webkit-tap-highlight-color: transparent;
+    @apply bg-nexus-950 text-slate-200 antialiased overflow-x-hidden;
+    overscroll-behavior-y: none; /* Empêche le pull-to-refresh natif du navigateur */
+    -webkit-tap-highlight-color: transparent; /* Retire le rectangle bleu au click sur iOS */
+
+    /* Micro-typographie mobile de précision */
     text-rendering: optimizeLegibility;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "ss01"; /* Caractères alternatifs Inter optimisés pour la lecture rapide */
   }
-
+  
+  /* Ajustement de la tension d'affichage pour les titres */
   h1, h2, h3, h4, h5, h6 {
-    font-family: "Plus Jakarta Sans", "IBM Plex Sans", sans-serif;
-    @apply tracking-tight font-bold;
+    @apply tracking-tight font-medium;
     text-rendering: optimizeLegibility;
   }
 
@@ -27,8 +26,29 @@
     h2, h3 { @apply tracking-tight leading-snug; }
   }
 
+  /* Platinum Selection Color */
   ::selection {
-    @apply bg-cyan-500/30 text-slate-900 dark:text-white;
+    @apply bg-indigo-500/40 text-white;
+  }
+
+  /* Scanlines Effect (Subtle CRT) */
+  body::after {
+    content: "";
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 100vw;
+    height: 100vh;
+    background: repeating-linear-gradient(
+      0deg,
+      rgba(0, 0, 0, 0.15),
+      rgba(0, 0, 0, 0.15) 1px,
+      transparent 1px,
+      transparent 2px
+    );
+    pointer-events: none;
+    z-index: 9999;
+    opacity: 0.3;
   }
 
   .safe-top { padding-top: env(safe-area-inset-top); }
@@ -37,27 +57,57 @@
 
 @layer utilities {
   .glass-morphism {
-    @apply bg-white/80 dark:bg-white/[0.03] backdrop-blur-xl border border-slate-200 dark:border-white/10 shadow-sm;
+    @apply bg-white/[0.03] backdrop-blur-xl border border-white/10 shadow-[0_4px_30px_rgba(0,0,0,0.1)];
   }
   .glass-card {
-    @apply bg-white dark:bg-slate-900/60 backdrop-blur-md border border-slate-200 dark:border-slate-800 hover:border-cyan-500/40 transition-colors duration-200 shadow-sm dark:shadow-xl dark:shadow-black/30;
+    @apply bg-slate-900/40 backdrop-blur-md border border-white/5 hover:border-indigo-500/30 hover:bg-slate-800/60 transition-all duration-300 shadow-xl shadow-black/40;
   }
   .glass-panel {
-    @apply bg-white dark:bg-slate-900/80 backdrop-blur-xl border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden;
+    @apply bg-black/40 backdrop-blur-2xl border border-white/5 rounded-3xl overflow-hidden;
+  }
+  .neural-border {
+    position: relative;
+  }
+  .neural-border::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0; bottom: 0;
+    border-radius: inherit;
+    padding: 1px;
+    background: linear-gradient(45deg, rgba(255,255,255,0.1), rgba(99,102,241,0.5), rgba(255,255,255,0.1));
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask-composite: exclude;
+    pointer-events: none;
   }
   .scrollbar-hide::-webkit-scrollbar { display: none; }
   .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
   .dir-rtl { direction: rtl; }
+  
+  .text-glow-indigo { text-shadow: 0 0 15px rgba(99, 102, 241, 0.6); }
+  .text-glow-red { text-shadow: 0 0 15px rgba(244, 63, 94, 0.6); }
+  .text-glow-emerald { text-shadow: 0 0 15px rgba(16, 185, 129, 0.6); }
+  
+  .text-shimmer {
+    background: linear-gradient(to right, #4f46e5 20%, #a78bfa 40%, #a78bfa 60%, #4f46e5 80%);
+    background-size: 200% auto;
+    color: transparent;
+    background-clip: text;
+    -webkit-background-clip: text;
+    animation: shimmer 4s linear infinite;
+  }
 
+  /* Fix pour les conteneurs mobiles qui débordent */
   .mobile-stack {
     @apply flex flex-col md:flex-row;
   }
-
+  
   .break-words-custom {
     word-break: break-word;
     overflow-wrap: break-word;
   }
 
+  /* Typographie Fluide & Responsive Adaptative */
   .text-fluid-xs { font-size: clamp(0.675rem, 0.65rem + 0.15vw, 0.75rem); }
   .text-fluid-sm { font-size: clamp(0.75rem, 0.7rem + 0.25vw, 0.875rem); }
   .text-fluid-base { font-size: clamp(0.875rem, 0.825rem + 0.35vw, 1rem); }
@@ -67,6 +117,7 @@
   .text-fluid-3xl { font-size: clamp(1.5rem, 1.35rem + 1vw, 1.875rem); }
   .text-fluid-4xl { font-size: clamp(1.875rem, 1.7rem + 1.3vw, 2.5rem); }
 
+  /* Interligne optimal et aéré pour la lecture longue sur petits écrans */
   .mobile-optimal-leading {
     line-height: 1.45;
     @media (max-width: 640px) {
@@ -74,36 +125,45 @@
     }
   }
 
+  /* Alignement déterministe pour les tables et badges de numéros */
   .num-spacing-tabular {
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
   }
 
+  /* Micro-espacement pour petits labels en majuscules (Mono) */
   .micro-caps-tracking {
     letter-spacing: 0.08em;
     @apply uppercase;
   }
 }
 
+/* Custom Scrollbars (Premium Feel) */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-  background: transparent;
+  background: #020617; 
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #334155;
+  background: #1e293b; 
   border-radius: 10px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  @apply bg-cyan-600;
+  @apply bg-indigo-600;
 }
 
 @media (max-width: 768px) {
   .custom-scrollbar::-webkit-scrollbar { width: 3px; height: 3px; }
   .custom-scrollbar::-webkit-scrollbar-thumb { @apply bg-slate-700; }
 }
+
+@keyframes marquee { 0% { transform: translateX(0); } 100% { transform: translateX(-33.33%); } }
+@keyframes bounceSubtle { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-3px); } }
+
+.animate-bounce-subtle { animation: bounceSubtle 2s infinite; }
+.animate-marquee { animation: marquee 30s linear infinite; }

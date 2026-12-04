@@ -8,7 +8,7 @@ import { drawHasMachineNumbers } from '../constants';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { applyOptimizedWeights } from './prediction/optimizationController';
 import {
-  synthesizeDnaGeneSequenceAndWeightsAsync,
+  synthesizeDnaGeneSequenceAndWeights,
   type DnaGeneSynthesisResult,
   type DnaGeneCodon,
 } from './prediction/dnaGeneSequenceService';
@@ -362,7 +362,7 @@ export const synthesizePostMortemLearningSession = async (
   const drawName = referenceReport?.drawName || history[0]?.drawName || 'GLOBAL';
   const currentWeights = baseWeights || (await getAlgoWeights(drawName));
 
-  const synthesis = await synthesizeDnaGeneSequenceAndWeightsAsync({
+  const synthesis = synthesizeDnaGeneSequenceAndWeights({
     drawName,
     history,
     currentWeights,

@@ -69,23 +69,23 @@ describe('Cross-Module Linkages & Pipeline Reinforcements', () => {
     const store = useNexusStore.getState();
 
     store.navigateToModule('Prediction');
-    expect(useNexusStore.getState().activeMainTab).toBe('Predictions');
+    expect(useNexusStore.getState().activeMainTab).toBe('Oracle');
     expect(useNexusStore.getState().activeSubTab).toBe('prediction');
 
     store.navigateToModule('Inference');
-    expect(useNexusStore.getState().activeMainTab).toBe('Predictions');
+    expect(useNexusStore.getState().activeMainTab).toBe('Oracle');
     expect(useNexusStore.getState().activeSubTab).toBe('prediction');
 
     store.navigateToModule('Combinations');
-    expect(useNexusStore.getState().activeMainTab).toBe('Labo');
+    expect(useNexusStore.getState().activeMainTab).toBe('Topologie');
     expect(useNexusStore.getState().activeSubTab).toBe('combinations');
 
     store.navigateToModule('Kernel');
-    expect(useNexusStore.getState().activeMainTab).toBe('Labo');
+    expect(useNexusStore.getState().activeMainTab).toBe('Topologie');
     expect(useNexusStore.getState().activeSubTab).toBe('python');
 
     store.navigateToModule('Genomique', 'GENE_SEQUENCER');
-    expect(useNexusStore.getState().activeMainTab).toBe('Genes');
+    expect(useNexusStore.getState().activeMainTab).toBe('Forensic');
     expect(useNexusStore.getState().activeSubTab).toBe('GENE_SEQUENCER');
 
     store.navigateToModule('admin', 'tuning');

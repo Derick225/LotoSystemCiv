@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts"
-import { requireEdgeSession } from "../../_shared/auth.ts";
 
 const PaymentInitSchema = z.object({
     userId: z.string().uuid(),
@@ -11,11 +10,6 @@ const PaymentInitSchema = z.object({
 export async function handleInitPayment(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === 'OPTIONS') {
     return new Response('ok', { headers: corsHeaders })
-  }
-
-  const auth = await requireEdgeSession(req, corsHeaders);
-  if (!auth.ok) {
-    return auth.response;
   }
 
   try {
@@ -30,15 +24,6 @@ export async function handleInitPayment(req: Request, reqBody?: any): Promise<Re
     }
 
     const { userId, amount } = validation.data;
-
-    if (auth.user && auth.user.id !== userId && auth.user.app_metadata?.role !== 'admin') {
-        return new Response(JSON.stringify({
-            error: "Accès refusé : vous ne pouvez initier un paiement que pour votre propre compte."
-        }), {
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-            status: 403
-        });
-    }
 
     const apikey = Deno.env.get('CINETPAY_API_KEY');
     const site_id = Deno.env.get('CINETPAY_SITE_ID');
@@ -61,7 +46,7 @@ export async function handleInitPayment(req: Request, reqBody?: any): Promise<Re
         customer_id: userId,
         customer_name: "Utilisateur",
         customer_surname: "Premium",
-        customer_email: auth.user?.email || "user@example.com",
+        customer_email: "user@example.com",
         customer_phone_number: "00000000",
         customer_address: "Abidjan",
         customer_city: "Abidjan",
@@ -83,11 +68,7 @@ export async function handleInitPayment(req: Request, reqBody?: any): Promise<Re
     const data = await response.json();
 
     if (data.code === '201') {
-        return new Response(JSON.stringify({
-            success: true,
-            payment_url: data.data.payment_url,
-            transaction_id
-        }), {
+        return new Response(JSON.stringify({ success: true, payment_url: data.data.payment_url }), {
             headers: { ...corsHeaders, 'Content-Type': 'application/json' },
             status: 200
         });

@@ -66,13 +66,9 @@ export const TopologyHub: React.FC<TopologyHubProps> = ({ drawName }) => {
     if (sub === "spatial" || sub === "neural" || sub === "geometry" || sub === "network") {
       setPillar("geometry_networks");
       setGeomSubView(sub === "neural" ? "neural" : "spatial");
-    } else if (sub === "synergy" || sub === "decision" || sub === "decision_forest" || sub === "forest" || sub === "tree" || sub === "affinities") {
+    } else if (sub === "synergy" || sub === "decision" || sub === "tree" || sub === "affinities") {
       setPillar("synergy_decisions");
-      setSynergySubView(
-        sub === "decision" || sub === "decision_forest" || sub === "forest" || sub === "tree"
-          ? "decision"
-          : "synergy",
-      );
+      setSynergySubView(sub === "decision" || sub === "tree" ? "decision" : "synergy");
     } else if (sub === "interdraw" || sub === "inter_draw" || sub === "relations" || sub === "crossdraw" || sub === "familles") {
       setPillar("inter_draw_relations");
     } else if (sub === "combinations" || sub === "python" || sub === "kernel") {
@@ -91,7 +87,7 @@ export const TopologyHub: React.FC<TopologyHubProps> = ({ drawName }) => {
 
       const contentElement = document.getElementById("topology-content");
       if (contentElement) {
-        contentElement.scrollIntoView({ behavior: "auto", block: "nearest" });
+        contentElement.scrollIntoView({ behavior: "smooth", block: "start" });
       }
     };
 

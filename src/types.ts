@@ -1,7 +1,5 @@
 export * from "./shared/prediction.types";
-export * from "./shared/genomic.types";
 import { AlgoKey, AlgoWeights, PredictionStrategy, ScoreBreakdown } from "./shared/prediction.types";
-import type { BallGeneTraceability } from "./shared/genomic.types";
 
 export interface GapEfficiency {
   number: number;
@@ -247,8 +245,6 @@ export interface Prediction {
     maxLiftVsUniform: number;
   };
   simulationScenarios?: SimulationScenarioItem[];
-  ballTraceability?: Record<number, BallGeneTraceability>;
-  genomicProfileSignature?: string;
   pipeline?: 'full' | 'simplified' | 'degraded';
   expectedLift?: number;
 }
@@ -821,8 +817,6 @@ export interface ForestVote {
   dnaAffinity?: number;
   dnaMultiplier?: number;
   isDnaBoosted?: boolean;
-  preDrawRank?: number;
-  causalChannelsCount?: number;
   votes: { temporal: number; spatial: number; structural: number };
   decisionPath: DecisionNode;
   features: { isConsensusTrap: boolean; values?: number[] };

@@ -48,7 +48,7 @@ export const MachineTransferTab: React.FC<{ drawName: string }> = ({
       <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4 bg-slate-900/70 p-6 md:p-8 rounded-3xl border border-white/5 backdrop-blur-xl shadow-2xl relative overflow-hidden">
         <div className="space-y-1.5 relative z-10">
           <div className="inline-flex items-center gap-2 px-3 py-1 bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 font-black text-[10px] rounded-lg uppercase tracking-wider">
-            <Cpu size={13} className="text-cyan-400" />
+            <Cpu size={13} className="text-cyan-400 animate-pulse" />
             Matrice de Transfert Machine & Gagnants
           </div>
           <h2 className="text-2xl md:text-3xl font-black text-white uppercase tracking-tight flex items-center gap-3">
@@ -64,7 +64,7 @@ export const MachineTransferTab: React.FC<{ drawName: string }> = ({
             <span className="text-[10px] text-slate-500 font-bold block uppercase">
               Taux de Transfert Direct
             </span>
-            <span className="text-xl font-black font-mono tabular-nums text-cyan-400">
+            <span className="text-xl font-black font-mono text-cyan-400">
               {report.directTransferRate.toFixed(1)}%
             </span>
           </div>
@@ -78,7 +78,7 @@ export const MachineTransferTab: React.FC<{ drawName: string }> = ({
             Tirages avec Machine
           </span>
           <div className="my-2">
-            <span className="text-3xl font-black font-mono tabular-nums text-white">
+            <span className="text-3xl font-black font-mono text-white">
               {report.totalDrawsWithMachine}
             </span>
             <span className="text-[10px] text-slate-500 block mt-0.5">
@@ -96,7 +96,7 @@ export const MachineTransferTab: React.FC<{ drawName: string }> = ({
             Moyenne Transferts / Tirage
           </span>
           <div className="my-2">
-            <span className="text-3xl font-black font-mono tabular-nums text-indigo-400">
+            <span className="text-3xl font-black font-mono text-indigo-400">
               {report.meanTransfersPerDraw.toFixed(2)}
             </span>
             <span className="text-[10px] text-slate-500 block mt-0.5">
@@ -199,13 +199,13 @@ export const MachineTransferTab: React.FC<{ drawName: string }> = ({
                 >
                   {cand.recommendationTag}
                 </span>
-                <span className="text-xs font-mono tabular-nums font-black text-cyan-400">
+                <span className="text-xs font-mono font-black text-cyan-400">
                   {cand.confidenceScore}% Conf.
                 </span>
               </div>
 
               <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center font-mono tabular-nums font-black text-xl border border-cyan-500/20 shadow-inner">
+                <div className="w-12 h-12 rounded-2xl bg-cyan-500/10 text-cyan-400 flex items-center justify-center font-mono font-black text-xl border border-cyan-500/20 shadow-inner">
                   {cand.number}
                 </div>
                 <div>
@@ -216,18 +216,13 @@ export const MachineTransferTab: React.FC<{ drawName: string }> = ({
                       ? `Miroir de Machine ${cand.sourceMachineNumber}`
                       : `Transition de ${cand.sourceMachineNumber}`}
                   </span>
-                  <span className="text-xs font-bold text-slate-200 tabular-nums">
+                  <span className="text-xs font-bold text-slate-200">
                     {cand.historicalTransferCount} transferts passés
                   </span>
-                  {cand.preDrawRank !== undefined && (
-                    <span className="block text-[10px] font-mono tabular-nums text-emerald-400/90 mt-0.5">
-                      Rang pré-tirage #{cand.preDrawRank} / 90
-                    </span>
-                  )}
                 </div>
               </div>
 
-              <div className="pt-2 border-t border-white/5 flex justify-between text-[10px] font-mono tabular-nums text-slate-400">
+              <div className="pt-2 border-t border-white/5 flex justify-between text-[10px] font-mono text-slate-400">
                 <span>Taux de conversion :</span>
                 <span className="text-cyan-400 font-bold">
                   {cand.transferProbability}%

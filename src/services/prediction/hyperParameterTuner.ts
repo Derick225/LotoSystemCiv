@@ -1,18 +1,8 @@
 import { DrawResult, AlgoWeights } from "../../types";
-import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
-import { drawHasMachineNumbers } from "../../constants";
-import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { calculateStatisticalBounds, calculateFractalIndex } from "../mathService";
 import { calculateSpatioTemporalHawkes } from "../../utils/engine/hawkesEngine";
 import { calculateScores } from "./scoringEngine";
 import { extractFeatures, ExtractedFeatures } from "./featureExtractor";
-import { createMicroDnaContext } from "./microDnaService";
-import {
-  DOMAIN_SIZE,
-  DRAW_SIZE,
-  T0_CYCLE,
-  VALIDATION_FRACTION,
-} from "../workers/sharedOptimizerCore";
 import { EnhancedMetrics } from "./metrics.types";
 import {
   calculatePoissonScores,
@@ -80,33 +70,15 @@ export const DEFAULT_HYPERPARAMETERS: PredictiveHyperparameters = {
   pcaVarianceThreshold: 0.95
 };
 
-const MIN_CONTEXT_DRAWS = DRAW_SIZE * 2; // 10 tirages minimum pour stabiliser l'inférence
-
-const sanitizeWeightsForTuner = (
-  drawName: string,
-  history: DrawResult[],
-  weights: AlgoWeights
-): { effectiveWeights: AlgoWeights; hasMachine: boolean } => {
-  const hasMachine = drawHasMachineNumbers(drawName, history);
-  const effectiveWeights: AlgoWeights = { ...weights };
-  for (const retiredKey of RETIRED_ALGO_WEIGHT_KEYS) {
-    effectiveWeights[retiredKey] = 0;
-  }
-  if (!hasMachine) {
-    effectiveWeights[AlgoKey.MACHINE_TRANSFER] = 0;
-  }
-  return { effectiveWeights, hasMachine };
-};
-
 /**
  * Calcule le rayon spectral (plus grande valeur propre) de la matrice de covariance de manière 100% déterministe.
- * Utilise la méthode de la puissance (Power Iteration) avec initialisation uniforme normée pour ZÉRO HASARD.
- *
- * JSDOC: La dérivation du taux d'apprentissage à partir de l'inverse du rayon spectral
- * garantit mathématiquement la convergence de la descente de gradient sans oscillation.
+ * Utilise la méthode de la puissance (Power Iteration) avec une initialisation seedée déterministe pour ZÉRO HASARD.
+ * 
+ * JSDOC: La dérivation du taux d'apprentissage à partir de l'inverse du rayon spectral (rayon de la plus grande valeur propre)
+ * garantit mathématiquement la convergence de la descente de gradient stochastique en évitant les oscillations et divergences.
  */
 export const calculateSpectralRadius = (features: number[][]): number => {
-  if (!features || features.length < 2 || !features[0] || features[0].length === 0) return 1.0;
+  if (!features || features.length === 0) return 1.0;
   const nSamples = features.length;
   const nFeatures = features[0].length;
 
@@ -114,7 +86,7 @@ export const calculateSpectralRadius = (features: number[][]): number => {
   const means = new Float64Array(nFeatures);
   for (let i = 0; i < nSamples; i++) {
     for (let j = 0; j < nFeatures; j++) {
-      means[j] += features[i][j] ?? 0;
+      means[j] += features[i][j];
     }
   }
   for (let j = 0; j < nFeatures; j++) {
@@ -124,34 +96,34 @@ export const calculateSpectralRadius = (features: number[][]): number => {
   const stdDevs = new Float64Array(nFeatures);
   for (let i = 0; i < nSamples; i++) {
     for (let j = 0; j < nFeatures; j++) {
-      stdDevs[j] += Math.pow((features[i][j] ?? 0) - means[j], 2);
+      stdDevs[j] += Math.pow(features[i][j] - means[j], 2);
     }
   }
   for (let j = 0; j < nFeatures; j++) {
     stdDevs[j] = Math.sqrt(stdDevs[j] / (nSamples - 1)) || 1.0;
   }
 
-  // 2. Construire la matrice de covariance normalisée
+  // 2. Construire la matrice de covariance
   const cov = Array.from({ length: nFeatures }, () => new Float64Array(nFeatures));
   for (let j1 = 0; j1 < nFeatures; j1++) {
     for (let j2 = 0; j2 < nFeatures; j2++) {
       let sum = 0;
       for (let i = 0; i < nSamples; i++) {
-        const x1 = ((features[i][j1] ?? 0) - means[j1]) / stdDevs[j1];
-        const x2 = ((features[i][j2] ?? 0) - means[j2]) / stdDevs[j2];
+        const x1 = (features[i][j1] - means[j1]) / stdDevs[j1];
+        const x2 = (features[i][j2] - means[j2]) / stdDevs[j2];
         sum += x1 * x2;
       }
       cov[j1][j2] = sum / (nSamples - 1);
     }
   }
 
-  // 3. Méthode de la puissance déterministe pour la plus grande valeur propre
+  // 3. Méthode de la puissance pour trouver le vecteur propre dominant (ZÉRO HASARD)
   let v = new Float64Array(nFeatures);
   const initVal = 1.0 / Math.sqrt(nFeatures);
   for (let j = 0; j < nFeatures; j++) v[j] = initVal;
 
   let maxEigenValue = 1.0;
-  const maxIterations = Math.max(30, nFeatures * 2);
+  const maxIterations = 30;
   const convergenceTolerance = Number.EPSILON * 1e4;
 
   for (let iter = 0; iter < maxIterations; iter++) {
@@ -185,7 +157,8 @@ export const calculateSpectralRadius = (features: number[][]): number => {
 };
 
 /**
- * Détermine dynamiquement le seuil de variance PCA à partir de la dimension réelle des canaux actifs.
+ * Détermine dynamiquement le seuil de variance PCA à partir de la dimension des caractéristiques.
+ * Supprime le nombre magique 0.95 en le reliant de manière continue et asymptotique à nFeatures.
  */
 export const getDynamicPcaVarianceThreshold = (nFeatures: number): number => {
   if (nFeatures <= 0) return 0.95;
@@ -196,6 +169,7 @@ export const getDynamicPcaVarianceThreshold = (nFeatures: number): number => {
  * Évalue une perte propre invariante par permutation des étiquettes [1..90] :
  * moyenne équipondérée du ratio de Log-Loss marginal (water-filling Σ q_n = 5 vs baseline 5/90)
  * et du rang doux normalisé par l'espérance uniforme ((90 + 1) / 2 = 45.5).
+ * Centrée autour de 1.0 sous bruit uniforme — zéro seuil arbitraire.
  */
 const evaluateSoftRankingLoss = (
   scores: { num: number; score: number }[],
@@ -203,6 +177,8 @@ const evaluateSoftRankingLoss = (
 ): number => {
   if (winners.length === 0) return 1.0;
 
+  const DOMAIN_SIZE = 90;
+  const DRAW_SIZE = 5;
   const UNIFORM_P = DRAW_SIZE / DOMAIN_SIZE;
   const UNIFORM_LOG_LOSS = -(
     UNIFORM_P * Math.log(UNIFORM_P) +
@@ -283,20 +259,9 @@ const evaluateSoftRankingLoss = (
 };
 
 /**
- * Dérive la profondeur locale de contexte de manière continue à partir de T0_CYCLE (18 tirages)
- * et de l'exposant de Hurst de l'historique purifié (zéro constante magique 30).
- */
-const computeAdaptiveContextWindow = (history: DrawResult[]): { depth: number; hurst: number } => {
-  const hurstRes = calculateFractalIndex(history);
-  const hurst = Number.isFinite(hurstRes) ? Math.max(0.05, Math.min(0.95, hurstRes)) : 0.5;
-  const targetWindow = Math.round(T0_CYCLE * (1.0 + 2.0 * hurst)); // ~36 à H=0.5, borné par history.length
-  const depth = Math.max(MIN_CONTEXT_DRAWS, Math.min(history.length, targetWindow));
-  return { depth, hurst };
-};
-
-/**
  * Fonction interne de calcul de score avec hyper-paramètres injectables.
- * Reproduit la boucle d'inférence avec masquage strict du canal Machine et isolation par tirage.
+ * Reproduit la boucle d'inférence avec des paramètres fluctuants de manière 100% déterministe.
+ * Utilise un HyperSearchContext pour partager et éviter de recalculer les métriques statiques.
  */
 const simulateInferenceWithHyperparameters = async (
   drawName: string,
@@ -306,13 +271,12 @@ const simulateInferenceWithHyperparameters = async (
   useSpatioTemporalHawkes: boolean = true,
   context?: HyperSearchContext
 ): Promise<{ num: number; score: number }[]> => {
-  const { depth, hurst } = computeAdaptiveContextWindow(history);
-  const localHistoryContext = history.slice(0, depth);
+  const localHistoryContext = history.slice(0, 30); // Limite le contexte pour des performances de calcul optimales
   const cacheKey = history.length;
 
   let features = context?.featuresCache.get(cacheKey);
   if (!features) {
-    features = await extractFeatures(drawName, history, depth);
+    features = await extractFeatures(drawName, history, 30);
     if (context) {
       context.featuresCache.set(cacheKey, features);
     }
@@ -334,6 +298,9 @@ const simulateInferenceWithHyperparameters = async (
       ? calculateSpatioTemporalHawkes(localHistoryContext, drawName)
       : calculateHawkesExcitation(localHistoryContext);
 
+    const hurstRes = calculateFractalIndex(history);
+    const hurstExponent = Number.isFinite(hurstRes) ? hurstRes : 0.5;
+
     base = {
       poissonScores,
       temporalScores,
@@ -346,7 +313,7 @@ const simulateInferenceWithHyperparameters = async (
       symbioticClusterScores,
       anomalyScores,
       hawkesBaseScores,
-      hurstExponent: hurst
+      hurstExponent
     };
 
     if (context) {
@@ -359,16 +326,19 @@ const simulateInferenceWithHyperparameters = async (
   const spatialHotSpots = calculateSpatialHotSpots(localHistoryContext, base.hurstExponent, params.spatialSigma);
   const topologicalLyapunovScores = calculateTopologicalLyapunov(localHistoryContext, params.lyapunovHorizon);
 
+  // Appliquer le facteur de vélocité
   const gapVelocityScores = { ...base.gapVelocityScores };
   for (const k in gapVelocityScores) {
     gapVelocityScores[k] *= params.gapVelocityWeight;
   }
 
+  // Appliquer la décroissance Hawkes relativement à la valeur nominale de référence
   const hawkesExcitationScores = { ...base.hawkesBaseScores };
   for (const k in hawkesExcitationScores) {
     hawkesExcitationScores[k] *= (params.hawkesDecay / DEFAULT_HYPERPARAMETERS.hawkesDecay);
   }
 
+  // Fusionner les métriques avec compatibilité double-clés (ancien/nouveau code)
   const computedMetrics: EnhancedMetrics = {
     poisson: base.poissonScores,
     bayes: bayesScores,
@@ -392,11 +362,11 @@ const simulateInferenceWithHyperparameters = async (
     statisticalBounds: calculateStatisticalBounds(history),
   };
 
-  return calculateScores(features, weights, computedMetrics, history, undefined, drawName);
+  return calculateScores(features, weights, computedMetrics, history);
 };
 
 /**
- * Calcule la perte composite walk-forward d'un jeu d'hyperparamètres sur [startIdx, endIdx).
+ * Calcule la perte composite walk-forward d'un jeu d'hyperparamètres sur une fenêtre chronologique [startIdx, endIdx).
  * Chaque tirage t n'observe strictement que history.slice(t + 1) (zéro fuite future).
  */
 const backtestHyperparameterSet = async (
@@ -410,9 +380,9 @@ const backtestHyperparameterSet = async (
   startIdx: number = 0,
   endIdx?: number
 ): Promise<number> => {
-  const maxEnd = Math.max(0, history.length - MIN_CONTEXT_DRAWS);
+  const maxEnd = Math.max(0, history.length - 10);
   const safeStart = Math.max(0, startIdx);
-  const safeEnd = Math.min(maxEnd, endIdx ?? Math.min(maxEnd, safeStart + DRAW_SIZE + 1));
+  const safeEnd = Math.min(maxEnd, endIdx ?? Math.min(maxEnd, safeStart + 6));
   if (safeEnd <= safeStart) return 1.0;
 
   let totalLossSum = 0;
@@ -422,7 +392,7 @@ const backtestHyperparameterSet = async (
     await new Promise(r => setTimeout(r, 0));
     const targetDraw = history[t];
     const subHistory = history.slice(t + 1);
-    if (subHistory.length < MIN_CONTEXT_DRAWS) continue;
+    if (subHistory.length < 10) continue;
 
     const winners = targetDraw.gagnants;
     if (!winners || winners.length === 0) continue;
@@ -477,12 +447,16 @@ export const adaptiveParameterSearch = async (
   let bestVal = (minVal + maxVal) / 2.0;
   let bestRank = Infinity;
 
+  // Deux itérations de raffinement successif adaptatif
   for (let refine = 0; refine < 2; refine++) {
     const stepSize = stepsCount > 1 ? (high - low) / (stepsCount - 1) : 0;
+    const testValues: number[] = [];
     const ranks: number[] = [];
 
     for (let i = 0; i < stepsCount; i++) {
       const val = low + i * stepSize;
+      testValues.push(val);
+
       const testParams = { ...currentParams, [paramName]: val };
       const rank = await backtestHyperparameterSet(
         drawName,
@@ -503,6 +477,7 @@ export const adaptiveParameterSearch = async (
       }
     }
 
+    // Calcul de l'entropie de Shannon du paysage de perte pour adapter le raffinement
     const minRank = Math.min(...ranks);
     const exps = ranks.map(r => Math.exp(-(r - minRank) / 2.0));
     const sumExps = exps.reduce((a, b) => a + b, 0);
@@ -515,7 +490,7 @@ export const adaptiveParameterSearch = async (
       }
     }
 
-    log.push(`[Tuner - ${String(paramName)}] Itération ${refine + 1}: borne=[${low.toFixed(4)}, ${high.toFixed(4)}], entropie=${entropy.toFixed(4)}`);
+    log.push(`[Tuner - ${String(paramName)}] Itération de raffinement ${refine + 1}: low=${low.toFixed(4)}, high=${high.toFixed(4)}, entropy=${entropy.toFixed(4)}`);
 
     const refinementFactor = 1.0 / (1.0 + entropy);
     const currentRange = high - low;
@@ -530,11 +505,8 @@ export const adaptiveParameterSearch = async (
 
 /**
  * OPTIMISATION DE COORDONNÉES DÉTERMINISTE (Coordinate Descent) :
- * - Purifie strictement l'historique sur drawName
- * - Exclut le canal Machine de la matrice de covariance spectrale lorsque absent
- * - Utilise l'extracteur causal unifié 90×25 pour le rayon spectral et la dimension PCA
- * - Dérive continûment les intervalles de recherche de l'exposant de Hurst et de T0_CYCLE
- * - Applique un rollback strict hors-échantillon si aucun gain OOS réel
+ * Ajuste séquentiellement chaque hyper-paramètre pour minimiser le rang moyen des gagnants passés.
+ * 100% reproductible et déterministe.
  */
 export const tunePredictiveHyperparameters = async (
   drawName: string,
@@ -558,25 +530,20 @@ export const tunePredictiveHyperparameters = async (
     return { tunedParams: currentParams, accuracyGain: 0, applied: false, log };
   }
 
-  const rawPureHistory = purifyHistoryForDraw(drawName, history);
-  const { effectiveWeights, hasMachine } = sanitizeWeightsForTuner(drawName, rawPureHistory, weights);
-  const pureHistory = hasMachine
-    ? rawPureHistory
-    : rawPureHistory.map((d) => ({ ...d, machine: [] }));
-
-  const usable = pureHistory.length - MIN_CONTEXT_DRAWS;
-  if (usable < MIN_CONTEXT_DRAWS) {
+  const usable = history.length - 10;
+  if (usable < 10) {
     log.push("Historique insuffisant pour une séparation entraînement/validation hors-échantillon (minimum 20 tirages). Retour aux valeurs par défaut.");
     return { tunedParams: currentParams, accuracyGain: 0, applied: false, log };
   }
 
-  // Séparation chronologique stricte dérivée de VALIDATION_FRACTION (5/18) :
-  const maxValDraws = Math.round(T0_CYCLE * 0.55); // 10
-  const valCount = Math.max(4, Math.min(maxValDraws, Math.floor(usable * VALIDATION_FRACTION)));
+  // Séparation chronologique stricte :
+  // - Validation hors-échantillon : les valCount tirages les plus récents [0 .. valCount)
+  // - Accordage (Tuning) : les tuneCount tirages immédiatement antérieurs [valCount .. valCount + tuneCount)
+  const valCount = Math.max(4, Math.min(10, Math.floor(usable * 0.35)));
   const tuneStartIdx = valCount;
-  const tuneEndIdx = Math.min(usable, valCount + Math.max(DRAW_SIZE, Math.min(maxValDraws, usable - valCount)));
+  const tuneEndIdx = Math.min(usable, valCount + Math.max(5, Math.min(10, usable - valCount)));
 
-  log.push(`Début de l'optimisation déterministe (Accordage: ${tuneEndIdx - tuneStartIdx} tirages, Validation hors-échantillon: ${valCount} tirages, Machine: ${hasMachine ? 'Active' : 'Masquée 0%'})...`);
+  log.push(`Début de l'optimisation déterministe avec split chronologique strict (Accordage: ${tuneEndIdx - tuneStartIdx} tirages, Validation hors-échantillon: ${valCount} tirages)...`);
   onProgress?.(12, "Début de l'optimisation déterministe des coordonnées...");
 
   const searchContext: HyperSearchContext = {
@@ -593,8 +560,8 @@ export const tunePredictiveHyperparameters = async (
 
   const baselineTuneLoss = await backtestHyperparameterSet(
     drawName,
-    pureHistory,
-    effectiveWeights,
+    history,
+    weights,
     DEFAULT_HYPERPARAMETERS,
     useSpatioTemporalHawkes,
     searchContext,
@@ -604,8 +571,8 @@ export const tunePredictiveHyperparameters = async (
   );
   const validationLossBaseline = await backtestHyperparameterSet(
     drawName,
-    pureHistory,
-    effectiveWeights,
+    history,
+    weights,
     DEFAULT_HYPERPARAMETERS,
     useSpatioTemporalHawkes,
     searchContext,
@@ -615,74 +582,53 @@ export const tunePredictiveHyperparameters = async (
   );
   log.push(`Perte composite de référence — Accordage: ${baselineTuneLoss.toFixed(4)} | Validation hors-échantillon: ${validationLossBaseline.toFixed(4)}.`);
 
-  // Matrice causale unifiée 90 × K (K = 24 sans Machine, 25 avec Machine) pour le rayon spectral
-  const microCtx = createMicroDnaContext(drawName, pureHistory);
-  const activeChannels = Object.values(AlgoKey).filter(
-    (k) =>
-      !RETIRED_ALGO_WEIGHT_KEYS.has(k) &&
-      (k !== AlgoKey.MACHINE_TRANSFER || microCtx.hasMachine)
-  );
-  const nFeatures = Math.max(1, activeChannels.length);
+  const extFeatures = await extractFeatures(drawName, history, 30);
   const featureMatrix: number[][] = [];
+  const nFeatures = 8;
 
-  if (microCtx.causalMatrix) {
-    for (let num = 1; num <= DOMAIN_SIZE; num++) {
-      const row = activeChannels.map((k) => {
-        const val = microCtx.causalMatrix?.[num]?.[k];
-        return typeof val === 'number' && Number.isFinite(val) ? val : 0;
-      });
-      featureMatrix.push(row);
-    }
+  for (let num = 1; num <= 90; num++) {
+    const row: number[] = [
+      extFeatures.freqMap[num] || 0,
+      extFeatures.gapsMap[num] || 0,
+      extFeatures.markovMap[num] || 0,
+      extFeatures.momentumMap[num] || 0,
+      extFeatures.machineTransferMap[num] || 0,
+      extFeatures.shadowProbabilityMap[num] || 0,
+      extFeatures.networkCorrelationMap[num] || 0,
+      extFeatures.affinityMap[0] ? (extFeatures.affinityMap[0][num] || 0) : 0
+    ];
+    featureMatrix.push(row);
   }
 
   const spectralRadius = calculateSpectralRadius(featureMatrix);
   const optimalSgdLR = 1.0 / spectralRadius;
-  log.push(`Rayon spectral causal 90×${nFeatures} : ${spectralRadius.toFixed(4)}. Taux d'apprentissage optimal SGD : ${optimalSgdLR.toFixed(5)}.`);
+  log.push(`Rayon spectral de covariance calculé : ${spectralRadius.toFixed(4)}. Taux d'apprentissage optimal SGD théorique dérivé : ${optimalSgdLR.toFixed(5)}.`);
 
   const dynamicPcaThreshold = getDynamicPcaVarianceThreshold(nFeatures);
   currentParams.pcaVarianceThreshold = dynamicPcaThreshold;
-  log.push(`Seuil de variance cumulative PCA dynamique (${nFeatures} canaux actifs) : ${dynamicPcaThreshold.toFixed(4)}.`);
+  log.push(`Seuil de variance cumulative PCA dynamique dérivé des dimensions (${nFeatures}) : ${dynamicPcaThreshold.toFixed(4)}.`);
 
-  // Bornes continues dérivées de l'exposant de Hurst et des paramètres physiques (T0_CYCLE=18, DRAW_SIZE=5)
-  const { hurst } = computeAdaptiveContextWindow(pureHistory);
-  const hawkesMin = Math.max(0.03, DEFAULT_HYPERPARAMETERS.hawkesDecay / 3.0);
-  const hawkesMax = Math.min(0.65, DEFAULT_HYPERPARAMETERS.hawkesDecay * (2.5 + hurst));
-
-  const sigmaMin = Math.max(0.4, DEFAULT_HYPERPARAMETERS.spatialSigma / 3.0);
-  const sigmaMax = Math.min(4.0, DEFAULT_HYPERPARAMETERS.spatialSigma * (1.5 + hurst));
-
-  const gapVelMin = Math.max(0.15, 1.0 - hurst * 1.4);
-  const gapVelMax = Math.min(2.5, 1.5 + (1.0 - hurst));
-
-  const bayesMin = 1.0 / T0_CYCLE;
-  const bayesMax = Math.min(0.45, VALIDATION_FRACTION + 0.05 * (1.0 - hurst));
-
-  // Horizon de Lyapunov continu dans [5, 25] selon persistance de Hurst
-  currentParams.lyapunovHorizon = Math.round(
-    Math.max(DRAW_SIZE, Math.min(25, T0_CYCLE * (0.6 + 0.5 * hurst)))
-  );
-
-  // 1. Optimisation de hawkesDecay sur tranche d'accordage uniquement
+  // 1. Optimisation de hawkesDecay [0.05, 0.50] sur tranche d'accordage uniquement
   onProgress?.(18, "Optimisation cybernétique : Calibrage résonance Hawkes...");
-  const hawkesRes = await adaptiveParameterSearch('hawkesDecay', hawkesMin, hawkesMax, 4, drawName, pureHistory, effectiveWeights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
+  const hawkesRes = await adaptiveParameterSearch('hawkesDecay', 0.05, 0.50, 4, drawName, history, weights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
   currentParams.hawkesDecay = hawkesRes.bestVal;
   log.push(`Accordage hawkesDecay -> ${hawkesRes.bestVal.toFixed(4)} (Loss accordage: ${hawkesRes.bestRank.toFixed(4)})`);
 
-  // 2. Optimisation de spatialSigma
+  // 2. Optimisation de spatialSigma [0.5, 3.0]
   onProgress?.(24, "Optimisation cybernétique : Calibrage de la dispersion gaussienne...");
-  const sigmaRes = await adaptiveParameterSearch('spatialSigma', sigmaMin, sigmaMax, 4, drawName, pureHistory, effectiveWeights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
+  const sigmaRes = await adaptiveParameterSearch('spatialSigma', 0.5, 3.0, 4, drawName, history, weights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
   currentParams.spatialSigma = sigmaRes.bestVal;
   log.push(`Accordage spatialSigma -> ${sigmaRes.bestVal.toFixed(4)} (Loss accordage: ${sigmaRes.bestRank.toFixed(4)})`);
 
-  // 3. Optimisation de gapVelocityWeight
+  // 3. Optimisation de gapVelocityWeight [0.2, 2.0]
   onProgress?.(30, "Optimisation cybernétique : Calibrage des vitesses de transition gap...");
-  const velocityRes = await adaptiveParameterSearch('gapVelocityWeight', gapVelMin, gapVelMax, 4, drawName, pureHistory, effectiveWeights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
+  const velocityRes = await adaptiveParameterSearch('gapVelocityWeight', 0.2, 2.0, 4, drawName, history, weights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
   currentParams.gapVelocityWeight = velocityRes.bestVal;
   log.push(`Accordage gapVelocityWeight -> ${velocityRes.bestVal.toFixed(4)} (Loss accordage: ${velocityRes.bestRank.toFixed(4)})`);
 
-  // 4. Optimisation de bayesWindowRatio
+  // 4. Optimisation de bayesWindowRatio [0.05, 0.30]
   onProgress?.(36, "Optimisation cybernétique : Calibrage des probabilités de transition bayésiennes...");
-  const bayesRes = await adaptiveParameterSearch('bayesWindowRatio', bayesMin, bayesMax, 4, drawName, pureHistory, effectiveWeights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
+  const bayesRes = await adaptiveParameterSearch('bayesWindowRatio', 0.05, 0.30, 4, drawName, history, weights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
   currentParams.bayesWindowRatio = bayesRes.bestVal;
   log.push(`Accordage bayesWindowRatio -> ${bayesRes.bestVal.toFixed(4)} (Loss accordage: ${bayesRes.bestRank.toFixed(4)})`);
 
@@ -690,15 +636,15 @@ export const tunePredictiveHyperparameters = async (
   onProgress?.(42, "Optimisation cybernétique : Calibrage du micro-SGD learning rate...");
   const sgdMin = optimalSgdLR * 0.1;
   const sgdMax = optimalSgdLR * 2.0;
-  const sgdRes = await adaptiveParameterSearch('sgdLearningRate', sgdMin, sgdMax, 4, drawName, pureHistory, effectiveWeights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
+  const sgdRes = await adaptiveParameterSearch('sgdLearningRate', sgdMin, sgdMax, 4, drawName, history, weights, currentParams, useSpatioTemporalHawkes, log, searchContext, diagnostics, tuneStartIdx, tuneEndIdx);
   currentParams.sgdLearningRate = sgdRes.bestVal;
   log.push(`Accordage sgdLearningRate -> ${sgdRes.bestVal.toFixed(5)} (Loss accordage: ${sgdRes.bestRank.toFixed(4)})`);
 
   // Évaluation finale STRICTEMENT hors-échantillon sur [0 .. valCount)
   const validationLossTuned = await backtestHyperparameterSet(
     drawName,
-    pureHistory,
-    effectiveWeights,
+    history,
+    weights,
     currentParams,
     useSpatioTemporalHawkes,
     searchContext,

@@ -21,8 +21,6 @@ import {
   summarizePredictionEdge,
 } from "./empiricalSkillCalibration";
 import { EXACT_SUM_MOMENTS } from "../../shared/drawTheory";
-import { buildBallTraceabilityMap } from "./ballTraceabilityService";
-import { computeModelDnaFingerprint } from "./modelDnaKnowledgeBase";
 
 const TICKET_SIZE = 5;
 
@@ -459,27 +457,6 @@ export const finalizePredictionPayload = async (
 
   walkForwardCalibration.channelWeights = { ...weights };
 
-  const traceabilityNumbers = Array.from(
-    new Set([
-      ...selection,
-      ...(candidates || []).slice(0, 10),
-      ...simulationScenarios.flatMap((s) => s.ticket),
-    ])
-  );
-  const ballTraceability = buildBallTraceabilityMap({
-    drawName: context.drawName,
-    history: context.history,
-    weights,
-    numbersToTrace: traceabilityNumbers,
-    selectedNumbers: selection,
-    prediction: {
-      numberProbabilities,
-      breakdown: breakdownRecord,
-      explainabilityData: explainabilityRecord,
-    },
-  });
-  const genomicProfileSignature = computeModelDnaFingerprint(context.drawName, weights);
-
   return {
     drawName: context.drawName,
     pipeline: context.pipelineMode || 'full',
@@ -487,8 +464,6 @@ export const finalizePredictionPayload = async (
     expectedLift,
     suggestedNumbers: selection,
     candidates,
-    ballTraceability,
-    genomicProfileSignature,
     marginalRuptureVectors,
     conformalMeta,
     confidence: finalConfidence,

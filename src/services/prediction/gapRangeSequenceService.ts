@@ -1,13 +1,7 @@
 import { DrawResult } from '../../types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { LOTTERY_CONSTANTS } from '../lotteryService';
-import {
-  computeGapRangeAnalysisAsync,
-  computeGapRangeWalkForwardHpc,
-  computeGapRangeWalkForwardAsync,
-  type GapRangeAnalysisHpcResult,
-  type GapRangeWalkForwardHpcResult,
-} from '../wasm/lotoEngineBridge';
+import { computeGapRangeWalkForwardHpc } from '../wasm/lotoEngineBridge';
 
 export type GapBinId =
   | 'G0'
@@ -1821,667 +1815,6 @@ export const gapRangeSequenceService = {
   },
 
   /**
-   * Version asynchrone non-bloquante de analyzeGapRangeSequences :
-   * déporte les calculs matriciels 1-Wasserstein, Markov, Stouffer et Hamilton-Hare
-   * vers le pool de workers WASM HPC (wasmHpcWorkerPool).
-   */
-  async analyzeGapRangeSequencesAsync(
-    drawName: string,
-    rawHistory: DrawResult[]
-  ): Promise<GapRangeSequenceReport> {
-    const binIds = GAP_RANGE_BINS.map((b) => b.id);
-    const K = binIds.length;
-
-    const purified =
-      drawName && drawName !== 'ALL'
-        ? purifyHistoryForDraw(drawName, rawHistory)
-        : rawHistory;
-    const chronological = [...purified].reverse();
-    const totalDraws = chronological.length;
-    const cols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW;
-
-    const flatChrono = new Int32Array(totalDraws * cols);
-    for (let t = 0; t < totalDraws; t++) {
-      const g = (chronological[t].gagnants || []).filter((n) => n >= 1 && n <= 90);
-      for (let c = 0; c < Math.min(cols, g.length); c++) {
-        flatChrono[t * cols + c] = g[c];
-      }
-    }
-
-    // Exécution lourde hors thread UI (Worker + Rust/WASM si chargé)
-    const hpc: GapRangeAnalysisHpcResult = await computeGapRangeAnalysisAsync(
-      flatChrono,
-      totalDraws,
-      cols
-    );
-
-    // Reconstruction légère des métadonnées d'affichage (empreintes récentes, analogues, chaînes textuelles)
-    const lastSeenAtIndex = new Int32Array(91).fill(-1);
-    const ballExitGaps: number[][] = Array.from({ length: 91 }, () => []);
-    const burnIn = Math.min(20, Math.max(3, Math.floor(totalDraws / 4)));
-    const footprintsChrono: DrawGapFootprint[] = [];
-
-    for (let t = 0; t < totalDraws; t++) {
-      const draw = chronological[t];
-      const gagnants = (draw.gagnants || []).filter((n) => n >= 1 && n <= 90);
-      if (gagnants.length === 0) continue;
-
-      if (t >= burnIn) {
-        const binCounts = createEmptyBinCounts();
-        const winningNumbersInfo: DrawGapFootprint['winningNumbers'] = [];
-        let gapSum = 0;
-
-        for (const num of gagnants) {
-          const prevIdx = lastSeenAtIndex[num];
-          const gapAtDraw = prevIdx === -1 ? t : t - 1 - prevIdx;
-          const bin = classifyGapToBin(gapAtDraw);
-          binCounts[bin.id] += 1;
-          gapSum += gapAtDraw;
-          winningNumbersInfo.push({ number: num, gapAtDraw, binId: bin.id });
-          ballExitGaps[num].push(gapAtDraw);
-        }
-
-        const count = Math.max(1, winningNumbersInfo.length);
-        const meanGap = gapSum / count;
-        const variance =
-          winningNumbersInfo.reduce((acc, w) => acc + Math.pow(w.gapAtDraw - meanGap, 2), 0) /
-          count;
-        const stdGap = Math.sqrt(variance);
-        const sortedGaps = winningNumbersInfo.map((w) => w.gapAtDraw).sort((a, b) => a - b);
-        const mid = Math.floor(sortedGaps.length / 2);
-        const medianGap =
-          sortedGaps.length === 0
-            ? 0
-            : sortedGaps.length % 2 === 1
-              ? sortedGaps[mid]
-              : (sortedGaps[mid - 1] + sortedGaps[mid]) / 2;
-        const trancheEntropy = computeNormalizedTrancheEntropy(binCounts, binIds);
-
-        let dominantBin: GapBinId = 'G1_3';
-        let maxBinScore = -1;
-        for (const bin of GAP_RANGE_BINS) {
-          const c = binCounts[bin.id];
-          if (c > 0) {
-            const rarityWeight = c / Math.max(0.02, bin.theoreticalProb);
-            if (rarityWeight > maxBinScore) {
-              maxBinScore = rarityWeight;
-              dominantBin = bin.id;
-            }
-          }
-        }
-
-        const sigParts = GAP_RANGE_BINS.filter((b) => binCounts[b.id] > 0).map(
-          (b) => `${b.id}:${binCounts[b.id]}`
-        );
-
-        footprintsChrono.push({
-          drawIndex: totalDraws - 1 - t,
-          date: draw.date || `#${t + 1}`,
-          winningNumbers: winningNumbersInfo,
-          binCounts,
-          dominantBin,
-          meanGap,
-          stdGap,
-          medianGap,
-          trancheEntropy,
-          sequenceSignature: sigParts.join('|'),
-        });
-      } else {
-        for (const num of gagnants) {
-          const prevIdx = lastSeenAtIndex[num];
-          if (prevIdx !== -1) {
-            ballExitGaps[num].push(t - 1 - prevIdx);
-          }
-        }
-      }
-
-      for (const num of gagnants) {
-        lastSeenAtIndex[num] = t;
-      }
-    }
-
-    const nFootprints = footprintsChrono.length;
-    const poolBaselineProb: Record<GapBinId, number> = createEmptyBinCounts();
-    const blendedProbs: Record<GapBinId, number> = createEmptyBinCounts();
-    const binZScore: Record<GapBinId, number> = createEmptyBinCounts();
-    const trancheDroughtDraws: Record<GapBinId, number> = createEmptyBinCounts();
-    const trancheDroughtPressure: Record<GapBinId, number> = createEmptyBinCounts();
-    const trancheDroughtZScore: Record<GapBinId, number> = createEmptyBinCounts();
-    const trancheQuotas: Record<GapBinId, number> = createEmptyBinCounts();
-
-    for (let b = 0; b < K; b++) {
-      const id = binIds[b];
-      poolBaselineProb[id] = hpc.poolBaselineProbs[b] ?? GAP_RANGE_BINS[b].theoreticalProb;
-      blendedProbs[id] = hpc.blendedProbs[b] ?? poolBaselineProb[id];
-      binZScore[id] = hpc.binZScores[b] ?? 0;
-      trancheDroughtDraws[id] = hpc.droughtDraws[b] ?? 0;
-      trancheDroughtPressure[id] = hpc.droughtPressure[b] ?? 0.5;
-      trancheDroughtZScore[id] = hpc.droughtZScores[b] ?? 0;
-      trancheQuotas[id] = hpc.trancheQuotas[b] ?? 0;
-    }
-
-    const resolvedBins: GapRangeBin[] = GAP_RANGE_BINS.map((b) => ({
-      ...b,
-      theoreticalProb: poolBaselineProb[b.id],
-    }));
-
-    const transitionMatrixOrder1: Record<GapBinId, Record<GapBinId, number>> = {
-      G0: createEmptyBinCounts(),
-      G1_3: createEmptyBinCounts(),
-      G4_7: createEmptyBinCounts(),
-      G8_14: createEmptyBinCounts(),
-      G15_24: createEmptyBinCounts(),
-      G25_39: createEmptyBinCounts(),
-      G40_PLUS: createEmptyBinCounts(),
-    };
-    for (let f = 0; f < K; f++) {
-      for (let t = 0; t < K; t++) {
-        transitionMatrixOrder1[binIds[f]][binIds[t]] =
-          hpc.transitionMatrixOrder1[f * K + t] ?? poolBaselineProb[binIds[t]];
-      }
-    }
-
-    const currentNumbersByBin: Record<
-      GapBinId,
-      Array<{ number: number; currentGap: number }>
-    > = {
-      G0: [],
-      G1_3: [],
-      G4_7: [],
-      G8_14: [],
-      G15_24: [],
-      G25_39: [],
-      G40_PLUS: [],
-    };
-    const ballCurrentGap = new Int32Array(91);
-    const ballCurrentBin: Record<number, GapRangeBin> = {};
-    for (let num = 1; num <= 90; num++) {
-      const currentGap = hpc.ballCurrentGaps[num] ?? totalDraws;
-      ballCurrentGap[num] = currentGap;
-      const bin = classifyGapToBin(currentGap);
-      ballCurrentBin[num] = bin;
-      currentNumbersByBin[bin.id].push({ number: num, currentGap });
-    }
-    for (const id of binIds) {
-      currentNumbersByBin[id].sort((a, b) => b.currentGap - a.currentGap || a.number - b.number);
-    }
-
-    const transRowTotals1: Record<GapBinId, number> = createEmptyBinCounts();
-    const empiricalTotals: Record<GapBinId, number> = createEmptyBinCounts();
-    const transCounts2: Record<string, Record<GapBinId, number>> = {};
-    const transRowTotals2: Record<string, number> = {};
-    let totalObservedBalls = 0;
-
-    for (let i = 0; i < nFootprints; i++) {
-      const fp = footprintsChrono[i];
-      for (const id of binIds) {
-        empiricalTotals[id] += fp.binCounts[id];
-        totalObservedBalls += fp.binCounts[id];
-      }
-      if (i >= 1) {
-        const prevDom = footprintsChrono[i - 1].dominantBin;
-        const prevShare = footprintsChrono[i - 1].binCounts[prevDom] / cols;
-        for (const id of binIds) {
-          transRowTotals1[prevDom] += fp.binCounts[id] * prevShare;
-        }
-      }
-      if (i >= 2) {
-        const key2 = `${footprintsChrono[i - 2].dominantBin}->${footprintsChrono[i - 1].dominantBin}`;
-        if (!transCounts2[key2]) {
-          transCounts2[key2] = createEmptyBinCounts();
-          transRowTotals2[key2] = 0;
-        }
-        for (const id of binIds) {
-          transCounts2[key2][id] += fp.binCounts[id];
-          transRowTotals2[key2] += fp.binCounts[id];
-        }
-      }
-    }
-
-    const dirichletConcentration = Math.sqrt(K);
-    const lastFootprint = nFootprints > 0 ? footprintsChrono[nFootprints - 1] : null;
-    const prevFootprint = nFootprints > 1 ? footprintsChrono[nFootprints - 2] : null;
-    const currentDom1: GapBinId = lastFootprint ? lastFootprint.dominantBin : 'G8_14';
-    const currentKey2 =
-      prevFootprint && lastFootprint
-        ? `${prevFootprint.dominantBin}->${lastFootprint.dominantBin}`
-        : null;
-
-    const empDist: Record<GapBinId, number> = createEmptyBinCounts();
-    const markov1Dist: Record<GapBinId, number> = createEmptyBinCounts();
-    const markov2Dist: Record<GapBinId, number> = createEmptyBinCounts();
-    const renewalDist: Record<GapBinId, number> = createEmptyBinCounts();
-    const trancheMeanInterval: Record<GapBinId, number> = createEmptyBinCounts();
-    let renewalMassSum = 0;
-    const renewalRawMass: Record<GapBinId, number> = createEmptyBinCounts();
-
-    for (const id of binIds) {
-      empDist[id] =
-        totalObservedBalls > 0
-          ? (empiricalTotals[id] + dirichletConcentration * poolBaselineProb[id]) /
-            (totalObservedBalls + dirichletConcentration)
-          : poolBaselineProb[id];
-      markov1Dist[id] = transitionMatrixOrder1[currentDom1][id];
-      if (currentKey2 && transCounts2[currentKey2] && transRowTotals2[currentKey2] > 0) {
-        const n2 = transRowTotals2[currentKey2];
-        const shrink2 = Math.sqrt(K) * 5;
-        markov2Dist[id] =
-          (transCounts2[currentKey2][id] + shrink2 * markov1Dist[id]) / (n2 + shrink2);
-      } else {
-        markov2Dist[id] = markov1Dist[id];
-      }
-
-      const activationIndices: number[] = [];
-      for (let i = 0; i < nFootprints; i++) {
-        if (footprintsChrono[i].binCounts[id] > 0) activationIndices.push(i);
-      }
-      const pActivePerDraw = 1 - Math.pow(Math.max(1e-6, 1 - poolBaselineProb[id]), 5);
-      const theoreticalMeanInterval = 1 / Math.max(1e-4, pActivePerDraw);
-      const intervals: number[] = [];
-      for (let m = 1; m < activationIndices.length; m++) {
-        intervals.push(activationIndices[m] - activationIndices[m - 1]);
-      }
-      trancheMeanInterval[id] =
-        intervals.length >= 2
-          ? intervals.reduce((a, b) => a + b, 0) / intervals.length
-          : theoreticalMeanInterval;
-      const poolAvailabilityRatio =
-        currentNumbersByBin[id].length / 90 / Math.max(1e-5, poolBaselineProb[id]);
-      renewalRawMass[id] =
-        poolBaselineProb[id] *
-        (0.5 + trancheDroughtPressure[id]) *
-        Math.sqrt(Math.max(0.1, poolAvailabilityRatio));
-      renewalMassSum += renewalRawMass[id];
-    }
-    for (const id of binIds) {
-      renewalDist[id] = renewalRawMass[id] / Math.max(1e-9, renewalMassSum);
-    }
-
-    const historicalMatches: HistoricalSequenceMatch[] = [];
-    if (nFootprints >= 6 && lastFootprint) {
-      const meanGaps = footprintsChrono.map((f) => f.meanGap);
-      const globalMeanGap = meanGaps.reduce((a, b) => a + b, 0) / Math.max(1, meanGaps.length);
-      const scaleMeanGap = Math.max(
-        1,
-        Math.sqrt(
-          meanGaps.reduce((a, v) => a + Math.pow(v - globalMeanGap, 2), 0) /
-            Math.max(1, meanGaps.length)
-        )
-      );
-      const stdGaps = footprintsChrono.map((f) => f.stdGap);
-      const globalStdGap = stdGaps.reduce((a, b) => a + b, 0) / Math.max(1, stdGaps.length);
-      const scaleStdGap = Math.max(
-        1,
-        Math.sqrt(
-          stdGaps.reduce((a, v) => a + Math.pow(v - globalStdGap, 2), 0) /
-            Math.max(1, stdGaps.length)
-        )
-      );
-      const prev2Footprint = nFootprints > 2 ? footprintsChrono[nFootprints - 3] : null;
-      const w1Bandwidth = Math.max(0.05, hpc.wassersteinBandwidth || 0.15);
-
-      for (let i = 2; i < nFootprints - 2; i++) {
-        const candCurr = footprintsChrono[i];
-        const candPrev = footprintsChrono[i - 1];
-        const candPrev2 = footprintsChrono[i - 2];
-        const candNext = footprintsChrono[i + 1];
-
-        const wCurr = computeNormalizedWassersteinDistance(
-          lastFootprint.binCounts,
-          candCurr.binCounts,
-          binIds
-        );
-        const wPrev = prevFootprint
-          ? computeNormalizedWassersteinDistance(prevFootprint.binCounts, candPrev.binCounts, binIds)
-          : wCurr;
-        const wPrev2 = prev2Footprint
-          ? computeNormalizedWassersteinDistance(
-              prev2Footprint.binCounts,
-              candPrev2.binCounts,
-              binIds
-            )
-          : wPrev;
-        const w1Dist = (4 * wCurr + 2 * wPrev + wPrev2) / 7;
-        const dMean = Math.abs(lastFootprint.meanGap - candCurr.meanGap) / scaleMeanGap;
-        const dStd = Math.abs(lastFootprint.stdGap - candCurr.stdGap) / scaleStdGap;
-        const dMedian = Math.abs(lastFootprint.medianGap - candCurr.medianGap) / scaleMeanGap;
-        const dEntropy = Math.abs(lastFootprint.trancheEntropy - candCurr.trancheEntropy);
-        const dnaDist = Math.sqrt(
-          (dMean * dMean + dStd * dStd + dMedian * dMedian + dEntropy * dEntropy) / 4
-        );
-        const wassersteinSim = Math.exp(-w1Dist / w1Bandwidth);
-        const dnaSim = Math.exp(-dnaDist);
-        const similarity = Math.sqrt(wassersteinSim * dnaSim);
-
-        historicalMatches.push({
-          matchIndex: candCurr.drawIndex,
-          date: candCurr.date,
-          similarity,
-          wassersteinSimilarity: wassersteinSim,
-          dnaSimilarity: dnaSim,
-          matchedSignature: `${candPrev.dominantBin} → ${candCurr.dominantBin} (${candCurr.sequenceSignature})`,
-          nextDrawDate: candNext.date,
-          nextDrawFootprint: candNext,
-        });
-      }
-      historicalMatches.sort((a, b) => b.similarity - a.similarity);
-    }
-    const topMatches = historicalMatches.slice(0, 8);
-
-    const geomVarH0 = (1 - P_SINGLE) / (P_SINGLE * P_SINGLE);
-    const allBallCandidates: GapBallCandidate[] = [];
-    for (let num = 1; num <= 90; num++) {
-      const currentGap = ballCurrentGap[num];
-      const bin = ballCurrentBin[num];
-      const exits = ballExitGaps[num];
-      const m = exits.length;
-      const meanHistGap = m > 0 ? exits.reduce((a, b) => a + b, 0) / m : (1 - P_SINGLE) / P_SINGLE;
-      const varHistGap =
-        m >= 2 ? exits.reduce((acc, g) => acc + Math.pow(g - meanHistGap, 2), 0) / m : geomVarH0;
-      const stdHistGap = Math.max(1.5, Math.sqrt(varHistGap));
-
-      const zTranche = hpc.ballChannelZFlat[num * 5] ?? 0;
-      const zDrought = hpc.ballChannelZFlat[num * 5 + 1] ?? 0;
-      const zHazard = hpc.ballChannelZFlat[num * 5 + 2] ?? 0;
-      const zAffinity = hpc.ballChannelZFlat[num * 5 + 3] ?? 0;
-      const zEcho = hpc.ballChannelZFlat[num * 5 + 4] ?? 0;
-      const activeChannels = hpc.ballActiveChannels[num] ?? 2;
-
-      const stoufferZScore = hpc.ballStoufferZ[num] ?? 0;
-      const stoufferPValue = hpc.ballStoufferP[num] ?? normalUpperPValue(stoufferZScore);
-      const compositeScore = Number((normalCdf(stoufferZScore) * 100).toFixed(1));
-
-      const individualHazard = Number(normalCdf(zHazard).toFixed(4));
-      const trancheAffinity = Number(normalCdf(zAffinity).toFixed(4));
-      const sequenceEchoScore = Number(normalCdf(zEcho).toFixed(4));
-      const boundaryContinuityScore = Number(normalCdf(zTranche).toFixed(4));
-
-      const trancheProb = blendedProbs[bin.id];
-      const trancheLift = trancheProb / Math.max(1e-5, poolBaselineProb[bin.id]);
-
-      let role: GapCandidateRole = 'ANCRE DE TRANCHE';
-      const maxChannelZ = Math.max(zTranche, zDrought, zHazard, zEcho);
-      if (maxChannelZ === zDrought && zDrought > zTranche) {
-        role = 'RUPTURE DE SÉCHERESSE';
-      } else if (maxChannelZ === zHazard && activeChannels >= 3 && zHazard !== 0) {
-        role = 'RÉSONANCE HAZARD';
-      } else if (maxChannelZ === zEcho && zEcho !== 0) {
-        role = 'ÉCHO SÉQUENTIEL';
-      }
-
-      const zSign = stoufferZScore >= 0 ? '+' : '';
-      const verdict = `Écart ${currentGap}t (${bin.shortLabel}) • Stouffer Z=${zSign}${stoufferZScore.toFixed(2)}σ (p=${stoufferPValue < 0.001 ? '<0.001' : stoufferPValue.toFixed(3)}) • Z_tr=${zTranche.toFixed(2)}, Z_haz=${zHazard.toFixed(2)}, Z_aff=${zAffinity.toFixed(2)}, Z_echo=${zEcho.toFixed(2)}.`;
-
-      allBallCandidates.push({
-        number: num,
-        currentGap,
-        binId: bin.id,
-        binShortLabel: bin.shortLabel,
-        binLabel: bin.label,
-        binColor: bin.color,
-        compositeScore,
-        stoufferZScore,
-        stoufferPValue,
-        channelZScores: {
-          zTranche: Number(zTranche.toFixed(4)),
-          zDrought: Number(zDrought.toFixed(4)),
-          zHazard: Number(zHazard.toFixed(4)),
-          zAffinity: Number(zAffinity.toFixed(4)),
-          zEcho: Number(zEcho.toFixed(4)),
-          activeChannels,
-        },
-        trancheProb,
-        trancheLift,
-        individualHazard,
-        trancheAffinity,
-        sequenceEchoScore,
-        boundaryContinuityScore,
-        meanHistoricalGap: meanHistGap,
-        stdHistoricalGap: stdHistGap,
-        role,
-        verdict,
-      });
-    }
-
-    allBallCandidates.sort(
-      (a, b) =>
-        b.stoufferZScore - a.stoufferZScore ||
-        b.compositeScore - a.compositeScore ||
-        a.number - b.number
-    );
-
-    const binForecasts: GapBinTransitionStats[] = resolvedBins.map((bin) => {
-      const id = bin.id;
-      const bProb = blendedProbs[id];
-      const baseProb = poolBaselineProb[id];
-      return {
-        bin,
-        empiricalProb: empDist[id],
-        poolOccupancyProb: poolBaselineProb[id],
-        markovOrder1Prob: markov1Dist[id],
-        markovOrder2Prob: markov2Dist[id],
-        renewalHazardProb: renewalDist[id],
-        blendedProb: bProb,
-        liftOverTheoretical: bProb / Math.max(1e-5, baseProb),
-        zScore: binZScore[id],
-        expectedBallsInNextDraw: bProb * cols,
-        optimalQuotaBalls: trancheQuotas[id],
-        currentDroughtDraws: trancheDroughtDraws[id],
-        meanInterActivationInterval: trancheMeanInterval[id],
-        droughtPressureIndex: trancheDroughtPressure[id],
-        currentPoolNumbers: currentNumbersByBin[id].map((x) => x.number),
-        currentPoolCount: currentNumbersByBin[id].length,
-        topPoolCandidates: allBallCandidates
-          .filter((c) => c.binId === id)
-          .slice(0, 8)
-          .map((c) => ({
-            number: c.number,
-            currentGap: c.currentGap,
-            microScore: c.compositeScore,
-            individualHazard: c.individualHazard,
-            trancheAffinity: c.trancheAffinity,
-            sequenceEchoBoost: c.sequenceEchoScore,
-          })),
-      };
-    });
-
-    const optimalFive = Array.from(hpc.optimalFive)
-      .filter((n) => n >= 1 && n <= 90)
-      .sort((a, b) => a - b);
-    const reserveTwo = Array.from(hpc.reserveTwo).filter((n) => n >= 1 && n <= 90);
-    const selectedCandObjects = optimalFive
-      .map((n) => allBallCandidates.find((c) => c.number === n))
-      .filter((c): c is GapBallCandidate => Boolean(c));
-
-    const meanHazardResonance =
-      selectedCandObjects.length > 0
-        ? (selectedCandObjects.reduce((acc, c) => acc + c.individualHazard, 0) /
-            selectedCandObjects.length) *
-          100
-        : 50;
-    const realizedCounts = createEmptyBinCounts();
-    for (const c of selectedCandObjects) realizedCounts[c.binId] += 1;
-    const quotaW1Dist = computeNormalizedWassersteinDistance(realizedCounts, trancheQuotas, binIds);
-    const quotaFidelity = Math.max(0, Math.min(100, (1 - quotaW1Dist) * 100));
-    const uniqueDecades = new Set(optimalFive.map((n) => Math.min(8, Math.floor((n - 1) / 10)))).size;
-    const decadeDiversity = (uniqueDecades / 5) * 100;
-
-    const topPredictedBins: GapBinId[] = Array.from(hpc.topPredictedBins).map(
-      (idx) => binIds[idx] ?? 'G1_3'
-    );
-
-    const recentFootprints = [...footprintsChrono].reverse().slice(0, 25);
-    const recentMeans = recentFootprints.slice(0, 10).map((f) => f.meanGap);
-    const globalMean =
-      nFootprints > 0
-        ? footprintsChrono.reduce((a, f) => a + f.meanGap, 0) / nFootprints
-        : 12.5;
-    const recentAvgMean =
-      recentMeans.length > 0
-        ? recentMeans.reduce((a, b) => a + b, 0) / recentMeans.length
-        : globalMean;
-    const expectedNextMean = hpc.expectedNextMean || recentAvgMean;
-    const meanStd =
-      recentFootprints.length > 0
-        ? recentFootprints.slice(0, 10).reduce((a, f) => a + f.stdGap, 0) /
-          Math.min(10, recentFootprints.length)
-        : 6.0;
-    const trendSe = (meanStd / Math.sqrt(Math.max(1, recentMeans.length))) * Z_GAUSS_75;
-    let trend: 'COMPRESSION' | 'EXPANSION' | 'EQUILIBRIUM' = 'EQUILIBRIUM';
-    if (expectedNextMean < recentAvgMean - trendSe) trend = 'COMPRESSION';
-    else if (expectedNextMean > recentAvgMean + trendSe) trend = 'EXPANSION';
-
-    const modelWeights = {
-      empiricalWeight: hpc.modelWeights[0] ?? 0.2,
-      markov1Weight: hpc.modelWeights[1] ?? 0.2,
-      markov2Weight: hpc.modelWeights[2] ?? 0.2,
-      renewalWeight: hpc.modelWeights[3] ?? 0.2,
-      seqEchoWeight: hpc.modelWeights[4] ?? 0.2,
-    };
-
-    const sortedForecasts = [...binForecasts].sort(
-      (a, b) =>
-        b.zScore - a.zScore ||
-        b.blendedProb - a.blendedProb ||
-        b.optimalQuotaBalls - a.optimalQuotaBalls
-    );
-    const top1 = sortedForecasts[0];
-    const top2 = sortedForecasts[1];
-    const activeDroughtTranches = binForecasts
-      .filter((f) => f.droughtPressureIndex >= 0.65 && f.currentPoolCount > 0)
-      .map((f) => f.bin.id);
-    const regimeStabilityIndex = Math.exp(-hpc.klM1);
-    const quotaSummaryParts = GAP_RANGE_BINS.filter((b) => trancheQuotas[b.id] > 0).map(
-      (b) => `${trancheQuotas[b.id]}× ${b.shortLabel}`
-    );
-
-    const reasoningChain: GapRangeReasoningMetrics['reasoningChain'] = [
-      {
-        step: '01',
-        title: 'Transition Markovienne & Gain d’Information (KL)',
-        detail: lastFootprint
-          ? `Le dernier tirage (${lastFootprint.date}) affiche une dominante ${
-              GAP_RANGE_BINS.find((b) => b.id === lastFootprint.dominantBin)?.shortLabel
-            } (μ=${lastFootprint.meanGap.toFixed(1)}t, H=${(
-              lastFootprint.trancheEntropy * 100
-            ).toFixed(0)}%). La divergence de Kullback-Leibler (D_KL M1=${hpc.klM1.toFixed(
-              3
-            )} nats, M2=${hpc.klM2.toFixed(3)} nats) alloue dynamiquement ${(
-              (modelWeights.markov1Weight + modelWeights.markov2Weight) *
-              100
-            ).toFixed(1)}% du poids décisionnel aux transitions conditionnelles.`
-          : 'Initialisation du modèle de transition sur le prior d’occupation réel.',
-        metricLabel: 'Poids Markov (M1+M2)',
-        metricValue: `${((modelWeights.markov1Weight + modelWeights.markov2Weight) * 100).toFixed(1)}%`,
-      },
-      {
-        step: '02',
-        title: 'Pression de Renouvellement & Sécheresse de Tranche',
-        detail:
-          activeDroughtTranches.length > 0
-            ? `Tension de retour détectée sur ${activeDroughtTranches.join(
-                ', '
-              )} : le taux de hasard de renouvellement (poids ${(
-                modelWeights.renewalWeight * 100
-              ).toFixed(1)}%) amplifie les tranches dont l'inactivité dépasse leur cycle moyen d'inter-activation.`
-            : `Aucune sécheresse critique de tranche : les cycles d'activation sur les 7 tranches restent proches de leur équilibre ergodique.`,
-        metricLabel: 'Tranches sous Tension',
-        metricValue:
-          activeDroughtTranches.length > 0 ? activeDroughtTranches.join(', ') : 'Équilibre Nominal',
-      },
-      {
-        step: '03',
-        title: 'Analogie Topologique 1-Wasserstein & ADN 4D',
-        detail:
-          topMatches.length > 0
-            ? `${topMatches.length} trajectoires analogues identifiées via la distance Earth-Mover (1-Wasserstein) et l'ADN 4D (meilleur match : ${topMatches[0].date} à ${(
-                topMatches[0].similarity * 100
-              ).toFixed(1)}% de proximité topologique).`
-            : 'Historique en cours de consolidation pour la recherche de trajectoires Wasserstein.',
-        metricLabel: 'Proximité Topologique W1',
-        metricValue: topMatches.length > 0 ? `${(topMatches[0].similarity * 100).toFixed(1)}%` : 'N/A',
-      },
-      {
-        step: '04',
-        title: 'Quotas Hamilton-Hare & Agrégation de Stouffer (Z-Scores)',
-        detail: `Répartition optimale des 5 boules : ${quotaSummaryParts.join(
-          ' + '
-        )}. Chaque boule est évaluée par combinaison de Stouffer sur 5 Z-scores homogènes N(0, 1) sous H0 (tranche lissée, sécheresse, hasard de Silverman, affinité tranche, écho W1) : Z_ticket=${hpc.ticketStoufferZ >= 0 ? '+' : ''}${hpc.ticketStoufferZ.toFixed(2)}σ.`,
-        metricLabel: 'Fidélité Quotas',
-        metricValue: `${quotaFidelity.toFixed(1)}%`,
-      },
-    ];
-
-    const narrativeSummary = lastFootprint
-      ? `Après une signature dominée par ${
-          GAP_RANGE_BINS.find((b) => b.id === lastFootprint.dominantBin)?.shortLabel
-        } (écart moyen ${lastFootprint.meanGap.toFixed(
-          1
-        )}t), la fusion bayésienne par gain d'information projette un régime en ${
-          trend === 'COMPRESSION'
-            ? 'compression vers les écarts courts/tièdes'
-            : trend === 'EXPANSION'
-              ? 'expansion vers les écarts mûrs/critiques'
-              : 'équilibre multi-tranches'
-        } (${expectedNextMean.toFixed(1)}t attendu). Les tranches ${
-          top1.bin.shortLabel
-        } (${(top1.blendedProb * 100).toFixed(1)}%, z=${top1.zScore.toFixed(
-          2
-        )}σ, Quota ${top1.optimalQuotaBalls}) et ${
-          top2.bin.shortLabel
-        } (${(top2.blendedProb * 100).toFixed(1)}%, z=${top2.zScore.toFixed(
-          2
-        )}σ, Quota ${
-          top2.optimalQuotaBalls
-        }) concentrent la plus forte significativité statistique, conduisant à la sélection optimale [${optimalFive
-          .map((n) => (n < 10 ? `0${n}` : `${n}`))
-          .join(' - ')}] (Stouffer Z=${hpc.ticketStoufferZ >= 0 ? '+' : ''}${hpc.ticketStoufferZ.toFixed(2)}σ).`
-      : 'Historique insuffisant pour établir une séquence de tranches d’écarts.';
-
-    return {
-      drawName,
-      totalAnalyzedDraws: hpc.totalAnalyzedDraws,
-      bins: resolvedBins,
-      recentFootprints,
-      transitionMatrixOrder1,
-      transitionRowTotalsOrder1: transRowTotals1,
-      binForecasts,
-      topPredictedBins,
-      predictedNextMeanGap: {
-        expected: Number(expectedNextMean.toFixed(1)),
-        lowerBound: Number(Math.max(0, expectedNextMean - meanStd * Z_GAUSS_75).toFixed(1)),
-        upperBound: Number((expectedNextMean + meanStd * Z_GAUSS_75).toFixed(1)),
-        trend,
-      },
-      historicalMatches: topMatches,
-      currentNumbersByBin,
-      narrativeSummary,
-      reasoning: {
-        modelWeights,
-        klDivergenceMarkov1: hpc.klM1,
-        klDivergenceMarkov2: hpc.klM2,
-        regimeStabilityIndex,
-        activeDroughtTranches,
-        wassersteinBandwidth: hpc.wassersteinBandwidth,
-        reasoningChain,
-      },
-      selectionSynthesis: {
-        optimalFive,
-        reserveTwo,
-        trancheQuotas,
-        selectionConfidence: Number(hpc.selectionConfidence.toFixed(1)),
-        quotaFidelity: Number(quotaFidelity.toFixed(1)),
-        meanHazardResonance: Number(meanHazardResonance.toFixed(1)),
-        decadeDiversity: Number(decadeDiversity.toFixed(1)),
-        ticketStoufferZScore: Number(hpc.ticketStoufferZ.toFixed(4)),
-        ticketPValue: Number(normalUpperPValue(hpc.ticketStoufferZ).toFixed(6)),
-        scoringMethod: 'STOUFFER_Z',
-        allCandidates: allBallCandidates,
-      },
-    };
-  },
-
-  /**
    * Génère un vecteur de scores [1..90] directement exploitable par le moteur de prédiction global.
    * Dérivé directement du percentile de significativité Φ(Z_Stouffer) sans constantes arbitraires.
    */
@@ -2521,185 +1854,121 @@ export const gapRangeSequenceService = {
     rawHistory: DrawResult[],
     windowSize: number = 30
   ): GapRangeWalkForwardReport {
-    const prep = prepareGapRangeWalkForwardInput(drawName, rawHistory);
-    if ('emptyReport' in prep) return prep.emptyReport;
+    const binIds: GapBinId[] = GAP_RANGE_BINS.map((b) => b.id);
+    const purified =
+      drawName && drawName !== 'ALL'
+        ? purifyHistoryForDraw(drawName, rawHistory)
+        : rawHistory;
 
-    const hpc = computeGapRangeWalkForwardHpc(
-      prep.flatChrono,
-      prep.totalDraws,
-      prep.cols,
-      windowSize
-    );
-    return finalizeGapRangeWalkForwardReport(
+    const validChrono = [...purified]
+      .reverse()
+      .filter((d) => (d.gagnants || []).some((n) => n >= 1 && n <= 90));
+
+    const totalDraws = validChrono.length;
+    const minTrainDraws = Math.max(12, Math.min(25, Math.floor(totalDraws / 3)));
+
+    const emptyReport: GapRangeWalkForwardReport = {
       drawName,
-      prep.validChrono,
-      prep.totalDraws,
-      prep.fallbackEmpty,
-      hpc
-    );
-  },
+      isOutOfSample: true,
+      evalCount: 0,
+      minTrainDraws,
+      top1SuccessRate: 0,
+      top1H0ChanceRate: 0,
+      top3BallCoverageRate: 0,
+      top3H0ChanceRate: 0,
+      avgBallsCoveredPerDraw: 0,
+      avgSelectionHitsPerDraw: 0,
+      expectedH0SelectionHitsPerDraw:
+        (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
+        LOTTERY_CONSTANTS.TOTAL_NUMBERS,
+      selectionAtLeastOneHitRate: 0,
+      expectedH0AtLeastOneHitRate: 25.4,
+      meanBrierScore: 0,
+      h0BrierScore: 0,
+      brierSkillScore: 0,
+      evaluations: [],
+      recentEvaluations: [],
+    };
 
-  /**
-   * Version asynchrone non-bloquante : déporte la boucle Walk-Forward OOS dans wasmHpcWorkerPool.
-   */
-  async evaluateGapRangeWalkForwardAsync(
-    drawName: string,
-    rawHistory: DrawResult[],
-    windowSize: number = 30
-  ): Promise<GapRangeWalkForwardReport> {
-    const prep = prepareGapRangeWalkForwardInput(drawName, rawHistory);
-    if ('emptyReport' in prep) return prep.emptyReport;
+    if (totalDraws <= minTrainDraws) {
+      return emptyReport;
+    }
 
-    const hpc = await computeGapRangeWalkForwardAsync(
-      prep.flatChrono,
-      prep.totalDraws,
-      prep.cols,
-      windowSize
-    );
-    return finalizeGapRangeWalkForwardReport(
+    const cols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW; // 5
+    const flatChrono = new Int32Array(totalDraws * cols);
+    for (let t = 0; t < totalDraws; t++) {
+      const g = (validChrono[t].gagnants || []).filter((n) => n >= 1 && n <= 90);
+      for (let c = 0; c < Math.min(cols, g.length); c++) {
+        flatChrono[t * cols + c] = g[c];
+      }
+    }
+
+    const hpc = computeGapRangeWalkForwardHpc(flatChrono, totalDraws, cols, windowSize);
+    if (hpc.evalCount <= 0) {
+      return emptyReport;
+    }
+
+    const evaluationsChrono: GapRangeWalkForwardEvaluation[] = [];
+    const numBins = binIds.length;
+    for (let s = 0; s < hpc.evalCount; s++) {
+      const drawIdxFromNewest = hpc.stepDrawIndices[s];
+      const chronoPos = totalDraws - 1 - drawIdxFromNewest;
+      const draw = validChrono[chronoPos];
+
+      const predictedTopBins: GapBinId[] = [
+        binIds[hpc.stepPredictedTop3[s * 3]] || 'G1_3',
+        binIds[hpc.stepPredictedTop3[s * 3 + 1]] || 'G4_7',
+        binIds[hpc.stepPredictedTop3[s * 3 + 2]] || 'G8_14',
+      ];
+
+      const actualCounts = createEmptyBinCounts();
+      for (let b = 0; b < numBins; b++) {
+        actualCounts[binIds[b]] = hpc.stepActualCounts[s * numBins + b] || 0;
+      }
+
+      const coveredBalls =
+        actualCounts[predictedTopBins[0]] +
+        actualCounts[predictedTopBins[1]] +
+        actualCounts[predictedTopBins[2]];
+
+      evaluationsChrono.push({
+        drawIndex: drawIdxFromNewest,
+        date: draw?.date || `T-${drawIdxFromNewest}`,
+        predictedTopBins,
+        actualCounts,
+        coveredBalls,
+        top1Hit: actualCounts[predictedTopBins[0]] > 0,
+        optimalFiveHitCount: hpc.stepOptimalFiveHits[s] || 0,
+        brierScore: hpc.stepBrierScores[s] || 0,
+      });
+    }
+
+    const evaluations = [...evaluationsChrono].reverse();
+
+    return {
       drawName,
-      prep.validChrono,
-      prep.totalDraws,
-      prep.fallbackEmpty,
-      hpc
-    );
+      isOutOfSample: true,
+      evalCount: hpc.evalCount,
+      minTrainDraws: hpc.minTrainDraws,
+      top1SuccessRate: hpc.top1SuccessRate,
+      top1H0ChanceRate: hpc.top1H0ChanceRate,
+      top3BallCoverageRate: hpc.top3BallCoverageRate,
+      top3H0ChanceRate: hpc.top3H0ChanceRate,
+      avgBallsCoveredPerDraw: hpc.avgBallsCoveredPerDraw,
+      avgSelectionHitsPerDraw: hpc.avgSelectionHitsPerDraw,
+      expectedH0SelectionHitsPerDraw: Number(
+        (
+          (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
+          LOTTERY_CONSTANTS.TOTAL_NUMBERS
+        ).toFixed(4)
+      ),
+      selectionAtLeastOneHitRate: hpc.selectionAtLeastOneHitRate,
+      expectedH0AtLeastOneHitRate: 25.4,
+      meanBrierScore: hpc.meanBrierScore,
+      h0BrierScore: hpc.h0BrierScore,
+      brierSkillScore: hpc.brierSkillScore,
+      evaluations,
+      recentEvaluations: evaluations.slice(0, 12),
+    };
   },
 };
-
-function prepareGapRangeWalkForwardInput(
-  drawName: string,
-  rawHistory: DrawResult[]
-):
-  | { emptyReport: GapRangeWalkForwardReport }
-  | {
-      validChrono: DrawResult[];
-      totalDraws: number;
-      cols: number;
-      flatChrono: Int32Array;
-      fallbackEmpty: GapRangeWalkForwardReport;
-    } {
-  const purified =
-    drawName && drawName !== 'ALL' ? purifyHistoryForDraw(drawName, rawHistory) : rawHistory;
-
-  const validChrono = [...purified]
-    .reverse()
-    .filter((d) => (d.gagnants || []).some((n) => n >= 1 && n <= 90));
-
-  const totalDraws = validChrono.length;
-  const minTrainDraws = Math.max(12, Math.min(25, Math.floor(totalDraws / 3)));
-
-  const emptyReport: GapRangeWalkForwardReport = {
-    drawName,
-    isOutOfSample: true,
-    evalCount: 0,
-    minTrainDraws,
-    top1SuccessRate: 0,
-    top1H0ChanceRate: 0,
-    top3BallCoverageRate: 0,
-    top3H0ChanceRate: 0,
-    avgBallsCoveredPerDraw: 0,
-    avgSelectionHitsPerDraw: 0,
-    expectedH0SelectionHitsPerDraw:
-      (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
-      LOTTERY_CONSTANTS.TOTAL_NUMBERS,
-    selectionAtLeastOneHitRate: 0,
-    expectedH0AtLeastOneHitRate: 25.4,
-    meanBrierScore: 0,
-    h0BrierScore: 0,
-    brierSkillScore: 0,
-    evaluations: [],
-    recentEvaluations: [],
-  };
-
-  if (totalDraws <= minTrainDraws) {
-    return { emptyReport };
-  }
-
-  const cols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW; // 5
-  const flatChrono = new Int32Array(totalDraws * cols);
-  for (let t = 0; t < totalDraws; t++) {
-    const g = (validChrono[t].gagnants || []).filter((n) => n >= 1 && n <= 90);
-    for (let c = 0; c < Math.min(cols, g.length); c++) {
-      flatChrono[t * cols + c] = g[c];
-    }
-  }
-
-  return { validChrono, totalDraws, cols, flatChrono, fallbackEmpty: emptyReport };
-}
-
-function finalizeGapRangeWalkForwardReport(
-  drawName: string,
-  validChrono: DrawResult[],
-  totalDraws: number,
-  emptyReport: GapRangeWalkForwardReport,
-  hpc: GapRangeWalkForwardHpcResult
-): GapRangeWalkForwardReport {
-  if (hpc.evalCount <= 0) {
-    return emptyReport;
-  }
-
-  const binIds: GapBinId[] = GAP_RANGE_BINS.map((b) => b.id);
-  const evaluationsChrono: GapRangeWalkForwardEvaluation[] = [];
-  const numBins = binIds.length;
-  for (let s = 0; s < hpc.evalCount; s++) {
-    const drawIdxFromNewest = hpc.stepDrawIndices[s];
-    const chronoPos = totalDraws - 1 - drawIdxFromNewest;
-    const draw = validChrono[chronoPos];
-
-    const predictedTopBins: GapBinId[] = [
-      binIds[hpc.stepPredictedTop3[s * 3]] || 'G1_3',
-      binIds[hpc.stepPredictedTop3[s * 3 + 1]] || 'G4_7',
-      binIds[hpc.stepPredictedTop3[s * 3 + 2]] || 'G8_14',
-    ];
-
-    const actualCounts = createEmptyBinCounts();
-    for (let b = 0; b < numBins; b++) {
-      actualCounts[binIds[b]] = hpc.stepActualCounts[s * numBins + b] || 0;
-    }
-
-    const coveredBalls =
-      actualCounts[predictedTopBins[0]] +
-      actualCounts[predictedTopBins[1]] +
-      actualCounts[predictedTopBins[2]];
-
-    evaluationsChrono.push({
-      drawIndex: drawIdxFromNewest,
-      date: draw?.date || `T-${drawIdxFromNewest}`,
-      predictedTopBins,
-      actualCounts,
-      coveredBalls,
-      top1Hit: actualCounts[predictedTopBins[0]] > 0,
-      optimalFiveHitCount: hpc.stepOptimalFiveHits[s] || 0,
-      brierScore: hpc.stepBrierScores[s] || 0,
-    });
-  }
-
-  const evaluations = [...evaluationsChrono].reverse();
-
-  return {
-    drawName,
-    isOutOfSample: true,
-    evalCount: hpc.evalCount,
-    minTrainDraws: hpc.minTrainDraws,
-    top1SuccessRate: hpc.top1SuccessRate,
-    top1H0ChanceRate: hpc.top1H0ChanceRate,
-    top3BallCoverageRate: hpc.top3BallCoverageRate,
-    top3H0ChanceRate: hpc.top3H0ChanceRate,
-    avgBallsCoveredPerDraw: hpc.avgBallsCoveredPerDraw,
-    avgSelectionHitsPerDraw: hpc.avgSelectionHitsPerDraw,
-    expectedH0SelectionHitsPerDraw: Number(
-      (
-        (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
-        LOTTERY_CONSTANTS.TOTAL_NUMBERS
-      ).toFixed(4)
-    ),
-    selectionAtLeastOneHitRate: hpc.selectionAtLeastOneHitRate,
-    expectedH0AtLeastOneHitRate: 25.4,
-    meanBrierScore: hpc.meanBrierScore,
-    h0BrierScore: hpc.h0BrierScore,
-    brierSkillScore: hpc.brierSkillScore,
-    evaluations,
-    recentEvaluations: evaluations.slice(0, 12),
-  };
-}
-

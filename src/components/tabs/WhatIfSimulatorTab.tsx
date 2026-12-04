@@ -15,12 +15,12 @@ import { audioEngine } from "../../utils/audioEngine";
 import { useAlgorithmSync } from "../../hooks/useAlgorithmSync";
 import {
   computeFullJacobianMatrix,
-  computeKLDivergenceAsync,
+  computeKLDivergence,
   normalizeGridToSimplex,
   interpolateScenarios,
   findInverseWhatIfWeights,
   detectBifurcationPoints,
-  runMonteCarloStressTestAsync,
+  runMonteCarloStressTest,
   computeHessianCoupling,
   InverseWhatIfResult,
   BifurcationPoint,
@@ -212,11 +212,11 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
           }));
         setJacobianSensitivities(formattedSensitivities);
 
-        // 2. Compute KL Divergence (Stability) off main thread
+        // 2. Compute KL Divergence (Stability)
         if (basePrediction) {
           const pBase = normalizeGridToSimplex(evalGridScores(globalWeights));
           const pSim = normalizeGridToSimplex(evalGridScores(weights));
-          const kl = await computeKLDivergenceAsync(pBase, pSim);
+          const kl = computeKLDivergence(pBase, pSim);
           setKlDivergence(kl);
         }
 
@@ -554,29 +554,26 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
     );
   };
 
-  // Monte Carlo Stress Test Trigger (non-blocking worker pool)
-  const handleRunMonteCarlo = async () => {
+  // Monte Carlo Stress Test Trigger
+  const handleRunMonteCarlo = () => {
     setIsMonteCarloRunning(true);
     audioEngine.play("click");
 
-    try {
-      const results = await runMonteCarloStressTestAsync(
+    setTimeout(() => {
+      const results = runMonteCarloStressTest(
         customWeights,
         evalGridScores,
         120,
         0.05,
       );
       setMcResults(results);
+      setIsMonteCarloRunning(false);
       showToast(
         "Test de stress Monte Carlo achevé (120 itérations stochastiques)",
         "success",
       );
       audioEngine.play("success");
-    } catch {
-      showToast("Erreur lors du test de stress Monte Carlo", "error");
-    } finally {
-      setIsMonteCarloRunning(false);
-    }
+    }, 400);
   };
 
   const suggested = simPrediction?.suggestedNumbers || [];

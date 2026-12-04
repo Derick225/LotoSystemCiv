@@ -1,7 +1,6 @@
 import { DrawResult } from '../../types';
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
-import { drawHasMachineNumbers } from '../../config/networks';
 import {
     computeCausalChannelMatrixFromPast,
     DOMAIN_SIZE,
@@ -37,8 +36,7 @@ export const createMicroDnaContext = (
     const drawHistory = purifyHistoryForDraw(drawName, history);
     const totalDraws = drawHistory.length || 1;
     const freqMap = new Int32Array(DOMAIN_SIZE + 1);
-    const allowMachineByDraw = drawHasMachineNumbers(drawName || undefined, drawHistory);
-    let hasValidMachinePayload = false;
+    let hasMachine = false;
 
     for (let i = 0; i < drawHistory.length; i++) {
         const gagnants = drawHistory[i]?.gagnants;
@@ -50,15 +48,13 @@ export const createMicroDnaContext = (
                 }
             }
         }
-        if (allowMachineByDraw && !hasValidMachinePayload && Array.isArray(drawHistory[i]?.machine)) {
+        if (!hasMachine && Array.isArray(drawHistory[i]?.machine)) {
             const m = drawHistory[i].machine!;
             if (m.some((v) => v >= 1 && v <= DOMAIN_SIZE)) {
-                hasValidMachinePayload = true;
+                hasMachine = true;
             }
         }
     }
-
-    const hasMachine = allowMachineByDraw && hasValidMachinePayload;
 
     const causalMatrix =
         drawHistory.length > 0

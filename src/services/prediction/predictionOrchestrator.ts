@@ -1,6 +1,6 @@
 import { packHistory } from '../workers/zeroCopy';
 import { DrawResult, Prediction, AlgoWeights, SymbioticContext, ForensicReport, MarginalRuptureVector, ConformalRuptureMeta } from "../../types";
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, classifyAlgoChannelType, ScoreBreakdown, MACRO_FAMILY_DEFINITIONS } from "../../shared/prediction.types";
+import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, classifyAlgoChannelType, ScoreBreakdown } from "../../shared/prediction.types";
 import { getAlgoWeights, normalizeWeights, computeChronologicalAlgoReinforcement } from "./weightsManager";
 import { extractFeatures, ExtractedFeatures } from "./featureExtractor";
 import { calculateScores, applyPCADenoising, ScoredNumber } from "./scoringEngine";
@@ -510,10 +510,19 @@ export const applyPredictionDnaSieve = (
   const sieveIntensitySNR = parseFloat((10.0 + 90.0 * (logisticSnr - 0.5) * 2.0).toFixed(1));
   const retentionRatePct = parseFloat(((elitesCount / 90) * 100).toFixed(1));
 
-  // Dérivation vectorielle des 6 macro-familles pour le Radar Algorithmique (25 canaux canoniques)
+  // Dérivation vectorielle des 6 macro-familles pour le Radar Algorithmique
+  const macroFamilyDefinitions = [
+    { key: 'FREQ_MARKOV', name: 'Fréquence & Markov', algos: ['frequency', 'markov', 'affinity', 'cohort'] },
+    { key: 'GAPS_CADENCE', name: 'Écarts & Cadences', algos: ['gaps', 'gap_sequence', 'gap_cadence', 'gap_trend', 'gap_band_sequence'] },
+    { key: 'TEMPORAL_HAWKES', name: 'Temporel & Hawkes', algos: ['temporal', 'inter_monthly_resonance', 'isolation_anomaly', 'cross_entropy'] },
+    { key: 'SPECTRAL_FOURIER', name: 'Spectral & Harmonique', algos: ['spectral'] },
+    { key: 'SPATIAL_FRACTAL', name: 'Spatial & Fractal', algos: ['spatial', 'fractal'] },
+    { key: 'MACHINE_BAYES', name: 'Machine & Bayes', algos: ['machine_transfer', 'bayes', 'shadow_probability', 'consecutive'] }
+  ];
+
   const totalWeightsSum = Object.values(weights).reduce((acc, v) => acc + (typeof v === 'number' ? v : 0), 0) || 1.0;
 
-  const macroFamilies = MACRO_FAMILY_DEFINITIONS.map(fam => {
+  const macroFamilies = macroFamilyDefinitions.map(fam => {
     let famWeightSum = 0;
     fam.algos.forEach(algo => {
       famWeightSum += (weights as Record<string, number>)[algo] || 0;

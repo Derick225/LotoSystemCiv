@@ -74,72 +74,44 @@ export const runForensicWorker = async (
 
     registerActiveWorker(drawName, worker);
 
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
+    const timer = setTimeout(() => {
       unregisterActiveWorker(drawName, worker);
-      try {
-        worker.terminate();
-      } catch {
-        // Ignorer erreur terminaison
-      }
-    };
-
-    const settle = (report: ForensicReport) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(report);
-    };
-
-    timer = setTimeout(() => {
+      worker.terminate();
       logger.warn(`[Process Manager] Le worker forensic pour ${drawName} a expiré après ${timeoutMs}ms.`);
-      settle(fallbackReport("timeout"));
+      resolve(fallbackReport("timeout"));
     }, timeoutMs);
 
     worker.onmessage = (e) => {
-      if (e.data?.success) {
-        settle(e.data.result);
+      clearTimeout(timer);
+      unregisterActiveWorker(drawName, worker);
+      worker.terminate();
+      if (e.data.success) {
+        resolve(e.data.result);
       } else {
-        logger.error(`[Process Manager] Erreur du worker forensic: ${e.data?.error}`);
-        settle(fallbackReport("error"));
+        logger.error(`[Process Manager] Erreur du worker forensic: ${e.data.error}`);
+        resolve(fallbackReport("error"));
       }
     };
 
     worker.onerror = (err) => {
+      clearTimeout(timer);
+      unregisterActiveWorker(drawName, worker);
+      worker.terminate();
       logger.error(
         { drawName, error: err?.message ?? String(err) },
         "[Process Manager] Erreur d'exécution du worker forensic",
       );
-      settle(fallbackReport("error-runtime"));
+      resolve(fallbackReport("error-runtime"));
     };
 
-    worker.onmessageerror = () => {
-      logger.error({ drawName }, "[Process Manager] Erreur désérialisation worker forensic");
-      settle(fallbackReport("error-message"));
-    };
-
-    try {
-      const packed = packHistory(history);
-      worker.postMessage({ 
-        actualWinners, 
-        historyBuffer: packed.historyBuffer,
-        drawCount: packed.drawCount,
-        winningCount: packed.winningCount,
-        totalCols: packed.totalCols 
-      }, [packed.historyBuffer]);
-    } catch (postErr) {
-      logger.error(
-        { drawName, error: postErr instanceof Error ? postErr.message : String(postErr) },
-        "[Process Manager] Échec d'envoi des données au worker forensic",
-      );
-      settle(fallbackReport("error-post"));
-    }
+    const packed = packHistory(history);
+    worker.postMessage({ 
+      actualWinners, 
+      historyBuffer: packed.historyBuffer,
+      drawCount: packed.drawCount,
+      winningCount: packed.winningCount,
+      totalCols: packed.totalCols 
+    }, [packed.historyBuffer]);
   });
 };
 
@@ -158,7 +130,6 @@ export const runBacktestWorker = async <T = unknown>(
     isForensicOptimized?: boolean;
     useSpatioTemporalHawkes?: boolean;
   },
-  timeoutMs: number = 60000,
 ): Promise<T> => {
   return new Promise<T>((resolve, reject) => {
     let worker: Worker;
@@ -173,74 +144,37 @@ export const runBacktestWorker = async <T = unknown>(
 
     registerActiveWorker(drawName, worker);
 
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      unregisterActiveWorker(drawName, worker);
-      try {
-        worker.terminate();
-      } catch {
-        // Ignorer erreur terminaison
-      }
-    };
-
-    const settleResolve = (val: T) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(val);
-    };
-
-    const settleReject = (err: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-
-    timer = setTimeout(() => {
-      settleReject(new Error(`Le worker de backtest pour ${drawName} a expiré après ${timeoutMs}ms.`));
-    }, timeoutMs);
-
     worker.onmessage = (e) => {
-      if (settled) return;
-      if (e.data?.type === "progress" && onProgress) {
+      if (e.data.type === "progress" && onProgress) {
         onProgress(e.data.percent);
-      } else if (e.data?.type === "result") {
-        settleResolve(e.data.report);
-      } else if (e.data?.type === "error") {
-        settleReject(new Error(e.data.error));
+      } else if (e.data.type === "result") {
+        unregisterActiveWorker(drawName, worker);
+        worker.terminate();
+        resolve(e.data.report);
+      } else if (e.data.type === "error") {
+        unregisterActiveWorker(drawName, worker);
+        worker.terminate();
+        reject(new Error(e.data.error));
       }
     };
 
     worker.onerror = (err) => {
-      settleReject(err);
+      unregisterActiveWorker(drawName, worker);
+      worker.terminate();
+      reject(err);
     };
 
-    worker.onmessageerror = () => {
-      settleReject(new Error(`Erreur de désérialisation du worker de backtest pour ${drawName}.`));
-    };
-
-    try {
-      const packed = packHistory(purifiedHistory);
-      worker.postMessage({ 
-        drawName, 
-        historyBuffer: packed.historyBuffer,
-        drawCount: packed.drawCount,
-        winningCount: packed.winningCount,
-        totalCols: packed.totalCols,
-        sampleSize, 
-        customWeights,
-        skipTraining,
-        options
-      }, [packed.historyBuffer]);
-    } catch (postErr) {
-      settleReject(postErr);
-    }
+    const packed = packHistory(purifiedHistory);
+    worker.postMessage({ 
+      drawName, 
+      historyBuffer: packed.historyBuffer,
+      drawCount: packed.drawCount,
+      winningCount: packed.winningCount,
+      totalCols: packed.totalCols,
+      sampleSize, 
+      customWeights,
+      skipTraining,
+      options
+    }, [packed.historyBuffer]);
   });
 };

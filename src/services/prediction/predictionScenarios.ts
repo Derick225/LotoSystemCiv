@@ -475,14 +475,14 @@ export const generateProbabilisticScenarioMatrix = (params: {
   return [
     buildScenario(
       "sim_balanced",
-      "Consensus Symbiotique (ADN)",
+      "Consensus Symbiotique (Tamis ADN)",
       balancedTicket,
       "BALANCED",
       dnaSieveMetrics?.dominantAlgos?.length
-        ? `Équilibre optimisé par l'ADN Algorithmique (${dnaSieveMetrics.dominantAlgos.slice(0, 2).join(" • ")}, Concordance : ${dnaSieveMetrics.dnaConcordanceMean}%).`
-        : "Profil d'équilibre optimisé par l'ADN Algorithmique et l'alignement de réalité.",
+        ? `Équilibre optimisé par le Tamis ADN (${dnaSieveMetrics.dominantAlgos.slice(0, 2).join(" • ")}, Concordance : ${dnaSieveMetrics.dnaConcordanceMean}%).`
+        : "Profil d'équilibre optimisé par le Tamis ADN et l'alignement de réalité.",
       "#6366f1",
-      "ADN Algorithmique & Alignement",
+      "Tamis ADN & Alignement",
       primaryCoherence
     ),
     buildScenario(

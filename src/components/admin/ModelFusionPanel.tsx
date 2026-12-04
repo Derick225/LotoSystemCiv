@@ -826,7 +826,7 @@ export const ModelFusionPanel: React.FC<ModelFusionPanelProps> = ({
                   Norme L1 (Σ)
                 </span>
                 <span
-                  className={`text-xs font-black font-mono tabular-nums ${
+                  className={`text-xs font-black font-mono ${
                     Math.abs(totalWeightSum - 1.0) < 0.001
                       ? "text-indigo-300"
                       : "text-amber-400"
@@ -843,7 +843,7 @@ export const ModelFusionPanel: React.FC<ModelFusionPanelProps> = ({
               disabled={isSaving || !isDirty}
               className={`px-5 py-2.5 rounded-2xl text-xs font-black uppercase tracking-wider flex items-center gap-2 transition-all cursor-pointer shadow-lg ${
                 isDirty
-                  ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30 ring-2 ring-indigo-400/40"
+                  ? "bg-indigo-600 hover:bg-indigo-500 text-white shadow-indigo-600/30 animate-pulse"
                   : "bg-slate-800 text-slate-500 cursor-not-allowed"
               }`}
             >

@@ -2,13 +2,7 @@ import { AlgoWeights } from '../../types';
 import { AlgoKey } from '../../shared/prediction.types';
 import { LCG } from '../../utils/mathUtils';
 import { normalizeWeights } from '../prediction/weightsManager';
-import {
-  computeKlDivergenceHpc,
-  computeKlDivergenceAsync,
-  runMonteCarloWhatIfHpc,
-  runMonteCarloWhatIfAsync,
-} from '../wasm/lotoEngineBridge';
-import { logger } from '../../utils/logger';
+import { computeKlDivergenceHpc, runMonteCarloWhatIfHpc } from '../wasm/lotoEngineBridge';
 
 export interface InverseWhatIfResult {
   targetBall: number;
@@ -56,16 +50,6 @@ export const normalizeGridToSimplex = (rawScores: number[]): number[] => {
  */
 export const computeKLDivergence = (pBase: number[], pSim: number[]): number => {
   return computeKlDivergenceHpc(pBase, pSim);
-};
-
-/**
- * Version asynchrone hors thread UI de la Divergence Kullback-Leibler D_KL(P_base || P_sim)
- */
-export const computeKLDivergenceAsync = async (
-  pBase: number[],
-  pSim: number[]
-): Promise<number> => {
-  return computeKlDivergenceAsync(pBase, pSim);
 };
 
 /**
@@ -329,10 +313,7 @@ export const runMonteCarloStressTest = (
       }));
     }
   } catch (err) {
-    logger.warn(
-      { error: err instanceof Error ? err.message : String(err) },
-      '[whatIfEngine] Échec runMonteCarloWhatIfHpc, exécution du fallback synchrone',
-    );
+    console.warn('[whatIfEngine] Échec runMonteCarloWhatIfHpc, exécution du fallback synchrone :', err);
   }
 
   // Fallback linéaire contigu Float32Array (zéro fragmentation)
@@ -396,70 +377,6 @@ export const runMonteCarloStressTest = (
 
   results.sort((a, b) => b.meanScore - a.meanScore);
   return results.slice(0, 10);
-};
-
-/**
- * Version asynchrone non-bloquante (60 FPS) du Stress Test Monte Carlo via wasmHpcWorkerPool.
- */
-export const runMonteCarloStressTestAsync = async (
-  baseWeights: AlgoWeights,
-  evalGridScores: (w: AlgoWeights) => number[],
-  iterations: number = 100,
-  noiseStdDev: number = 0.05
-): Promise<MonteCarloStressResult[]> => {
-  const algoKeys = Object.keys(baseWeights) as AlgoKey[];
-  const kAlgos = algoKeys.length;
-  if (kAlgos === 0) return [];
-
-  let seedVal = 0x811c9dc5n;
-  for (const k of algoKeys) {
-    const str = `${k}:${(baseWeights[k] || 0).toFixed(4)}`;
-    for (let c = 0; c < str.length; c++) {
-      seedVal = (seedVal ^ BigInt(str.charCodeAt(c))) * 0x1000193n;
-    }
-  }
-
-  try {
-    const baseMatrix = new Float64Array(90 * kAlgos);
-    const baseWeightsArr = new Float64Array(kAlgos);
-
-    for (let j = 0; j < kAlgos; j++) {
-      const k = algoKeys[j];
-      baseWeightsArr[j] = baseWeights[k] || 0;
-      const unitW: Record<string, number> = { [k]: 1.0 };
-      const colScores = evalGridScores(unitW as AlgoWeights);
-      for (let b = 0; b < 90; b++) {
-        baseMatrix[b * kAlgos + j] = colScores[b] || 0;
-      }
-    }
-
-    const hpcStats = await runMonteCarloWhatIfAsync({
-      baseMatrix,
-      kAlgos,
-      baseWeights: baseWeightsArr,
-      iterations,
-      noiseStdDev,
-      seed: seedVal,
-    });
-
-    if (hpcStats && hpcStats.length > 0) {
-      return hpcStats.slice(0, 10).map((s) => ({
-        ball: s.ball,
-        meanScore: s.meanScore,
-        stdDev: s.stdDev,
-        p5: s.p5,
-        p95: s.p95,
-        stabilityIndex: s.stabilityIndex,
-      }));
-    }
-  } catch (err) {
-    logger.warn(
-      { error: err instanceof Error ? err.message : String(err) },
-      '[whatIfEngine] Échec runMonteCarloWhatIfAsync, bascule vers le repli synchrone',
-    );
-  }
-
-  return runMonteCarloStressTest(baseWeights, evalGridScores, iterations, noiseStdDev);
 };
 
 /**

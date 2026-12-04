@@ -304,23 +304,22 @@ export const calculateScores = (
   drawName?: string
 ): ScoredNumber[] => {
   const N = 90;
-  const resolvedDrawName = drawName || (history.length > 0 ? history[0].drawName : undefined);
-  const hasMachine = drawHasMachineNumbers(resolvedDrawName, history);
   const context: AlgorithmContext = {
     features,
     advancedMetrics,
     history,
-    drawName: resolvedDrawName,
+    drawName: drawName || (history.length > 0 ? history[0].drawName : undefined),
     weights: { ...weights },
     algoWeights: { ...weights },
     statisticalBounds: advancedMetrics.statisticalBounds || { median: 0, q1: 0, q3: 0, variance: 0, kurtosis: 0, skewness: 0, shannonEntropy: 0, hurstExponent: 0.5 },
-    deterministicSeed: deriveSeedFromHistory(history, hasMachine),
+    deterministicSeed: deriveSeedFromHistory(history),
     maxFreq: Math.max(1, ...Array.from(features.freqMap || [])),
     maxMarkov: Math.max(0.001, ...Array.from(features.markovMap || [])),
-    maxMachineTransfer: hasMachine ? Math.max(0.001, ...Array.from(features.machineTransferMap || [])) : 0.001
+    maxMachineTransfer: Math.max(0.001, ...Array.from(features.machineTransferMap || []))
   };
 
   // Filtrage strict : les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"
+  const hasMachine = drawHasMachineNumbers(context.drawName, history);
   const activePlugins = getAlgorithmsForContext(context);
 
   // PRÉCALCUL DE RENDEMENT PHÉNOMÉNAL POUR TOUS LES PLUGINS UNIFIÉS APPLICABLES (Séparation des responsabilités & Optimisation temporelle)

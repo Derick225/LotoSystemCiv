@@ -109,93 +109,58 @@ export const runGeneticOptimization = async (
       return;
     }
 
-    let worker: Worker;
-    try {
-      worker = new Worker(new URL('./workers/genetic.worker.ts?worker', import.meta.url), { type: 'module' });
-    } catch (initErr) {
-      reject(new Error(`Échec initialisation Worker Génétique: ${initErr}`));
-      return;
-    }
+    // Note: Assurez-vous que le chemin du worker correspond à votre structure de projet
+    const worker = new Worker(new URL('./workers/genetic.worker.ts?worker', import.meta.url), { type: 'module' });
 
     const timeoutMs = 45000;
-    let settled = false;
-    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
-
-    const cleanup = () => {
-      if (timeoutTimer) {
-        clearTimeout(timeoutTimer);
-        timeoutTimer = null;
-      }
-      try {
-        worker.terminate();
-      } catch {
-        // Ignorer erreur terminaison
-      }
-    };
-
-    const settleResolve = (val: OptimizationResult) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve(val);
-    };
-
-    const settleReject = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(err);
-    };
-
-    timeoutTimer = setTimeout(() => {
-      settleReject(new Error(`Genetic Worker Timeout (${timeoutMs}ms)`));
+    const timeoutTimer = setTimeout(() => {
+      worker.terminate();
+      reject(new Error(`Genetic Worker Timeout (${timeoutMs}ms)`));
     }, timeoutMs);
 
     worker.onmessage = (e) => {
-      if (settled) return;
-      const { type, data, message } = e.data || {};
+      const { type, data, message } = e.data;
       if (type === 'progress') {
         if (onRawProgress) onRawProgress(data);
       } else if (type === 'result') {
-        settleResolve({ 
+        clearTimeout(timeoutTimer);
+        worker.terminate();
+        resolve({ 
           ...data, 
           timeElapsed: Date.now() - startTime, 
           totalEvaluations: config.populationSize * (data.generations || config.maxGenerations) 
         });
       } else if (type === 'error') {
-        settleReject(new Error(message || "Erreur inconnue dans le Genetic Worker"));
+        clearTimeout(timeoutTimer);
+        worker.terminate();
+        reject(new Error(message || "Erreur inconnue dans le Genetic Worker"));
       }
     };
     worker.onerror = (err) => {
-      settleReject(new Error(`Échec de l'exécution du Worker Génétique: ${err?.message || "erreur worker"}`));
-    };
-    worker.onmessageerror = () => {
-      settleReject(new Error("Erreur de désérialisation du Worker Génétique"));
+      clearTimeout(timeoutTimer);
+      worker.terminate();
+      reject(new Error(`Échec de l'exécution du Worker Génétique: ${err.message}`));
     };
 
-    try {
-      // Envoi de la charge utile avec la configuration déterministe et les métriques de régime
-      const packed = packHistory(historyLite);
-      const transferList: Transferable[] = [];
-      if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
-        transferList.push(packed.historyBuffer);
-      }
-      worker.postMessage({ 
-        type: 'start', 
-        payload: { 
-          drawName, 
-          historyBuffer: packed.historyBuffer,
-          drawCount: packed.drawCount,
-          winningCount: packed.winningCount,
-          totalCols: packed.totalCols,
-          baseWeights, 
-          baseRules, 
-          config,
-          timeSignature: `${drawName}_${fullHistory.length}_${historyLite.length}`
-        } 
-      }, transferList);
-    } catch (postErr) {
-      settleReject(new Error(`Échec d'envoi vers le Worker Génétique: ${postErr instanceof Error ? postErr.message : String(postErr)}`));
+    // Envoi de la charge utile avec la configuration déterministe et les métriques de régime
+    const packed = packHistory(historyLite);
+    const transferList: Transferable[] = [];
+    if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
+      transferList.push(packed.historyBuffer);
     }
+    worker.postMessage({ 
+      type: 'start', 
+      payload: { 
+        drawName, 
+        historyBuffer: packed.historyBuffer,
+        drawCount: packed.drawCount,
+        winningCount: packed.winningCount,
+        totalCols: packed.totalCols,
+        baseWeights, 
+        baseRules, 
+        config,
+        timeSignature: `${drawName}_${fullHistory.length}_${historyLite.length}`
+      } 
+    }, transferList);
   });
 };
