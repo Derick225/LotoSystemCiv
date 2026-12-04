@@ -1,22 +1,22 @@
-import { createClient } from 'supabase'
 import { z } from "zod";
-import { corsHeaders } from "../../_shared/cors.ts"
+import { corsHeaders } from "../../_shared/cors.ts";
+import { requireEdgeSession } from "../../_shared/auth.ts";
+import { CANONICAL_ALGO_KEYS, normalizeCanonicalWeights } from "../../_shared/algo-keys.ts";
 
 // Schéma de validation pour déclencher l'analyse de dérive
 const DriftAnalysisSchema = z.object({
     drawName: z.string().default('Global'),
-    userId: z.string().uuid().optional() // Optionnel si on veut affiner par utilisateur (bien que les poids soient globaux par jeu)
+    userId: z.string().uuid().optional()
 });
-
-const GENOME_KEYS = [
-    'frequency', 'gap', 'spectral', 'markov', 'bayes', 
-    'momentum', 'affinity', 'spatial', 'temporal',
-    'fractal'
-];
 
 export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === 'OPTIONS') {
-    return new Response('ok', { headers: corsHeaders })
+    return new Response('ok', { headers: corsHeaders });
+  }
+
+  const auth = await requireEdgeSession(req, corsHeaders, { allowServiceRole: true });
+  if (!auth.ok) {
+    return auth.response;
   }
 
   try {
@@ -31,32 +31,7 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
     }
 
     const { drawName } = validation.data;
-    
-    const supabaseUrl = Deno.env.get('SUPABASE_URL')
-    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')
-    
-    if(!supabaseUrl || !supabaseKey) throw new Error("Config Supabase manquante")
-    
-    const supabase = createClient(supabaseUrl, supabaseKey)
-
-    // Auth Check
-    const authHeader = req.headers.get('Authorization')
-    if (!authHeader) {
-        return new Response(JSON.stringify({ error: "Non autorisé." }), { 
-            status: 401, 
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-        })
-    }
-
-    const token = authHeader.replace('Bearer ', '')
-    const { data: { user }, error: authError } = await supabase.auth.getUser(token)
-    
-    if (authError || !user) {
-        return new Response(JSON.stringify({ error: "Non autorisé." }), { 
-            status: 401, 
-            headers: { ...corsHeaders, 'Content-Type': 'application/json' } 
-        })
-    }
+    const { supabase } = auth;
 
     // 1. Récupération de l'historique d'audit (Forensic Reports)
     const { data: reports, error: reportError } = await supabase
@@ -73,11 +48,10 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
             success: true, 
             driftDetected: false,
             message: "Historique d'audit insuffisant pour détecter une dérive." 
-        }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } })
+        }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
     }
 
     // 2. Traitement des métriques (Séparation Récent vs Ligne de base)
-    // Récent : 5 derniers tirages. Baseline : les 15 précédents (ou moins si < 20 dispos).
     const recentWindow = reports.slice(0, 5);
     const baselineWindow = reports.slice(5);
 
@@ -87,20 +61,16 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
         return sum / window.length;
     };
 
-    // Tolère la rétrocompatibilité (fallback sur scoreDivergence si continuousLoss n'est pas encore là)
     const recentDivergence = getAverageMetric(recentWindow, 'continuousLoss') || getAverageMetric(recentWindow, 'scoreDivergence');
     const baselineDivergence = getAverageMetric(baselineWindow, 'continuousLoss') || getAverageMetric(baselineWindow, 'scoreDivergence');
     
     const recentMatches = getAverageMetric(recentWindow, 'matches');
     const baselineMatches = getAverageMetric(baselineWindow, 'matches');
 
-    // 3. Détection de la Dérive
-    // Si la divergence (erreur continue ou ponctuelle) augmente significativement ou si la précision s'effondre
+    // 3. Détection de la Dérive par sigmoïde continue (Zéro transition binaire sèche)
     const divergenceRatio = baselineDivergence > 0 ? (recentDivergence - baselineDivergence) / baselineDivergence : 0;
     const matchesRatio = baselineMatches > 0 ? (recentMatches - baselineMatches) / baselineMatches : 0;
 
-    // Dérive calculée de façon continue via sigmoïde
-    // Poids dynamique : on pénalise la baisse globale
     const driftSeverity = (Math.max(0, divergenceRatio) * 1.5) + (Math.max(0, -matchesRatio) * 2.0);
     const driftProbability = 1.0 / (1.0 + Math.exp(-8.0 * (driftSeverity - 0.2)));
 
@@ -108,9 +78,9 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
 
     let adjustmentLog = null;
     let oldWeights = null;
-    let newWeights = null;
+    let newWeights: Record<string, number> | null = null;
 
-    // 4. Ajustement Dynamique (Correction de la dérive proportionnelle)
+    // 4. Ajustement Dynamique sur les 25 canaux canoniques AlgoKey
     if (isDrifting) {
         const { data: weightsData } = await supabase
             .from('algo_weights')
@@ -119,33 +89,26 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
             .single();
 
         if (weightsData && weightsData.weights) {
-            oldWeights = { ...weightsData.weights };
-            newWeights = { ...weightsData.weights };
+            oldWeights = normalizeCanonicalWeights(weightsData.weights as Record<string, unknown>);
+            const working: Record<string, number> = { ...oldWeights };
 
-            // Logique de correction continue :
-            // La correction est proportionnelle à driftProbability.
             const penalty = 1.0 - (0.25 * driftProbability);
             const boost = 1.0 + (0.30 * driftProbability);
-            const fallbackWeight = 1.0 / GENOME_KEYS.length;
+            const fallbackWeight = 1.0 / CANONICAL_ALGO_KEYS.length;
 
-            newWeights['frequency'] = Math.max(Math.exp(-4.0), (newWeights['frequency'] || fallbackWeight) * penalty);
-            newWeights['gap'] = Math.max(Math.exp(-4.0), (newWeights['gap'] || fallbackWeight) * penalty);
-            
-            newWeights['momentum'] = Math.min(1.0, (newWeights['momentum'] || fallbackWeight) * boost);
-            newWeights['wavelet'] = Math.min(1.0, (newWeights['wavelet'] || fallbackWeight) * boost);
+            working['frequency'] = Math.max(Math.exp(-4.0), (working['frequency'] || fallbackWeight) * penalty);
+            working['gap'] = Math.max(Math.exp(-4.0), (working['gap'] || fallbackWeight) * penalty);
+            working['momentum'] = Math.min(1.0, (working['momentum'] || fallbackWeight) * boost);
+            working['inter_monthly_resonance'] = Math.min(1.0, (working['inter_monthly_resonance'] || fallbackWeight) * boost);
+            working['spectral'] = Math.min(1.0, (working['spectral'] || fallbackWeight) * (1.0 + 0.15 * driftProbability));
+            working['gap_pattern'] = Math.min(1.0, (working['gap_pattern'] || fallbackWeight) * (1.0 + 0.15 * driftProbability));
 
-            // Normalisation des poids pour assurer un total logique
-            let sum = 0;
-            GENOME_KEYS.forEach(key => {
-                if (!newWeights[key]) newWeights[key] = fallbackWeight;
-                sum += newWeights[key];
-            });
-
-            if (sum > 0) {
-                GENOME_KEYS.forEach(key => {
-                    newWeights[key] = parseFloat((newWeights[key] / sum).toFixed(4));
-                });
+            const normalized = normalizeCanonicalWeights(working);
+            const rounded: Record<string, number> = {};
+            for (const key of CANONICAL_ALGO_KEYS) {
+                rounded[key] = parseFloat(normalized[key].toFixed(6));
             }
+            newWeights = rounded;
 
             // 5. Sauvegarde des nouveaux Poids
             await supabase
@@ -187,7 +150,7 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
 
   } catch (error) {
     const err = error as Error;
-    console.error("Analyze Drift Error:", err)
+    console.error("Analyze Drift Error:", err);
     return new Response(JSON.stringify({ success: false, error: err.message || "Unknown error" }), {
       status: 200,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },

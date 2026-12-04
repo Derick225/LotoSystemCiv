@@ -51,16 +51,51 @@ export const runSimulatedAnnealingOptimization = async (
       return;
     }
 
-    const worker = new Worker(new URL('./workers/simulatedAnnealing.worker.ts?worker', import.meta.url), { type: 'module' });
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./workers/simulatedAnnealing.worker.ts?worker', import.meta.url), { type: 'module' });
+    } catch (initErr) {
+      reject(new Error(`Échec initialisation Worker de Recuit Simulé: ${initErr}`));
+      return;
+    }
 
     const timeoutMs = 45000;
-    const timeoutTimer = setTimeout(() => {
-      worker.terminate();
-      reject(new Error(`Simulated Annealing Worker Timeout (${timeoutMs}ms)`));
+    let settled = false;
+    let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+      try {
+        worker.terminate();
+      } catch {
+        // Ignorer erreur terminaison
+      }
+    };
+
+    const settleResolve = (val: { bestWeights: AlgoWeights; improvement: number; finalScore: number; iterations: number }) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const settleReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    timeoutTimer = setTimeout(() => {
+      settleReject(new Error(`Simulated Annealing Worker Timeout (${timeoutMs}ms)`));
     }, timeoutMs);
 
     worker.onmessage = (e) => {
-      const { type, data, message } = e.data;
+      if (settled) return;
+      const { type, data, message } = e.data || {};
       if (type === 'progress') {
         if (onProgress) {
           onProgress({
@@ -71,48 +106,50 @@ export const runSimulatedAnnealingOptimization = async (
           });
         }
       } else if (type === 'result') {
-        clearTimeout(timeoutTimer);
-        worker.terminate();
-        resolve({
+        settleResolve({
           bestWeights: data.bestWeights,
           improvement: data.improvement,
           finalScore: data.bestScore,
           iterations: data.iterations
         });
       } else if (type === 'error') {
-        clearTimeout(timeoutTimer);
-        worker.terminate();
-        reject(new Error(message || "Erreur inconnue dans le Simulated Annealing Worker"));
+        settleReject(new Error(message || "Erreur inconnue dans le Simulated Annealing Worker"));
       }
     };
 
     worker.onerror = (err) => {
-      clearTimeout(timeoutTimer);
-      worker.terminate();
-      reject(new Error(`Échec de l'exécution du Worker de Recuit Simulé: ${err.message}`));
+      settleReject(new Error(`Échec de l'exécution du Worker de Recuit Simulé: ${err?.message || "erreur worker"}`));
     };
 
-    const packed = packHistory(historyLite);
-    const transferList: Transferable[] = [];
-    if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
-      transferList.push(packed.historyBuffer);
-    }
-    worker.postMessage({ 
-      type: 'start', 
-      payload: { 
-        drawName, 
-        baseWeights: fullBaseWeights,
-        config: {
-          maxIterations,
-          historyDepth
-        },
-        historyBuffer: packed.historyBuffer,
-        drawCount: packed.drawCount,
-        winningCount: packed.winningCount,
-        totalCols: packed.totalCols,
-        regimeMetrics: { hurst, entropy },
-        timeSignature: `${drawName}_${fullHistory.length}`
+    worker.onmessageerror = () => {
+      settleReject(new Error("Erreur de désérialisation du Worker de Recuit Simulé"));
+    };
+
+    try {
+      const packed = packHistory(historyLite);
+      const transferList: Transferable[] = [];
+      if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
+        transferList.push(packed.historyBuffer);
       }
-    }, transferList);
+      worker.postMessage({ 
+        type: 'start', 
+        payload: { 
+          drawName, 
+          baseWeights: fullBaseWeights,
+          config: {
+            maxIterations,
+            historyDepth
+          },
+          historyBuffer: packed.historyBuffer,
+          drawCount: packed.drawCount,
+          winningCount: packed.winningCount,
+          totalCols: packed.totalCols,
+          regimeMetrics: { hurst, entropy },
+          timeSignature: `${drawName}_${fullHistory.length}`
+        }
+      }, transferList);
+    } catch (postErr) {
+      settleReject(new Error(`Échec d'envoi vers le Worker de Recuit Simulé: ${postErr instanceof Error ? postErr.message : String(postErr)}`));
+    }
   });
 };

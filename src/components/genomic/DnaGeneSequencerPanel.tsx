@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   Dna,
   RefreshCw,
@@ -133,7 +133,10 @@ export const DnaGeneSequencerPanel: React.FC<{
     }
   };
 
+  const analysisSeqRef = useRef(0);
+
   const runDryAnalysis = useCallback(async () => {
+    const seq = ++analysisSeqRef.current;
     try {
       setLoading(true);
       setErrorMsg(null);
@@ -141,12 +144,18 @@ export const DnaGeneSequencerPanel: React.FC<{
         forensicReports: reports,
         applyWeights: false,
       });
-      setResult(res);
+      if (seq === analysisSeqRef.current) {
+        setResult(res);
+      }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Erreur de séquençage ADN";
-      setErrorMsg(msg);
+      if (seq === analysisSeqRef.current) {
+        const msg = err instanceof Error ? err.message : "Erreur de séquençage ADN";
+        setErrorMsg(msg);
+      }
     } finally {
-      setLoading(false);
+      if (seq === analysisSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [drawName, history, globalWeights, reports]);
 
@@ -296,7 +305,7 @@ export const DnaGeneSequencerPanel: React.FC<{
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           {[0, 1, 2, 3].map((idx) => (
-            <div key={idx} className="h-24 bg-slate-950/60 border border-slate-800/80 rounded-xl animate-pulse" />
+            <div key={idx} className="h-24 bg-slate-950/60 border border-slate-800/80 rounded-xl" />
           ))}
         </div>
       </div>

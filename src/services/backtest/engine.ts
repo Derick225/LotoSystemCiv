@@ -101,70 +101,112 @@ export const runSurvivalSimulation = async (
 
   // 4. Fallback Local via Web Worker
   return new Promise((resolve, reject) => {
-    const worker = new Worker(
-      new URL("../workers/simulation.worker.ts?worker", import.meta.url),
-      { type: "module" }
-    );
+    let worker: Worker;
+    try {
+      worker = new Worker(
+        new URL("../workers/simulation.worker.ts?worker", import.meta.url),
+        { type: "module" }
+      );
+    } catch (initErr) {
+      reject(new Error(`Impossible de démarrer le Worker de simulation: ${initErr}`));
+      return;
+    }
 
-    let timeoutId = setTimeout(() => {
-      worker.terminate();
-      reject(new Error("Simulation Timeout (Worker unresponsive)"));
-    }, 60000);
+    let settled = false;
+    let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (timeoutId) {
+        clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      try {
+        worker.terminate();
+      } catch {
+        // Ignorer erreur terminaison
+      }
+    };
+
+    const settleResolve = (val: BacktestReport) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+
+    const settleReject = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const resetTimeout = () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => {
+        settleReject(new Error("Simulation Timeout (Worker unresponsive)"));
+      }, 60000);
+    };
+
+    resetTimeout();
 
     worker.onmessage = (e) => {
-      const { type, report, percent, error, log } = e.data;
+      if (settled) return;
+      const { type, report, percent, error, log } = e.data || {};
 
       if (type === "progress") {
-        clearTimeout(timeoutId);
-        timeoutId = setTimeout(() => {
-          worker.terminate();
-          reject(new Error("Simulation Timeout (Worker unresponsive)"));
-        }, 60000);
+        resetTimeout();
         if (onProgress) onProgress(percent);
       } else if (type === "log") {
         console.debug(`[Backtest Worker] ${log}`);
       } else if (type === "result") {
-        clearTimeout(timeoutId);
-        worker.terminate();
-        resolve(report);
+        settleResolve(report);
       } else if (error) {
-        clearTimeout(timeoutId);
-        worker.terminate();
-        reject(new Error(error));
+        settleReject(new Error(error));
       }
     };
 
     worker.onerror = (e) => {
-      clearTimeout(timeoutId);
-      worker.terminate();
-      reject(new Error(`Worker Critical Error: ${e.message}`));
+      settleReject(new Error(`Worker Critical Error: ${e?.message || "erreur worker"}`));
     };
 
-    const packed = packHistory(history);
-    const transferList: Transferable[] = [];
-    if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
-      transferList.push(packed.historyBuffer);
-    }
+    worker.onmessageerror = () => {
+      settleReject(new Error("Worker Message Error (désérialisation impossible)"));
+    };
 
-    worker.postMessage(
-      {
-        drawName,
-        historyBuffer: packed.historyBuffer,
-        drawCount: packed.drawCount,
-        winningCount: packed.winningCount,
-        totalCols: packed.totalCols,
-        weights,
-        depth: safeDepth,
-        strategy,
-        initialBankroll: initialBankroll ?? DEFAULT_SIMULATION_CONFIG.initialBankroll,
-        unitBet: unitBet ?? DEFAULT_SIMULATION_CONFIG.ticketCost,
-        payoutModel,
-        temporalDepth: options?.temporalDepth,
-        isForensicOptimized: options?.isForensicOptimized,
-        useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
-      },
-      transferList
-    );
+    try {
+      const packed = packHistory(history);
+      const transferList: Transferable[] = [];
+      if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
+        transferList.push(packed.historyBuffer);
+      }
+
+      worker.postMessage(
+        {
+          drawName,
+          historyBuffer: packed.historyBuffer,
+          drawCount: packed.drawCount,
+          winningCount: packed.winningCount,
+          totalCols: packed.totalCols,
+          weights,
+          depth: safeDepth,
+          strategy,
+          initialBankroll: initialBankroll ?? DEFAULT_SIMULATION_CONFIG.initialBankroll,
+          unitBet: unitBet ?? DEFAULT_SIMULATION_CONFIG.ticketCost,
+          payoutModel,
+          temporalDepth: options?.temporalDepth,
+          isForensicOptimized: options?.isForensicOptimized,
+          useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+        },
+        transferList
+      );
+    } catch (postErr) {
+      settleReject(
+        new Error(
+          `Simulation PostMessage Error: ${postErr instanceof Error ? postErr.message : String(postErr)}`
+        )
+      );
+    }
   });
 };
 

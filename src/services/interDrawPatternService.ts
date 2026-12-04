@@ -15,7 +15,7 @@
  *    - Traitement exclusif sur les historiques appariés au sein du même réseau fermé.
  */
 
-import { LOTTERY_CONSTANTS } from './lotteryService';
+import { DOMAIN_SIZE, DRAW_SIZE } from './workers/sharedOptimizerCore';
 import { computeCooccurrenceTensorHpc } from './wasm/lotoEngineBridge';
 
 // ============================================================================
@@ -198,8 +198,8 @@ export const continuousSigmoid = (z: number): number => {
 /**
  * Dénombrement théorique exact pour le format 5/90
  */
-const TOTAL_NUMBERS = LOTTERY_CONSTANTS.TOTAL_NUMBERS; // 90
-const NUMBERS_PER_DRAW = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW; // 5
+const TOTAL_NUMBERS = DOMAIN_SIZE; // 90
+const NUMBERS_PER_DRAW = DRAW_SIZE; // 5
 
 // Nombre total de combinaisons possibles C(90, 5) = 43 949 268
 const TOTAL_COMBINATIONS_5_90 = nCr(TOTAL_NUMBERS, NUMBERS_PER_DRAW);

@@ -109,6 +109,20 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
   const [isCalibrating, setIsCalibrating] = useState(false);
   const [sandboxWeights, setSandboxWeights] = useState<AlgoWeights | null>(null);
   const simulationSeqRef = useRef<number>(0);
+  const isWalkForwardingRef = useRef<boolean>(isWalkForwarding);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isWalkForwardingRef.current = isWalkForwarding;
+  }, [isWalkForwarding]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      simulationSeqRef.current++;
+    };
+  }, []);
 
   const activeWeights = sandboxWeights ?? currentWeights;
 
@@ -177,7 +191,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         isForensicOptimized,
       );
 
-      if (seqId !== simulationSeqRef.current) return;
+      if (!mountedRef.current || seqId !== simulationSeqRef.current) return;
 
       const actualGagnants = Array.isArray(targetDraw?.gagnants) ? targetDraw.gagnants : [];
       const hits = pred.suggestedNumbers.filter((n) =>
@@ -206,7 +220,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         console.warn("Forensic autopsy step warning:", err);
       }
 
-      if (seqId !== simulationSeqRef.current) return;
+      if (!mountedRef.current || seqId !== simulationSeqRef.current) return;
 
       setSimulationResult({
         accuracy,
@@ -220,7 +234,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         forensicReport,
       });
 
-      if (isWalkForwarding) {
+      if (isWalkForwardingRef.current) {
         setWalkForwardStats((prev) => {
           if (!prev) return null;
           if (prev.history.some((item) => item.date === targetDraw.date))
@@ -243,15 +257,15 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         });
       }
     } catch {
-      if (seqId === simulationSeqRef.current) {
+      if (mountedRef.current && seqId === simulationSeqRef.current) {
         showToast("Erreur lors de la simulation temporelle", "error");
       }
     } finally {
-      if (seqId === simulationSeqRef.current) {
+      if (mountedRef.current && seqId === simulationSeqRef.current) {
         setIsSimulating(false);
       }
     }
-  }, [targetDraw, pastHistory, activeWeights, drawName, temporalDepth, isForensicOptimized, isWalkForwarding, showToast]);
+  }, [targetDraw, pastHistory, activeWeights, drawName, temporalDepth, isForensicOptimized, showToast]);
 
   useEffect(() => {
     computeTimeTravelPrediction();

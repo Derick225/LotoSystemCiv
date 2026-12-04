@@ -2,7 +2,11 @@ import { DrawResult } from '../../types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { benjaminiHochberg } from '../../utils/mathUtils';
 import { LOTTERY_CONSTANTS } from '../lotteryService';
-import { mineCyclePatternsHpc } from '../wasm/lotoEngineBridge';
+import {
+  mineCyclePatternsHpc,
+  mineCyclePatternsAsync,
+  type PatternMiningHpcResult,
+} from '../wasm/lotoEngineBridge';
 
 export type PatternType = 'PAIR' | 'TRIPLET' | 'TRANSITION_CHAIN' | 'PHASE_MOTIF' | 'QUAD';
 
@@ -389,75 +393,93 @@ const computeContinuousPhaseWeights = (
   };
 };
 
-/**
- * Pattern Discovery Service
- * Identifies, evaluates, reasons on, and synthesizes recurring multi-cycle sequences.
- * 100% Deterministic - Zero Magic Numbers - Strict Draw Isolation.
- */
-export const patternDiscoveryService = {
-  /**
-   * Performs complete sequential pattern discovery, quantitative reasoning,
-   * and optimal 5-ball convergence selection on the isolated draw history.
-   */
-  discoverPatterns(
-    drawName: string,
-    history: DrawResult[],
-    options: PatternDiscoveryOptions = {}
-  ): CycleAnalysisSummary {
-    const isolatedHistory = purifyHistoryForDraw(drawName, history);
-    const totalDraws = isolatedHistory.length;
-    const cycleLength = Math.max(3, Math.min(30, options.cycleLength ?? 10));
-    const maxPerCat = options.maxPatternsPerCategory ?? 25;
+function buildEmptyCycleSummary(
+  drawName: string,
+  cycleLength: number,
+  totalDraws: number
+): CycleAnalysisSummary {
+  return {
+    drawName,
+    cycleLength,
+    totalDraws,
+    totalCycles: 0,
+    activeCycleIndex: 0,
+    activeCycleDrawsCount: 0,
+    activeCycleNumbers: [],
+    topRecurringPairs: [],
+    topRecurringTriplets: [],
+    topCrossCycleTransitions: [],
+    topPhaseMotifs: [],
+    activePrimedPatterns: [],
+    topPeriodicResonancePatterns: [],
+    candidateRankings: [],
+    recommendedSelection: {
+      optimalFive: [],
+      reserveNumbers: [],
+      selectionConfidence: 0,
+      coveredPatternsCount: 0,
+      pairwiseSynergyScore: 0,
+      phaseCoherenceScore: 0,
+      currentPhaseLabel: 'Données insuffisantes',
+      selectionRationale: ['Historique insuffisant pour segmenter des cycles complets.'],
+    },
+    overallCycleEntropy: null,
+  };
+}
 
-    if (totalDraws < cycleLength) {
-      return {
-        drawName,
-        cycleLength,
-        totalDraws,
-        totalCycles: 0,
-        activeCycleIndex: 0,
-        activeCycleDrawsCount: 0,
-        activeCycleNumbers: [],
-        topRecurringPairs: [],
-        topRecurringTriplets: [],
-        topCrossCycleTransitions: [],
-        topPhaseMotifs: [],
-        activePrimedPatterns: [],
-        topPeriodicResonancePatterns: [],
-        candidateRankings: [],
-        recommendedSelection: {
-          optimalFive: [],
-          reserveNumbers: [],
-          selectionConfidence: 0,
-          coveredPatternsCount: 0,
-          pairwiseSynergyScore: 0,
-          phaseCoherenceScore: 0,
-          currentPhaseLabel: 'Données insuffisantes',
-          selectionRationale: ['Historique insuffisant pour segmenter des cycles complets.'],
-        },
-        overallCycleEntropy: null,
-      };
+function prepareCycleMiningInput(
+  drawName: string,
+  history: DrawResult[],
+  options: PatternDiscoveryOptions = {}
+):
+  | { empty: CycleAnalysisSummary }
+  | {
+      totalDraws: number;
+      cycleLength: number;
+      maxPerCat: number;
+      minSupportCycles: number;
+      includeTransitions: boolean;
+      flatChrono: Int32Array;
+    } {
+  const isolatedHistory = purifyHistoryForDraw(drawName, history);
+  const totalDraws = isolatedHistory.length;
+  const cycleLength = Math.max(3, Math.min(30, options.cycleLength ?? 10));
+  const maxPerCat = options.maxPatternsPerCategory ?? 25;
+
+  if (totalDraws < cycleLength) {
+    return { empty: buildEmptyCycleSummary(drawName, cycleLength, totalDraws) };
+  }
+
+  // 1. Aplatir l'historique chronologique (ancien -> récent) en Int32Array et déléguer
+  // l'extraction combinatoire (cycles, paires, triplets Apriori, transitions) au noyau Rust/WASM HPC.
+  const chronological = [...isolatedHistory].reverse();
+  const flatChrono = new Int32Array(totalDraws * BALLS_PER_DRAW);
+  for (let t = 0; t < totalDraws; t++) {
+    const g = (chronological[t].gagnants || []).filter((n) => n >= 1 && n <= TOTAL_BALLS);
+    for (let c = 0; c < Math.min(BALLS_PER_DRAW, g.length); c++) {
+      flatChrono[t * BALLS_PER_DRAW + c] = g[c];
     }
+  }
 
-    // 1. Aplatir l'historique chronologique (ancien -> récent) en Int32Array et déléguer
-    // l'extraction combinatoire (cycles, paires, triplets Apriori, transitions) au noyau Rust/WASM HPC.
-    const chronological = [...isolatedHistory].reverse();
-    const flatChrono = new Int32Array(totalDraws * BALLS_PER_DRAW);
-    for (let t = 0; t < totalDraws; t++) {
-      const g = (chronological[t].gagnants || []).filter((n) => n >= 1 && n <= TOTAL_BALLS);
-      for (let c = 0; c < Math.min(BALLS_PER_DRAW, g.length); c++) {
-        flatChrono[t * BALLS_PER_DRAW + c] = g[c];
-      }
-    }
+  return {
+    totalDraws,
+    cycleLength,
+    maxPerCat,
+    minSupportCycles: options.minSupportCycles ?? 0,
+    includeTransitions: options.includeTransitions !== false,
+    flatChrono,
+  };
+}
 
-    const hpcMining = mineCyclePatternsHpc(
-      flatChrono,
-      totalDraws,
-      BALLS_PER_DRAW,
-      cycleLength,
-      options.minSupportCycles ?? 0,
-      options.includeTransitions !== false
-    );
+function finalizeCycleAnalysisSummary(
+  drawName: string,
+  totalDraws: number,
+  cycleLength: number,
+  maxPerCat: number,
+  includeTransitions: boolean,
+  flatChrono: Int32Array,
+  hpcMining: PatternMiningHpcResult
+): CycleAnalysisSummary {
 
     const totalCycles = hpcMining.totalCycles;
     const activeCycleDrawsCount = hpcMining.activeCycleDrawsCount;
@@ -1176,8 +1198,7 @@ export const patternDiscoveryService = {
       allTriplets.length,
       combinations(TOTAL_BALLS, 3)
     );
-    const totalHypothesesTransitions =
-      options.includeTransitions !== false ? TOTAL_BALLS * (TOTAL_BALLS - 1) : 0;
+    const totalHypothesesTransitions = includeTransitions ? TOTAL_BALLS * (TOTAL_BALLS - 1) : 0;
     const totalFamilySize = Math.max(
       Object.keys(pValueFamily).length,
       totalHypothesesPairs + totalHypothesesTriplets + totalHypothesesTransitions
@@ -1834,5 +1855,83 @@ export const patternDiscoveryService = {
       },
       overallCycleEntropy,
     };
+}
+
+/**
+ * Pattern Discovery Service
+ * Identifies, evaluates, reasons on, and synthesizes recurring multi-cycle sequences.
+ * 100% Deterministic - Zero Magic Numbers - Strict Draw Isolation.
+ */
+export const patternDiscoveryService = {
+  createEmptySummary(
+    drawName: string,
+    cycleLength: number = 10,
+    totalDraws: number = 0
+  ): CycleAnalysisSummary {
+    return buildEmptyCycleSummary(drawName, Math.max(3, Math.min(30, cycleLength)), totalDraws);
+  },
+
+  /**
+   * Performs complete sequential pattern discovery, quantitative reasoning,
+   * and optimal 5-ball convergence selection on the isolated draw history.
+   */
+  discoverPatterns(
+    drawName: string,
+    history: DrawResult[],
+    options: PatternDiscoveryOptions = {}
+  ): CycleAnalysisSummary {
+    const prep = prepareCycleMiningInput(drawName, history, options);
+    if ('empty' in prep) return prep.empty;
+
+    const hpcMining = mineCyclePatternsHpc(
+      prep.flatChrono,
+      prep.totalDraws,
+      BALLS_PER_DRAW,
+      prep.cycleLength,
+      prep.minSupportCycles,
+      prep.includeTransitions
+    );
+
+    return finalizeCycleAnalysisSummary(
+      drawName,
+      prep.totalDraws,
+      prep.cycleLength,
+      prep.maxPerCat,
+      prep.includeTransitions,
+      prep.flatChrono,
+      hpcMining
+    );
+  },
+
+  /**
+   * Version asynchrone non-bloquante : déporte le minage combinatoire HPC dans wasmHpcWorkerPool.
+   */
+  async discoverPatternsAsync(
+    drawName: string,
+    history: DrawResult[],
+    options: PatternDiscoveryOptions = {}
+  ): Promise<CycleAnalysisSummary> {
+    const prep = prepareCycleMiningInput(drawName, history, options);
+    if ('empty' in prep) return prep.empty;
+
+    const hpcMining = await mineCyclePatternsAsync(
+      prep.flatChrono,
+      prep.totalDraws,
+      BALLS_PER_DRAW,
+      prep.cycleLength,
+      prep.minSupportCycles,
+      prep.includeTransitions
+    );
+
+    return finalizeCycleAnalysisSummary(
+      drawName,
+      prep.totalDraws,
+      prep.cycleLength,
+      prep.maxPerCat,
+      prep.includeTransitions,
+      prep.flatChrono,
+      hpcMining
+    );
   },
 };
+

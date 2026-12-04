@@ -1036,6 +1036,8 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
       {activeMode === "audit_log" && (
         <IAPredictionForensicLogPanel
           drawName={drawName}
+          history={history}
+          globalWeights={globalWeights}
           localHistoryCount={localHistory.length}
           loadingHistory={loadingHistory}
           forensicEntries={forensicEntries}

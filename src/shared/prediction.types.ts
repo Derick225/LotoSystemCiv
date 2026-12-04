@@ -138,6 +138,80 @@ export const TOTAL_ALGO_COUNT = Object.values(AlgoKey).length;
 export const RETIRED_ALGO_COUNT = RETIRED_ALGO_WEIGHT_KEYS.size;
 export const ACTIVE_ALGO_COUNT = TOTAL_ALGO_COUNT - RETIRED_ALGO_COUNT;
 
+export interface MacroFamilyDefinition {
+    key: 'FREQ_MARKOV' | 'GAPS_CADENCE' | 'TEMPORAL_HAWKES' | 'SPECTRAL_FOURIER' | 'SPATIAL_FRACTAL' | 'MACHINE_BAYES';
+    name: string;
+    algos: readonly AlgoKey[];
+}
+
+/**
+ * Partition canonique et exhaustive des 25 canaux AlgoKey actifs en 6 macro-familles.
+ * Source unique de vérité utilisée par le moteur d'inférence, le Méta-Analyste et le Radar ADN.
+ */
+export const MACRO_FAMILY_DEFINITIONS: readonly MacroFamilyDefinition[] = [
+    {
+        key: 'FREQ_MARKOV',
+        name: 'Fréquence & Markov',
+        algos: [
+            AlgoKey.FREQUENCY,
+            AlgoKey.MARKOV,
+            AlgoKey.AFFINITY,
+            AlgoKey.JACCARD,
+            AlgoKey.DERIVED_NEIGHBOR,
+        ],
+    },
+    {
+        key: 'GAPS_CADENCE',
+        name: 'Écarts & Cadences',
+        algos: [
+            AlgoKey.GAPS,
+            AlgoKey.GAP_SEQUENCE,
+            AlgoKey.GAP_CADENCE,
+            AlgoKey.GAP_TREND,
+            AlgoKey.GAP_BAND_SEQUENCE,
+            AlgoKey.GAP_PATTERN,
+        ],
+    },
+    {
+        key: 'TEMPORAL_HAWKES',
+        name: 'Temporel & Hawkes',
+        algos: [
+            AlgoKey.TEMPORAL,
+            AlgoKey.INTER_MONTHLY_RESONANCE,
+            AlgoKey.INTER_DRAW_RESONANCE,
+            AlgoKey.ISOLATION_ANOMALY,
+            AlgoKey.MOMENTUM,
+            AlgoKey.SEQUENCE_PATTERN,
+        ],
+    },
+    {
+        key: 'SPECTRAL_FOURIER',
+        name: 'Spectral & Harmonique',
+        algos: [
+            AlgoKey.SPECTRAL,
+            AlgoKey.ECHO_STATE,
+        ],
+    },
+    {
+        key: 'SPATIAL_FRACTAL',
+        name: 'Spatial & Fractal',
+        algos: [
+            AlgoKey.SPATIAL,
+            AlgoKey.FRACTAL,
+            AlgoKey.NETWORK_CORRELATION,
+        ],
+    },
+    {
+        key: 'MACHINE_BAYES',
+        name: 'Machine & Bayes',
+        algos: [
+            AlgoKey.MACHINE_TRANSFER,
+            AlgoKey.BAYES,
+            AlgoKey.SHADOW_PROBABILITY,
+        ],
+    },
+] as const;
+
 // CORRECTION : Remplacement des bornes empiriques par des constantes statistiques standard.
 // CONFIDENCE_THRESHOLD correspond à alpha = 0.05 (niveau de confiance de 95% en statistique inférentielle).
 export const PREDICTION_CONSTANTS = {

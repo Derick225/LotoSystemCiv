@@ -1,6 +1,7 @@
 import { GoogleGenAI, Type } from 'genai';
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts";
+import { requireEdgeSession } from "../../_shared/auth.ts";
 
 const RequestSchema = z.object({
     task: z.enum([
@@ -85,6 +86,11 @@ async function generateWithFallback(ai: GoogleGenAI, primaryModel: string, param
 export async function handleAskOracle(req: Request, reqBody?: any): Promise<Response> {
     if (req.method === 'OPTIONS') {
         return new Response('ok', { headers: corsHeaders });
+    }
+
+    const auth = await requireEdgeSession(req, corsHeaders, { allowServiceRole: true });
+    if (!auth.ok) {
+        return auth.response;
     }
 
     try {
@@ -296,17 +302,46 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
             result = JSON.parse(response.text);
         }
         else if (task === 'scanTicket') {
-            const { imageBase64 } = payload;
+            const rawImage = payload?.imageBase64;
+            if (typeof rawImage !== 'string' || !rawImage.trim()) {
+                return new Response(JSON.stringify({ error: "Image ticket manquante pour l'analyse OCR." }), {
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    status: 400
+                });
+            }
+
+            let cleanBase64 = rawImage.trim();
+            let detectedMime = typeof payload?.mimeType === 'string' ? payload.mimeType.trim().toLowerCase() : 'image/jpeg';
+            const dataUriMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/i.exec(cleanBase64);
+            if (dataUriMatch) {
+                detectedMime = dataUriMatch[1].toLowerCase();
+                cleanBase64 = dataUriMatch[2].trim();
+            }
+
+            const allowedMimeTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+            const safeMimeType = allowedMimeTypes.has(detectedMime) ? detectedMime : 'image/jpeg';
+
             const response = await generateWithFallback(ai, 'gemini-3.5-flash', {
                 contents: {
                     parts: [
-                        { inlineData: { mimeType: "image/jpeg", data: imageBase64 } },
+                        { inlineData: { mimeType: safeMimeType, data: cleanBase64 } },
                         { text: "ANALYSE OCR LOTO. Extrais les données de ce ticket ou résultat. Format strict: Date (YYYY-MM-DD), 5 Numéros Gagnants, 5 Numéros Machine (si présents). Si illisible, renvoie des tableaux vides. Retourne uniquement un objet JSON valide avec les clés 'date', 'gagnants' et 'machine'." }
                     ]
                 }
             });
             const jsonStr = response.text;
-            result = JSON.parse(jsonStr.replace(/```json\n?|\n?```/g, '').trim());
+            const parsed = JSON.parse(jsonStr.replace(/```json\n?|\n?```/g, '').trim());
+            const sanitizeArr = (arr: unknown) =>
+                Array.isArray(arr)
+                    ? Array.from(new Set(arr.map(Number).filter((n) => Number.isInteger(n) && n >= 1 && n <= 90))).slice(0, 5)
+                    : [];
+            result = {
+                date: typeof parsed?.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.date.trim())
+                    ? parsed.date.trim()
+                    : undefined,
+                gagnants: sanitizeArr(parsed?.gagnants),
+                machine: sanitizeArr(parsed?.machine),
+            };
         }
         else if (task === 'getStrategistAdvice') {
             const { drawName, strategyName, topWeights, backtestStats, forensicReportsStr } = payload;

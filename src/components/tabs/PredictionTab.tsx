@@ -16,6 +16,9 @@ import { XAPTransparencyPanel } from "../prediction/XAPTransparencyPanel";
 import { PredictiveCalibrationAnalyticsDashboard } from "../prediction/PredictiveCalibrationAnalyticsDashboard";
 import { NeuralWeightsAuditDashboard } from "../prediction/NeuralWeightsAuditDashboard";
 import { OracleScenarioMatrixDeck } from "../prediction/OracleScenarioMatrixDeck";
+import { GenomicInoculationBar } from "../prediction/GenomicInoculationBar";
+import { BallGeneTraceabilityDeck } from "../prediction/BallGeneTraceabilityDeck";
+import { buildBallTraceabilityMap } from "../../services/prediction/ballTraceabilityService";
 import { exportService } from "../../services/exportService";
 import { evaluateAlgoEmpiricalProof } from "../../services/prediction/weightsManager";
 import { getPrimaryInterDrawFamily, drawHasMachineNumbers } from "../../constants";
@@ -119,8 +122,18 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
     gameRegimeInfo,
     volatilityScore,
     activeHistory,
+    activeGenomicProfile,
     runInference,
   } = usePredictionGenerator(drawName);
+
+  const promotedGeneKeys = useMemo(() => {
+    const selected = activeGenomicProfile?.selectedGeneKeys;
+    const keys =
+      selected && selected.length > 0
+        ? selected
+        : activeGenomicProfile?.geneNodes.slice(0, 3).map((g) => g.key) || [];
+    return new Set(keys);
+  }, [activeGenomicProfile]);
 
   // Synchronisation dynamique de l'état réseau (en ligne / hors-ligne)
   React.useEffect(() => {
@@ -177,6 +190,19 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
         .replace(/\s*\[Scénario Actif\s*:[^\]]+\]/g, "")
         .trim();
 
+      const updatedTraceability = buildBallTraceabilityMap({
+        drawName: activePrediction.drawName || drawName,
+        history: activeHistory.length > 0 ? activeHistory : purifyHistoryForDraw(drawName, history),
+        weights:
+          activeGenomicProfile?.appliedWeights ||
+          optimizedWeights ||
+          globalWeights,
+        numbersToTrace: [...adoptedNums, ...remainingCandidates.slice(0, 10)],
+        selectedNumbers: adoptedNums,
+        prediction: activePrediction,
+        genomicProfile: activeGenomicProfile,
+      });
+
       const updatedPrediction: Prediction = {
         ...activePrediction,
         drawName: activePrediction.drawName || drawName,
@@ -184,11 +210,21 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
         candidates: remainingCandidates,
         confidence: scenarioConfidence,
         scenarioName,
+        ballTraceability: updatedTraceability,
         analysis: `${baseAnalysis} [Scénario Actif : ${scenarioName}]`,
       };
       setLastPrediction(updatedPrediction);
     },
-    [activePrediction, drawName, setLastPrediction]
+    [
+      activePrediction,
+      drawName,
+      activeHistory,
+      history,
+      activeGenomicProfile,
+      optimizedWeights,
+      globalWeights,
+      setLastPrediction,
+    ]
   );
 
   const handleTriggerForensicReport = useCallback(async () => {
@@ -271,7 +307,7 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
   // (auto-sync post-tirage, refresh manuel) ne doit pas masquer une prédiction déjà calculée.
   if (nexusLoading && history.length === 0) {
     return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] gap-6 animate-pulse">
+      <div className="flex flex-col items-center justify-center min-h-[400px] gap-6">
         <Cpu className="text-slate-400 animate-spin" size={32} />
         <p className="text-sm font-medium uppercase tracking-widest text-slate-500">
           Initialisation Oracle Base...
@@ -391,15 +427,23 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
               </button>
             </div>
           ) : (
-            <div className="w-full max-w-sm mx-auto mb-4">
-              <button
-                onClick={() => runInference()}
-                disabled={isComputing}
-                className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-4 rounded-xl text-sm font-semibold uppercase tracking-wider transition-colors shadow-md shadow-indigo-600/20 group cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Activity size={18} className="group-hover:animate-pulse" />
-                Lancer la génération
-              </button>
+            <div className="w-full max-w-2xl mx-auto mb-4 space-y-4 text-left">
+              <GenomicInoculationBar
+                drawName={drawName}
+                isComputing={isComputing}
+                onAfterInoculate={(weights) => runInference(weights)}
+                compact
+              />
+              <div className="max-w-sm mx-auto">
+                <button
+                  onClick={() => runInference()}
+                  disabled={isComputing}
+                  className="w-full flex items-center justify-center gap-2 bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-4 rounded-xl text-sm font-semibold uppercase tracking-wider transition-colors shadow-md shadow-indigo-600/20 group cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Activity size={18} />
+                  Lancer la génération
+                </button>
+              </div>
             </div>
           )}
         </div>
@@ -413,7 +457,7 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
       {networkState.isOffline && (
         <div className="bg-rose-500/5 dark:bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-400 p-4 rounded-2xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-between gap-3 max-w-4xl mx-auto shadow-inner animate-slide-up">
           <div className="flex items-center gap-3 text-center sm:text-left">
-            <WifiOff size={16} className="animate-pulse shrink-0 text-rose-500" />
+            <WifiOff size={16} className="shrink-0 text-rose-500" />
             <span>
               Mode Hors-ligne Actif : La prédiction a été formulée via le moteur stochastique autonome local.
             </span>
@@ -509,6 +553,13 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
         </div>
       </div>
 
+      {/* Barre d'Inoculation Génique 1-Clic */}
+      <GenomicInoculationBar
+        drawName={drawName}
+        isComputing={isComputing}
+        onAfterInoculate={(weights) => runInference(weights)}
+      />
+
       {/* Computation Overlay & Results Container */}
       <div className="relative min-h-[400px]">
         {isComputing && activePrediction && (
@@ -578,21 +629,33 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
 
                 {/* Main Suggested Balls */}
                 <div className="flex flex-wrap gap-3 sm:gap-4 md:gap-6 justify-center items-center py-8 relative z-10">
-                  {activePrediction.suggestedNumbers.map((num, i) => (
-                    <motion.div
-                      initial={{ scale: 0, opacity: 0, y: 20 }}
-                      animate={{ scale: 1, opacity: 1, y: 0 }}
-                      transition={{
-                        delay: i * 0.08,
-                        type: "spring",
-                        stiffness: 220,
-                        damping: 16,
-                      }}
-                      key={num}
-                    >
-                      <NumberBall number={num} size="xl" isAttractor />
-                    </motion.div>
-                  ))}
+                  {activePrediction.suggestedNumbers.map((num, i) => {
+                    const trace = activePrediction.ballTraceability?.[num];
+                    const isPromoted = Boolean(
+                      trace?.promotingGenes?.some((g) => promotedGeneKeys.has(g.algoKey))
+                    );
+                    return (
+                      <motion.div
+                        initial={{ scale: 0, opacity: 0, y: 20 }}
+                        animate={{ scale: 1, opacity: 1, y: 0 }}
+                        transition={{
+                          delay: i * 0.08,
+                          type: "spring",
+                          stiffness: 220,
+                          damping: 16,
+                        }}
+                        key={num}
+                      >
+                        <NumberBall
+                          number={num}
+                          size="xl"
+                          isAttractor
+                          preDrawRank={trace?.preDrawRank}
+                          isPromotedByInoculation={isPromoted}
+                        />
+                      </motion.div>
+                    );
+                  })}
                 </div>
 
                 {/* Peripheral Candidates */}
@@ -602,16 +665,24 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                       <Atom size={12} className="text-slate-400" /> Numéros Périphériques (Orbitales Secondaires)
                     </h4>
                     <div className="flex flex-wrap gap-2.5">
-                      {activePrediction.candidates.slice(0, 10).map((num, i) => (
-                        <motion.div
-                          initial={{ opacity: 0, scale: 0.8 }}
-                          animate={{ opacity: 1, scale: 1 }}
-                          transition={{ delay: 0.4 + i * 0.04 }}
-                          key={num}
-                        >
-                          <NumberBall number={num} size="sm" glow={false} />
-                        </motion.div>
-                      ))}
+                      {activePrediction.candidates.slice(0, 10).map((num, i) => {
+                        const trace = activePrediction.ballTraceability?.[num];
+                        return (
+                          <motion.div
+                            initial={{ opacity: 0, scale: 0.8 }}
+                            animate={{ opacity: 1, scale: 1 }}
+                            transition={{ delay: 0.4 + i * 0.04 }}
+                            key={num}
+                          >
+                            <NumberBall
+                              number={num}
+                              size="sm"
+                              glow={false}
+                              preDrawRank={trace?.preDrawRank}
+                            />
+                          </motion.div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -785,6 +856,13 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                 </div>
               </div>
             </div>
+
+            {/* Traçabilité Génique Complète par Boule */}
+            <BallGeneTraceabilityDeck
+              prediction={activePrediction}
+              drawName={drawName}
+              history={activeHistory}
+            />
 
             {/* Oracle Scenario Matrix Deck (Interactive Multi-Scenario Synthesizer & Morphing) */}
             <OracleScenarioMatrixDeck

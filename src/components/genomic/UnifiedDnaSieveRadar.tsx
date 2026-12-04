@@ -44,7 +44,7 @@ import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { audioEngine } from "../../utils/audioEngine";
 import { useToast } from "../ui/Toast";
 import { AlgoWeights, PlatinumScenario } from "../../types";
-import { ACTIVE_ALGO_COUNT } from "../../shared/prediction.types";
+import { ACTIVE_ALGO_COUNT, MACRO_FAMILY_DEFINITIONS } from "../../shared/prediction.types";
 import { normalizeWeights } from "../../services/prediction/predictionFacade";
 import {
   ResponsiveContainer,
@@ -191,7 +191,9 @@ export const UnifiedDnaSieveRadar: React.FC<{
       setAuditReport(result);
       audioEngine.play("success");
       showToast(
-        `ADN, Tamis et Radar synchronisés avec succès pour ${drawName}`,
+        sieveOnly
+          ? `Crible et ADN synchronisés avec succès pour ${drawName}`
+          : `Génome et Radar ADN synchronisés avec succès pour ${drawName}`,
         "success",
       );
     } catch (err: any) {
@@ -213,67 +215,28 @@ export const UnifiedDnaSieveRadar: React.FC<{
     }
   }, [drawName, cleanHistory.length, sieveOnly]);
 
-  // 3. Synthèse des Macro-Familles pour le Radar Algorithmique
+  // 3. Synthèse des Macro-Familles pour le Radar Algorithmique (25 canaux canoniques)
   const macroFamilies: MacroFamilyScore[] = useMemo(() => {
     const familyMap: Record<
       string,
       {
         name: string;
-        genes: string[];
+        genes: readonly string[];
         currentSum: number;
         recomSum: number;
         sieveSum: number;
       }
-    > = {
-      FREQ_MARKOV: {
-        name: "Fréquence & Markov",
-        genes: ["frequency", "markov", "affinity", "cohort"],
+    > = {};
+
+    for (const def of MACRO_FAMILY_DEFINITIONS) {
+      familyMap[def.key] = {
+        name: def.name,
+        genes: def.algos,
         currentSum: 0,
         recomSum: 0,
         sieveSum: 0,
-      },
-      GAPS_CADENCE: {
-        name: "Écarts & Cadences",
-        genes: [
-          "gaps",
-          "gap_sequence",
-          "gap_cadence",
-          "gap_trend",
-          "gap_band_sequence",
-        ],
-        currentSum: 0,
-        recomSum: 0,
-        sieveSum: 0,
-      },
-      TEMPORAL_HAWKES: {
-        name: "Temporel & Hawkes",
-        genes: ["temporal", "inter_monthly_resonance", "inter_draw_resonance", "isolation_anomaly"],
-        currentSum: 0,
-        recomSum: 0,
-        sieveSum: 0,
-      },
-      SPECTRAL_FOURIER: {
-        name: "Spectral & Harmonique",
-        genes: ["spectral"],
-        currentSum: 0,
-        recomSum: 0,
-        sieveSum: 0,
-      },
-      SPATIAL_FRACTAL: {
-        name: "Spatial & Fractal",
-        genes: ["spatial", "fractal"],
-        currentSum: 0,
-        recomSum: 0,
-        sieveSum: 0,
-      },
-      MACHINE_BAYES: {
-        name: "Machine & Bayes",
-        genes: ["machine_transfer", "bayes", "shadow_probability"],
-        currentSum: 0,
-        recomSum: 0,
-        sieveSum: 0,
-      },
-    };
+      };
+    }
 
     let totalCurrent = 0;
     let totalRecom = 0;
@@ -497,22 +460,31 @@ export const UnifiedDnaSieveRadar: React.FC<{
   // Exportation du diagnostic unifié en JSON
   const handleExportUnifiedJSON = () => {
     audioEngine.play("click");
-    const exportData = {
-      drawName,
-      timestamp: new Date().toISOString(),
-      dnaAudit: auditReport,
-      dnaSieve: {
-        dominantAlgos: dnaSieve.dominantAlgos,
-        dnaConcordanceMean: dnaSieve.dnaConcordanceMean,
-        entropyBits: dnaSieve.entropyBits,
-        sieveIntensitySNR: sieveStats.sieveIntensitySNR,
-        retentionRatePct: sieveStats.retentionRatePct,
-        elites: sieveGridData.filter((d) => d.category === "ELITE"),
-        shadows: sieveGridData.filter((d) => d.category === "SHADOW"),
-      },
-      macroFamiliesRadar: macroFamilies,
-      activeWeights: globalWeights,
-    };
+    const exportData = sieveOnly
+      ? {
+          drawName,
+          timestamp: new Date().toISOString(),
+          dnaSieve: {
+            dominantAlgos: dnaSieve.dominantAlgos,
+            dnaConcordanceMean: dnaSieve.dnaConcordanceMean,
+            entropyBits: dnaSieve.entropyBits,
+            sieveIntensitySNR: sieveStats.sieveIntensitySNR,
+            retentionRatePct: sieveStats.retentionRatePct,
+            elites: sieveGridData.filter((d) => d.category === "ELITE"),
+            shadows: sieveGridData.filter((d) => d.category === "SHADOW"),
+          },
+          activeWeights: globalWeights,
+        }
+      : {
+          drawName,
+          timestamp: new Date().toISOString(),
+          dnaAudit: auditReport,
+          dominantAlgos: dnaSieve.dominantAlgos,
+          dnaConcordanceMean: dnaSieve.dnaConcordanceMean,
+          entropyBits: dnaSieve.entropyBits,
+          macroFamiliesRadar: macroFamilies,
+          activeWeights: globalWeights,
+        };
 
     const blob = new Blob([JSON.stringify(exportData, null, 2)], {
       type: "application/json",
@@ -520,13 +492,17 @@ export const UnifiedDnaSieveRadar: React.FC<{
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `unifie_adn_tamis_radar_${drawName.toLowerCase().replace(/\s+/g, "_")}_${new Date().toISOString().split("T")[0]}.json`;
+    a.download = sieveOnly
+      ? `crible_adn_${drawName.toLowerCase().replace(/\s+/g, "_")}_${new Date().toISOString().split("T")[0]}.json`
+      : `genome_radar_adn_${drawName.toLowerCase().replace(/\s+/g, "_")}_${new Date().toISOString().split("T")[0]}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     showToast(
-      "Dossier unifié ADN • Tamis • Radar exporté avec succès",
+      sieveOnly
+        ? "Archive Crible ADN exportée avec succès"
+        : "Dossier Génome & Radar ADN exporté avec succès",
       "success",
     );
   };
@@ -544,18 +520,18 @@ export const UnifiedDnaSieveRadar: React.FC<{
             <span>
               {sieveOnly
                 ? "Crible ADN Numéros (1–90)"
-                : "Trilogie Algorithmique : ADN • Tamis • Radar"}
+                : `Génome Algorithmique : ${ACTIVE_ALGO_COUNT} Gènes & Radar`}
             </span>
           </div>
           <h2 className="text-2xl md:text-3xl font-black text-white uppercase tracking-tight flex items-center gap-3">
             {sieveOnly
               ? "Crible ADN & Amplification des Boules"
-              : "Génome, Filtration & Radar Unifiés"}
+              : "Génome & Radar Algorithmique Unifiés"}
           </h2>
           <p className="text-xs text-slate-400 font-medium max-w-2xl">
             {sieveOnly
-              ? "Tamisage différentiable continu des 90 numéros à partir des poids synthétisés pour "
-              : "Convergence continue entre l'ADN actif, le tamisage différentiable des 90 numéros et le radar d'alignement stochastique pour "}
+              ? "Crible différentiable continu des 90 numéros à partir des poids synthétisés pour "
+              : `Convergence continue entre les ${ACTIVE_ALGO_COUNT} gènes de l'ADN algorithmique actif et le radar d'alignement stochastique pour `}
             <span className="text-emerald-400 font-bold">{drawName}</span>.
           </p>
         </div>
@@ -567,8 +543,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
               {[
                 { id: "PANORAMA", label: "Panoramique", icon: Sparkles },
                 { id: "RADAR", label: "Radar 3D", icon: Radio },
-                { id: "SIEVE", label: "Tamis 1-90", icon: Filter },
-                { id: "GENOME_TABLE", label: "22 Gènes", icon: Layers },
+                { id: "GENOME_TABLE", label: `${ACTIVE_ALGO_COUNT} Gènes`, icon: Layers },
               ].map((tab) => {
                 const Icon = tab.icon;
                 return (
@@ -621,7 +596,9 @@ export const UnifiedDnaSieveRadar: React.FC<{
           <div className="flex items-center justify-center gap-3 text-emerald-400">
             <Cpu size={24} className="animate-spin" />
             <h3 className="text-sm font-black uppercase tracking-wider">
-              Analyse Tri-Dimensionnelle (ADN • Tamis • Radar)
+              {sieveOnly
+                ? "Analyse du Crible ADN (Numéros 1 à 90)"
+                : "Analyse Génomique & Radar Algorithmique"}
             </h3>
           </div>
           <p className="text-xs text-slate-400 font-mono">{progressStatus}</p>
@@ -654,7 +631,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
               <span className="text-xs text-slate-500 font-normal"> / 100</span>
             </div>
             <span className="text-[9px] text-slate-400 block">
-              Concordance des 22 gènes
+              Concordance des {ACTIVE_ALGO_COUNT} gènes
             </span>
           </div>
           <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
@@ -667,61 +644,127 @@ export const UnifiedDnaSieveRadar: React.FC<{
           </div>
         </div>
 
-        {/* KPI 2 : Intensité de Tamisage (contraste ADN mesuré) */}
-        <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-sm relative flex flex-col justify-between">
-          <div className="flex justify-between items-start">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Intensité Tamisage (Contraste)
-            </span>
-            <Filter size={14} className="text-violet-400" />
-          </div>
-          <div className="my-1.5">
-            <div className="text-2xl font-black font-mono text-violet-400">
-              {sieveStats.sieveIntensitySNR != null
-                ? `${sieveStats.sieveIntensitySNR}%`
-                : "n/d"}
+        {sieveOnly ? (
+          <>
+            {/* KPI 2 : Intensité de Crible (contraste ADN mesuré) */}
+            <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-sm relative flex flex-col justify-between">
+              <div className="flex justify-between items-start">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Contraste Crible ADN
+                </span>
+                <Filter size={14} className="text-violet-400" />
+              </div>
+              <div className="my-1.5">
+                <div className="text-2xl font-black font-mono text-violet-400">
+                  {sieveStats.sieveIntensitySNR != null
+                    ? `${sieveStats.sieveIntensitySNR}%`
+                    : "n/d"}
+                </div>
+                <span className="text-[9px] text-slate-400 block">
+                  Contraste ADN mesuré : σ/μ × 100
+                </span>
+              </div>
+              <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                <div
+                  className="bg-violet-400 h-full rounded-full"
+                  style={{
+                    width: `${Math.min(100, sieveStats.sieveIntensitySNR ?? 0)}%`,
+                  }}
+                />
+              </div>
             </div>
-            <span className="text-[9px] text-slate-400 block">
-              Contraste ADN mesuré : σ/μ × 100
-            </span>
-          </div>
-          <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
-            <div
-              className="bg-violet-400 h-full rounded-full"
-              style={{
-                width: `${Math.min(100, sieveStats.sieveIntensitySNR ?? 0)}%`,
-              }}
-            />
-          </div>
-        </div>
 
-        {/* KPI 3 : Rétention Élite du Tamis */}
-        <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-sm relative flex flex-col justify-between">
-          <div className="flex justify-between items-start">
-            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
-              Survivants Élite Tamis
-            </span>
-            <Flame size={14} className="text-emerald-400" />
-          </div>
-          <div className="my-1.5">
-            <div className="flex items-baseline gap-1.5">
-              <span className="text-2xl font-black font-mono text-emerald-400">
-                {sieveStats.elitesCount}
-              </span>
-              <span className="text-xs font-bold font-mono text-slate-400">
-                / 90 numéros
-              </span>
+            {/* KPI 3 : Rétention Élite du Crible */}
+            <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-sm relative flex flex-col justify-between">
+              <div className="flex justify-between items-start">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Survivants Élite Crible
+                </span>
+                <Flame size={14} className="text-emerald-400" />
+              </div>
+              <div className="my-1.5">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-2xl font-black font-mono text-emerald-400">
+                    {sieveStats.elitesCount}
+                  </span>
+                  <span className="text-xs font-bold font-mono text-slate-400">
+                    / 90 numéros
+                  </span>
+                </div>
+                <span className="text-[9px] text-slate-400 block">
+                  {sieveStats.retentionRatePct}% taux d'amplification ($M_n \ge
+                  1.12$)
+                </span>
+              </div>
+              <div className="text-[9px] text-emerald-400 font-mono font-bold">
+                +{sieveStats.elitesCount} Amplifiés | -{sieveStats.shadowsCount}{" "}
+                Ombres
+              </div>
             </div>
-            <span className="text-[9px] text-slate-400 block">
-              {sieveStats.retentionRatePct}% taux d'amplification ($M_n \ge
-              1.12$)
-            </span>
-          </div>
-          <div className="text-[9px] text-emerald-400 font-mono font-bold">
-            +{sieveStats.elitesCount} Amplifiés | -{sieveStats.shadowsCount}{" "}
-            Ombres
-          </div>
-        </div>
+          </>
+        ) : (
+          <>
+            {/* KPI 2 : Efficacité Historique Walk-Forward */}
+            <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-sm relative flex flex-col justify-between">
+              <div className="flex justify-between items-start">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Efficacité Historique
+                </span>
+                <TrendingUp size={14} className="text-violet-400" />
+              </div>
+              <div className="my-1.5">
+                <div className="text-2xl font-black font-mono text-violet-400">
+                  {auditReport && Number.isFinite(auditReport.overallHistoricalEfficiency)
+                    ? `${auditReport.overallHistoricalEfficiency.toFixed(1)}%`
+                    : "n/d"}
+                </div>
+                <span className="text-[9px] text-slate-400 block">
+                  {auditReport
+                    ? `Walk-forward sur ${auditReport.evaluatedDrawsCount} tirages`
+                    : "Audit génomique en attente"}
+                </span>
+              </div>
+              <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
+                <div
+                  className="bg-violet-400 h-full rounded-full"
+                  style={{
+                    width: `${Math.min(100, auditReport?.overallHistoricalEfficiency ?? 0)}%`,
+                  }}
+                />
+              </div>
+            </div>
+
+            {/* KPI 3 : Équilibre des Gènes Algorithmiques */}
+            <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-sm relative flex flex-col justify-between">
+              <div className="flex justify-between items-start">
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-400">
+                  Équilibre des Gènes
+                </span>
+                <Award size={14} className="text-emerald-400" />
+              </div>
+              <div className="my-1.5">
+                <div className="flex items-baseline gap-1.5">
+                  <span className="text-2xl font-black font-mono text-emerald-400">
+                    {auditReport
+                      ? auditReport.allGenes.filter((g) => g.status === "optimal").length
+                      : "n/d"}
+                  </span>
+                  <span className="text-xs font-bold font-mono text-slate-400">
+                    / {auditReport ? auditReport.allGenes.length : ACTIVE_ALGO_COUNT} optimaux
+                  </span>
+                </div>
+                <span className="text-[9px] text-slate-400 block">
+                  Calibrage épistasique des poids
+                </span>
+              </div>
+              <div className="text-[9px] text-emerald-400 font-mono font-bold">
+                {auditReport
+                  ? `+${auditReport.underweightedGenes.length} Sous-pond. | -${auditReport.overweightedGenes.length} Sur-pond.`
+                  : "Lancez l'audit pour diagnostiquer"}
+              </div>
+            </div>
+          </>
+        )}
 
         {/* KPI 4 : Entropie de Shannon & Régime */}
         <div className="p-4 bg-slate-900/80 rounded-2xl border border-slate-800 shadow-sm relative flex flex-col justify-between">
@@ -786,11 +829,11 @@ export const UnifiedDnaSieveRadar: React.FC<{
               <div>
                 <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
                   <Radio size={16} className="text-indigo-400" />
-                  Radar Algorithmique Tri-Dimensionnel
+                  Radar Algorithmique Multi-Dimensionnel
                 </h3>
                 <p className="text-[10px] text-slate-400 mt-0.5">
-                  Confrontation : Poids Actuel (Vert) vs Cible Idéale (Or) vs
-                  Énergie Tamis (Indigo) {activeScenario ? `vs ${activeScenario.name}` : ""}
+                  Confrontation : Poids Actuel (Vert) vs Cible Idéale (Or)
+                  {activeScenario ? ` vs ${activeScenario.name}` : ""}
                 </p>
               </div>
 
@@ -867,10 +910,6 @@ export const UnifiedDnaSieveRadar: React.FC<{
                       <stop offset="0%" stopColor="#f59e0b" stopOpacity={0.5} />
                       <stop offset="100%" stopColor="#f59e0b" stopOpacity={0.1} />
                     </radialGradient>
-                    <radialGradient id="radarGradTamis" cx="0.5" cy="0.5" r="0.5">
-                      <stop offset="0%" stopColor="#818cf8" stopOpacity={0.4} />
-                      <stop offset="100%" stopColor="#818cf8" stopOpacity={0.05} />
-                    </radialGradient>
                   </defs>
 
                   <PolarGrid stroke="#334155" strokeDasharray="3 3" />
@@ -902,15 +941,6 @@ export const UnifiedDnaSieveRadar: React.FC<{
                     strokeDasharray="4 4"
                     fill="url(#radarGradCible)"
                     fillOpacity={0.6}
-                  />
-
-                  <Radar
-                    name="Énergie Tamis (%)"
-                    dataKey="Tamis"
-                    stroke="#818cf8"
-                    strokeWidth={1.5}
-                    fill="url(#radarGradTamis)"
-                    fillOpacity={0.4}
                   />
 
                   {activeScenario && (
@@ -975,11 +1005,10 @@ export const UnifiedDnaSieveRadar: React.FC<{
                 </div>
                 <div>
                   <h3 className="text-sm font-black uppercase tracking-wider text-white">
-                    Inoculation & Calibrage ADN
+                    Inoculation &amp; Calibrage ADN
                   </h3>
                   <p className="text-[10px] text-slate-400">
-                    Calibrer instantanément les {ACTIVE_ALGO_COUNT} algorithmes actifs et réaligner le
-                    tamis
+                    Calibrer instantanément les {ACTIVE_ALGO_COUNT} algorithmes actifs de l'ADN
                   </p>
                 </div>
               </div>
@@ -1035,8 +1064,8 @@ export const UnifiedDnaSieveRadar: React.FC<{
               </div>
             </div>
 
-            {/* Résumé d'amplification du tamis */}
-            {(() => {
+            {/* Résumé génomique (sans tamis en mode Génome & Radar) */}
+            {sieveOnly ? (() => {
               const measuredMults = sieveGridData
                 .map((d) => d.multiplier)
                 .filter((m): m is number => m !== null && Number.isFinite(m));
@@ -1048,7 +1077,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
                 <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800/80 space-y-2">
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-bold text-slate-400">
-                      Amplification Max Tamis :
+                      Amplification Max Crible :
                     </span>
                     <span className="font-mono font-black text-emerald-400">
                       {maxMult !== null ? `×${maxMult.toFixed(2)}` : "n/d"}
@@ -1056,10 +1085,38 @@ export const UnifiedDnaSieveRadar: React.FC<{
                   </div>
                   <div className="flex justify-between items-center text-xs">
                     <span className="font-bold text-slate-400">
-                      Atténuation Min Tamis :
+                      Atténuation Min Crible :
                     </span>
                     <span className="font-mono font-black text-rose-400">
                       {minMult !== null ? `×${minMult.toFixed(2)}` : "n/d"}
+                    </span>
+                  </div>
+                  <div className="text-[9px] font-mono text-slate-500 pt-1 border-t border-slate-800">
+                    Isolation stricte : calibrage appliqué exclusivement à{" "}
+                    <strong className="text-slate-300">{drawName}</strong>.
+                  </div>
+                </div>
+              );
+            })() : (() => {
+              const topFamily = [...macroFamilies].sort(
+                (a, b) => b.currentWeightPct - a.currentWeightPct,
+              )[0];
+              return (
+                <div className="bg-slate-950 p-4 rounded-2xl border border-slate-800/80 space-y-2">
+                  <div className="flex justify-between items-center text-xs gap-2">
+                    <span className="font-bold text-slate-400 shrink-0">
+                      Gènes Dominants :
+                    </span>
+                    <span className="font-mono font-black text-emerald-400 truncate">
+                      {sieveStats.dominantAlgos.slice(0, 3).join(" • ") || "n/d"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-xs gap-2">
+                    <span className="font-bold text-slate-400 shrink-0">
+                      Macro-Famille Leader :
+                    </span>
+                    <span className="font-mono font-black text-indigo-400 truncate">
+                      {topFamily ? `${topFamily.familyName} (${topFamily.currentWeightPct}%)` : "n/d"}
                     </span>
                   </div>
                   <div className="text-[9px] font-mono text-slate-500 pt-1 border-t border-slate-800">
@@ -1073,22 +1130,22 @@ export const UnifiedDnaSieveRadar: React.FC<{
         </div>
       )}
 
-      {/* VUE 2 & PANORAMA : MATRICE INTERACTIVE DU TAMIS 1-90 */}
-      {(viewMode === "PANORAMA" || viewMode === "SIEVE") && (
+      {/* VUE CRIBLE 1-90 (affichée uniquement en mode sieveOnly) */}
+      {sieveOnly && (viewMode === "PANORAMA" || viewMode === "SIEVE") && (
         <div className="bg-slate-900/70 p-6 md:p-8 rounded-3xl border border-slate-800 shadow-xl space-y-6">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4">
             <div>
               <h3 className="text-sm font-black uppercase tracking-wider text-white flex items-center gap-2">
                 <Filter size={16} className="text-emerald-400" />
-                Matrice du Tamis ADN Actif (Numéros 1 à 90)
+                Matrice du Crible ADN (Numéros 1 à 90)
               </h3>
               <p className="text-[10px] text-slate-400 mt-0.5">
-                Filtrage différentiable continu : les multiplicateurs sont
+                Lecture diagnostique continue : les multiplicateurs sont
                 calculés selon le profil génomique actif
               </p>
             </div>
 
-            {/* Filtre de Catégories Tamis */}
+            {/* Filtre de Catégories Crible */}
             <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800 flex-wrap gap-1">
               {[
                 { id: "ALL", label: `Tous (90)` },
@@ -1120,7 +1177,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
             </div>
           </div>
 
-          {/* GRILLE DES 90 NUMÉROS TAMISÉS */}
+          {/* GRILLE DES 90 NUMÉROS CRIBLÉS */}
           <div className="grid grid-cols-6 sm:grid-cols-10 md:grid-cols-15 lg:grid-cols-18 gap-2">
             {filteredSieveGrid.map((item) => {
               const isSelected = selectedNumber === item.num;
@@ -1168,10 +1225,10 @@ export const UnifiedDnaSieveRadar: React.FC<{
                   </div>
                   <div>
                     <h4 className="text-xs font-black uppercase text-white">
-                      Diagnostic Génomique & Tamis du Numéro {selectedNumber}
+                      Diagnostic Génomique & Crible du Numéro {selectedNumber}
                     </h4>
                     <span className="text-[10px] text-slate-400">
-                      Multiplicateur Tamis :{" "}
+                      Multiplicateur Crible :{" "}
                       <strong className="text-emerald-400">
                         ×{dnaSieve.multipliers[selectedNumber]?.toFixed(2)}
                       </strong>{" "}
@@ -1194,13 +1251,13 @@ export const UnifiedDnaSieveRadar: React.FC<{
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-[10px] font-mono">
                 <div className="bg-slate-900/80 p-2.5 rounded-xl border border-slate-800">
                   <span className="text-slate-500 block uppercase">
-                    Statut Tamis
+                    Statut Crible
                   </span>
                   <span className="font-black text-white">
                     {dnaSieve.multipliers[selectedNumber] >= 1.12
                       ? "🔥 Survivant Élite (Amplifié)"
                       : dnaSieve.multipliers[selectedNumber] <= 0.88
-                      ? "🌑 Ombre Tamisée (Atténué)"
+                      ? "🌑 Ombre Atténuée"
                       : "⚖️ Neutre"}
                   </span>
                 </div>
@@ -1239,7 +1296,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
         </div>
       )}
 
-      {/* VUE 3 : TABLEAU COMPLET DES 22 GÈNES ALGORITHMIQUES */}
+      {/* VUE 3 : TABLEAU COMPLET DES GÈNES ALGORITHMIQUES */}
       {(viewMode === "PANORAMA" || viewMode === "GENOME_TABLE") &&
         auditReport && (
           <div className="space-y-4 bg-slate-900/70 p-6 md:p-8 rounded-3xl border border-slate-800 shadow-xl">
@@ -1247,7 +1304,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
               <div>
                 <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
                   <Layers size={16} className="text-indigo-400" />
-                  Cartographie Exhaustive des 22 Gènes Algorithmiques
+                  Cartographie Exhaustive des {auditReport.allGenes.length} Gènes Algorithmiques
                 </h3>
                 <p className="text-[10px] text-slate-400 mt-0.5">
                   Analyse détaillée du Mean Reciprocal Rank (MRR) et de

@@ -7,7 +7,7 @@ import {
   AlgoKey,
   RETIRED_ALGO_WEIGHT_KEYS,
 } from '../../shared/prediction.types';
-import { LABELS_MAP } from '../../hooks/useAlgorithmSync';
+import { CANONICAL_LABELS_MAP as LABELS_MAP } from '../../shared/algorithmRegistry';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { parseDateSafely, parseStrictTimestampMs } from '../../utils/dateUtils';
 import {
@@ -52,10 +52,15 @@ import type { GenomicAuditReport } from '../training/genomicAuditService';
 import { applyOptimizedWeights, calculateWeightDriftMetrics } from './optimizationController';
 import {
   computeEpigenomeMatrixHpc,
+  computeEpigenomeMatrixAsync,
   computeSequenceOrderMetricsHpc,
   scoreEpigenomeWalkForwardStepHpc,
+  scoreEpigenomeWalkForwardStepAsync,
   calibrateScoresSoftmaxMarginals,
   computeHedgeFixedShareStepHpc,
+  computeHedgeFixedShareStepAsync,
+  type EpigenomeMatrixHpcInput,
+  type EpigenomeMatrixHpcOutput,
 } from '../wasm/lotoEngineBridge';
 import {
   conformalInterval,
@@ -439,9 +444,36 @@ function computePrecisionSourceWeights(
  *    - Dérive ADN post-tirage (`DnaPerformanceDriftReport`)
  *    - Rétrécissement Empirical-Bayes continu (`projectWeightsWithContinuousProofShrinkage`)
  */
-export function synthesizeDnaGeneSequenceAndWeights(
+interface PreparedEpigenomeSynthesisContext {
+  drawName: string;
+  pureHistory: DrawResult[];
+  validKeys: AlgoKey[];
+  K: number;
+  keyToIdx: Map<AlgoKey, number>;
+  initialWeights: AlgoWeights;
+  bounds: ReturnType<typeof calculateStatisticalBounds>;
+  regimeInfo: ReturnType<typeof detectGameRegime>;
+  proofMap: Record<AlgoKey, AlgoProofMetric>;
+  forcedZeroKeys: Set<AlgoKey>;
+  activeCount: number;
+  usableForensics: ForensicReport[];
+  combinedAutopsies: ClosedLoopAutopsyReport[];
+  genomicEvaluatedCount: number;
+  cleanLineage: ModelDnaRecord[];
+  dnaDriftReport: DnaPerformanceDriftReport | null;
+  sourceWeightsUsed: { forensic: number; autopsy: number; genomic: number; drift: number };
+  forensicCompByGene: Record<AlgoKey, number>;
+  autopsyCompByGene: Record<AlgoKey, number>;
+  genomicCompByGene: Record<AlgoKey, number>;
+  driftCompByGene: Record<AlgoKey, number>;
+  normalizedEntropy: number;
+  allowCriticalDrift: boolean;
+  hpcInput: EpigenomeMatrixHpcInput;
+}
+
+function prepareEpigenomeSynthesisContext(
   input: DnaGeneSynthesisInput
-): DnaGeneSynthesisResult {
+): PreparedEpigenomeSynthesisContext {
   const {
     drawName,
     history: rawHistory,
@@ -976,22 +1008,78 @@ export function synthesizeDnaGeneSequenceAndWeights(
   const totalEvidenceUnits =
     R + combinedAutopsies.length + (genomicEvaluatedCount > 0 ? 1 : 0) + (dnaDriftReport ? 1 : 0);
 
-  const hpcMatrixRes = computeEpigenomeMatrixHpc({
-    rawEpistasisFlat,
-    epistasisSamplesFlat,
-    lineageWeightsFlat,
-    numLineage: L,
-    initialWeights: initialWeightsFlat,
-    armIds,
-    proofCredibilities,
-    proofScores,
-    baseAnalysisSignals,
-    forcedZeroFlags,
-    numGenes: K,
-    hurst: bounds.hurstExponent,
-    entropyNorm: normalizedEntropy,
-    totalEvidenceUnits,
-  });
+  return {
+    drawName,
+    pureHistory,
+    validKeys,
+    K,
+    keyToIdx,
+    initialWeights,
+    bounds,
+    regimeInfo,
+    proofMap,
+    forcedZeroKeys,
+    activeCount,
+    usableForensics,
+    combinedAutopsies,
+    genomicEvaluatedCount,
+    cleanLineage,
+    dnaDriftReport,
+    sourceWeightsUsed,
+    forensicCompByGene,
+    autopsyCompByGene,
+    genomicCompByGene,
+    driftCompByGene,
+    normalizedEntropy,
+    allowCriticalDrift,
+    hpcInput: {
+      rawEpistasisFlat,
+      epistasisSamplesFlat,
+      lineageWeightsFlat,
+      numLineage: L,
+      initialWeights: initialWeightsFlat,
+      armIds,
+      proofCredibilities,
+      proofScores,
+      baseAnalysisSignals,
+      forcedZeroFlags,
+      numGenes: K,
+      hurst: bounds.hurstExponent,
+      entropyNorm: normalizedEntropy,
+      totalEvidenceUnits,
+    },
+  };
+}
+
+function finalizeEpigenomeSynthesisResult(
+  ctx: PreparedEpigenomeSynthesisContext,
+  hpcMatrixRes: EpigenomeMatrixHpcOutput
+): DnaGeneSynthesisResult {
+  const {
+    drawName,
+    pureHistory,
+    validKeys,
+    K,
+    keyToIdx,
+    initialWeights,
+    bounds,
+    regimeInfo,
+    proofMap,
+    forcedZeroKeys,
+    activeCount,
+    usableForensics,
+    combinedAutopsies,
+    genomicEvaluatedCount,
+    cleanLineage,
+    dnaDriftReport,
+    sourceWeightsUsed,
+    forensicCompByGene,
+    autopsyCompByGene,
+    genomicCompByGene,
+    driftCompByGene,
+    normalizedEntropy,
+    allowCriticalDrift,
+  } = ctx;
 
   const geneStability: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
   const postMortemSignalByGene: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
@@ -1405,6 +1493,26 @@ export function synthesizeDnaGeneSequenceAndWeights(
   };
 }
 
+export function synthesizeDnaGeneSequenceAndWeights(
+  input: DnaGeneSynthesisInput
+): DnaGeneSynthesisResult {
+  const ctx = prepareEpigenomeSynthesisContext(input);
+  const hpcMatrixRes = computeEpigenomeMatrixHpc(ctx.hpcInput);
+  return finalizeEpigenomeSynthesisResult(ctx, hpcMatrixRes);
+}
+
+/**
+ * Version asynchrone non-bloquante : déporte le calcul matriciel épistasique EpiGenome-SQ
+ * vers `wasmHpcWorkerPool` afin de préserver la fluidité du thread UI.
+ */
+export async function synthesizeDnaGeneSequenceAndWeightsAsync(
+  input: DnaGeneSynthesisInput
+): Promise<DnaGeneSynthesisResult> {
+  const ctx = prepareEpigenomeSynthesisContext(input);
+  const hpcMatrixRes = await computeEpigenomeMatrixAsync(ctx.hpcInput);
+  return finalizeEpigenomeSynthesisResult(ctx, hpcMatrixRes);
+}
+
 /**
  * Orchestrateur asynchrone complet : collecte automatiquement les rapports post-mortem locaux,
  * la lignée ADN et le rapport de dérive ADN du tirage actif, synthétise la séquence & les poids,
@@ -1438,7 +1546,7 @@ export async function runUnifiedDnaGeneSequencer(
       : Promise.resolve(null),
   ]);
 
-  const synthesis = synthesizeDnaGeneSequenceAndWeights({
+  const synthesis = await synthesizeDnaGeneSequenceAndWeightsAsync({
     drawName,
     history: pureHistory,
     currentWeights,
@@ -2021,7 +2129,7 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
         ? await calculateDnaPerformanceDrift(drawName, trainHistory, runningWeights).catch(() => null)
         : null;
 
-    const stepSynthesis = synthesizeDnaGeneSequenceAndWeights({
+    const stepSynthesis = await synthesizeDnaGeneSequenceAndWeightsAsync({
       drawName,
       history: trainHistory,
       currentWeights: runningWeights,
@@ -2118,25 +2226,26 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
     }
 
     const winnersU8 = Uint8Array.from(actualWinners);
-    const hpcStep = scoreEpigenomeWalkForwardStepHpc({
-      pluginScoresFlat,
-      epiWeights: epiWeightsFlat,
-      baseWeights: baseWeightsFlat,
-      numGenes: K,
-      actualWinners: winnersU8,
-      tauEpi: tauEpiUsed,
-      tauBase: 1.0,
-    });
-
-    const hedgeStep = scoreEpigenomeWalkForwardStepHpc({
-      pluginScoresFlat,
-      epiWeights: hedgeWeightsFlat,
-      baseWeights: baseWeightsFlat,
-      numGenes: K,
-      actualWinners: winnersU8,
-      tauEpi: 1.0,
-      tauBase: 1.0,
-    });
+    const [hpcStep, hedgeStep] = await Promise.all([
+      scoreEpigenomeWalkForwardStepAsync({
+        pluginScoresFlat,
+        epiWeights: epiWeightsFlat,
+        baseWeights: baseWeightsFlat,
+        numGenes: K,
+        actualWinners: winnersU8,
+        tauEpi: tauEpiUsed,
+        tauBase: 1.0,
+      }),
+      scoreEpigenomeWalkForwardStepAsync({
+        pluginScoresFlat,
+        epiWeights: hedgeWeightsFlat,
+        baseWeights: baseWeightsFlat,
+        numGenes: K,
+        actualWinners: winnersU8,
+        tauEpi: 1.0,
+        tauBase: 1.0,
+      }),
+    ]);
 
     // Conserver le vecteur brut EpiGenome pour calibration τ des futurs pas OOS
     const rawEpiScores = new Float64Array(90);
@@ -2260,7 +2369,7 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
       channelLosses[g] = Math.min(1.0, bSum / 90.0 / Math.max(1e-6, 4.0 * h0BrierScore));
     }
 
-    const hedgeRes = computeHedgeFixedShareStepHpc({
+    const hedgeRes = await computeHedgeFixedShareStepAsync({
       currentWeights: hedgeWeightsFlat,
       channelLosses,
       priorWeights: priorArr,

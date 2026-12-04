@@ -151,21 +151,51 @@ export const runAntColonyOptimization = async (
     }
 
     return new Promise((resolve) => {
-        const worker = new Worker(new URL('./workers/aco.worker.ts?worker', import.meta.url), { type: 'module' });
-        
-        const timeout = setTimeout(() => {
-            worker.terminate();
-            console.warn(`ACO Worker Timeout (${timeoutMs}ms) - Fallback Heuristic triggered`);
+        if (typeof Worker === 'undefined') {
             resolve(fallbackHeuristic(purifiedHistory, vocalContext));
+            return;
+        }
+
+        let worker: Worker;
+        try {
+            worker = new Worker(new URL('./workers/aco.worker.ts?worker', import.meta.url), { type: 'module' });
+        } catch {
+            resolve(fallbackHeuristic(purifiedHistory, vocalContext));
+            return;
+        }
+
+        let settled = false;
+        let timeout: ReturnType<typeof setTimeout> | null = null;
+
+        const cleanup = () => {
+            if (timeout) {
+                clearTimeout(timeout);
+                timeout = null;
+            }
+            try {
+                worker.terminate();
+            } catch {
+                // Ignorer erreur terminaison
+            }
+        };
+
+        const settle = (paths: AntColonyPath[]) => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve(paths);
+        };
+
+        timeout = setTimeout(() => {
+            console.warn(`ACO Worker Timeout (${timeoutMs}ms) - Fallback Heuristic triggered`);
+            settle(fallbackHeuristic(purifiedHistory, vocalContext));
         }, timeoutMs);
 
         worker.onmessage = (e) => {
-            const { type, bestPath, error } = e.data;
+            if (settled) return;
+            const { type, bestPath, error } = e.data || {};
             
             if (type === 'result') {
-                clearTimeout(timeout);
-                worker.terminate();
-                
                 if (bestPath && Array.isArray(bestPath.numbers) && bestPath.numbers.length === DRAW_SIZE) {
                     const { confidence, isOracleBiased } = computeTargetAlignmentConfidence(
                         bestPath.confidence,
@@ -182,33 +212,38 @@ export const runAntColonyOptimization = async (
 
                     const variations = generateVariations(bestPath.numbers, purifiedHistory, vocalContext, confidence, activeDraw);
                     
-                    resolve([optimizedBestPath, ...variations]);
+                    settle([optimizedBestPath, ...variations]);
                 } else {
-                    resolve(fallbackHeuristic(purifiedHistory, vocalContext));
+                    settle(fallbackHeuristic(purifiedHistory, vocalContext));
                 }
             } else if (error) {
-                clearTimeout(timeout);
-                worker.terminate();
                 console.error("ACO Worker Error:", error);
-                resolve(fallbackHeuristic(purifiedHistory, vocalContext));
+                settle(fallbackHeuristic(purifiedHistory, vocalContext));
             }
         };
 
         worker.onerror = (err) => {
-            clearTimeout(timeout);
-            worker.terminate();
             console.error("ACO Worker Error Event:", err);
-            resolve(fallbackHeuristic(purifiedHistory, vocalContext));
+            settle(fallbackHeuristic(purifiedHistory, vocalContext));
         };
 
-        const packed = packHistory(purifiedHistory);
-        worker.postMessage({ 
-            historyBuffer: packed.historyBuffer,
-            drawCount: packed.drawCount,
-            winningCount: packed.winningCount,
-            totalCols: packed.totalCols,
-            config
-        }, [packed.historyBuffer]);
+        worker.onmessageerror = () => {
+            settle(fallbackHeuristic(purifiedHistory, vocalContext));
+        };
+
+        try {
+            const packed = packHistory(purifiedHistory);
+            worker.postMessage({ 
+                historyBuffer: packed.historyBuffer,
+                drawCount: packed.drawCount,
+                winningCount: packed.winningCount,
+                totalCols: packed.totalCols,
+                config
+            }, [packed.historyBuffer]);
+        } catch (postErr) {
+            console.warn("ACO Worker PostMessage failed - Fallback Heuristic triggered", postErr);
+            settle(fallbackHeuristic(purifiedHistory, vocalContext));
+        }
     });
 };
 
