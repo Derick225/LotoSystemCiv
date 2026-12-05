@@ -75,12 +75,6 @@ export interface ChannelCounterfactualImpact {
   causalImportanceScore: number;
   /** Rang causal (1 = plus grand contributeur), ex aequo départagés par clé */
   causalRank: number;
-  /** AUC de rang Mann-Whitney intrinsèque du canal seul sur [1..90] (invariant au poids, 0.5 sous H0) */
-  channelAuc?: number;
-  /** Contraste marginal de sonde unitaire (w_k→1/K) : Δq gagnants − Δq non-gagnants, même si w_k=0 */
-  marginalWinnerContrast?: number;
-  /** Gain potentiel de Log-Loss sous sonde unitaire 1/K (positif = le canal améliore la calibration) */
-  marginalLogLossGain?: number;
   /** Récit déterministe fondé uniquement sur les grandeurs mesurées */
   narrative: string;
 }
@@ -287,70 +281,6 @@ export const computeChannelAttribution = (
           winnerLiftAblation / UNIFORM_MARGINAL_PROB
         : 0;
 
-    // --- Découverte marginale invariante au poids (Sonde Unitaire 1/K + AUC Mann-Whitney) ---
-    const scores = algoScores[key];
-    let channelAuc = 0.5;
-    let marginalWinnerContrast = 0;
-    let marginalLogLossGain = 0;
-
-    if (scores && winners.size > 0 && winners.size < TOTAL_NUMBERS) {
-      // 1. AUC exacte de Mann-Whitney sur les scores bruts du canal seul
-      const orderedNums: number[] = [];
-      let sumChannel = 0;
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-        orderedNums.push(n);
-        const s = Number.isFinite(scores[n]) ? Math.max(0, scores[n]) : 0;
-        sumChannel += s;
-      }
-      orderedNums.sort((a, b) => {
-        const va = Number.isFinite(scores[a]) ? scores[a] : 0;
-        const vb = Number.isFinite(scores[b]) ? scores[b] : 0;
-        return Math.abs(va - vb) > 1e-12 ? va - vb : a - b;
-      });
-      let rankSumW = 0;
-      let iIdx = 0;
-      while (iIdx < TOTAL_NUMBERS) {
-        let jIdx = iIdx + 1;
-        const baseV = Number.isFinite(scores[orderedNums[iIdx]]) ? scores[orderedNums[iIdx]] : 0;
-        while (jIdx < TOTAL_NUMBERS) {
-          const nextV = Number.isFinite(scores[orderedNums[jIdx]]) ? scores[orderedNums[jIdx]] : 0;
-          if (Math.abs(nextV - baseV) > 1e-12) break;
-          jIdx++;
-        }
-        const avgR = (iIdx + 1 + jIdx) * 0.5;
-        for (let m = iIdx; m < jIdx; m++) {
-          if (winners.has(orderedNums[m])) rankSumW += avgR;
-        }
-        iIdx = jIdx;
-      }
-      const nW = winners.size;
-      const nNW = TOTAL_NUMBERS - nW;
-      channelAuc = (rankSumW - (nW * (nW + 1)) * 0.5) / (nW * nNW);
-
-      // 2. Sonde convexe unitaire ε = 1 / max(2, K) sur l'ensemble normalisé
-      const probeEps = 1.0 / Math.max(2, channelKeys.length);
-      let fullSum = 0;
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) fullSum += ensemble[n];
-      const probeVec = new Float64Array(TOTAL_NUMBERS + 1);
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-        const baseP = fullSum > FLOAT_GUARD ? ensemble[n] / fullSum : UNIFORM_MARGINAL_PROB / DRAW_SIZE;
-        const chP = sumChannel > FLOAT_GUARD
-          ? (Number.isFinite(scores[n]) ? Math.max(0, scores[n]) : 0) / sumChannel
-          : UNIFORM_MARGINAL_PROB / DRAW_SIZE;
-        probeVec[n] = (1.0 - probeEps) * baseP + probeEps * chP;
-      }
-      const probeOutcome = evaluateEnsemble(probeVec, winners);
-      let probeWinnerDQ = 0;
-      let probeNonWinnerDQ = 0;
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-        const dq = probeOutcome.marginals90[n - 1] - fullOutcome.marginals90[n - 1];
-        if (winners.has(n)) probeWinnerDQ += dq;
-        else probeNonWinnerDQ += dq;
-      }
-      marginalWinnerContrast = (probeWinnerDQ / kCount - probeNonWinnerDQ / nonWinnerCount) / probeEps;
-      marginalLogLossGain = (fullOutcome.logLoss - probeOutcome.logLoss) / probeEps;
-    }
-
     return {
       key,
       label: labels?.[key] ?? key,
@@ -368,9 +298,6 @@ export const computeChannelAttribution = (
       deltaBrierReallocation: reallocOutcome.brier - fullOutcome.brier,
       causalImportanceScore: 0, // calculé après collecte de tous les Δ (standardisation)
       causalRank: 0,
-      channelAuc: Number.isFinite(channelAuc) ? Number(channelAuc.toFixed(5)) : 0.5,
-      marginalWinnerContrast: Number.isFinite(marginalWinnerContrast) ? marginalWinnerContrast : 0,
-      marginalLogLossGain: Number.isFinite(marginalLogLossGain) ? marginalLogLossGain : 0,
       narrative: '',
     };
   });

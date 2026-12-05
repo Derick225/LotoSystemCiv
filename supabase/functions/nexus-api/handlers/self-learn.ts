@@ -1,17 +1,17 @@
 import { createClient } from 'supabase'
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts"
-import {
-  CANONICAL_ALGO_KEYS,
-  computeCanonicalTopologicalLoss,
-  reconstructDeterministicGeneScores,
-} from "../../_shared/forensic-learning-engine.ts"
+import { computeCanonicalTopologicalLoss } from "../../_shared/forensic-learning-engine.ts"
 
 const SelfLearnRequestSchema = z.object({
     drawName: z.string().default('Global')
 });
 
-const GENOME_KEYS = CANONICAL_ALGO_KEYS.filter((k) => k !== 'machine_transfer');
+const GENOME_KEYS = [
+    'frequency', 'gap', 'spectral', 'markov', 'bayes', 
+    'momentum', 'affinity', 'spatial', 'temporal',
+    'fractal'
+]
 
 // Grid position helper on Loto 5/90 grid (10 columns, 9 rows)
 const getGridPos = (val: number) => {
@@ -20,68 +20,147 @@ const getGridPos = (val: number) => {
     return { row, col };
 };
 
-const ALL_GENOME_KEYS = [...CANONICAL_ALGO_KEYS];
+const ALL_GENOME_KEYS = [...GENOME_KEYS, 'machine_bias'];
 
 // Normalize weight genomes to sum to 1.0 continuously
-const normalizeGenomeWeights = (weights: Record<string, number>, hasMachine: boolean = true) => {
+const normalizeGenomeWeights = (weights: Record<string, number>) => {
     const normalized: Record<string, number> = {};
-    const activeKeys = hasMachine ? ALL_GENOME_KEYS : ALL_GENOME_KEYS.filter((k) => k !== 'machine_transfer');
-    const defaultUniformVal = 1.0 / Math.max(1, activeKeys.length);
+    const defaultUniformVal = 1.0 / ALL_GENOME_KEYS.length;
     let total = 0;
-
+    
     for (const key of ALL_GENOME_KEYS) {
-        if (!hasMachine && key === 'machine_transfer') {
-            normalized[key] = 0;
-        } else {
-            normalized[key] = Math.max(0.001, weights[key] !== undefined ? weights[key] : defaultUniformVal);
-            total += normalized[key];
-        }
+        normalized[key] = Math.max(0.001, weights[key] !== undefined ? weights[key] : defaultUniformVal);
+        total += normalized[key];
     }
-
+    
     for (const key of ALL_GENOME_KEYS) {
         normalized[key] = normalized[key] / (total || 1.0);
     }
     return normalized;
 };
 
-// Extract features and build signals for all 25 canonical algorithms deterministically
+// Extract features and build signals for all 10 algorithms dynamically
 const computeSignalMatrix = (trainingContext: { gagnants: number[], machine?: number[] }[]) => {
-    const geneScores = reconstructDeterministicGeneScores(trainingContext, ALL_GENOME_KEYS);
-    const signalMatrix: Record<number, Record<string, number>> = {};
+    const signalMatrix: Record<number, any> = {};
+    const totalDraws = trainingContext.length || 1;
+    const lastDrawWinners = trainingContext[0]?.gagnants || [];
+
     for (let i = 1; i <= 90; i++) {
-        const entry: Record<string, number> = {};
-        for (const key of ALL_GENOME_KEYS) {
-            entry[key] = geneScores[key]?.[i - 1] ?? 0;
+        const freqCount = trainingContext.filter(d => d.gagnants?.includes(i)).length;
+        const lastIdx = trainingContext.findIndex(d => d.gagnants?.includes(i));
+        const gap = lastIdx === -1 ? 50 : lastIdx;
+        const momentumCount = trainingContext.slice(0, 5).filter(d => d.gagnants?.includes(i)).length;
+        const wasInLastMachine = trainingContext[0]?.machine?.includes(i) || false;
+
+        // 1. frequency
+        const freq = freqCount / totalDraws;
+
+        // 2. gap decay (continuous exponential)
+        const gapDecay = Math.exp(-0.05 * gap);
+
+        // 3. spectral periodic wave
+        const spectral = Math.abs(Math.cos(freqCount * 0.15 + gap * 0.25));
+
+        // 4. markov transition probability
+        let markovTransitionCount = 0;
+        lastDrawWinners.forEach((lastNum: number) => {
+            for (let d = 1; d < trainingContext.length; d++) {
+                if (trainingContext[d].gagnants?.includes(lastNum) && trainingContext[d - 1].gagnants?.includes(i)) {
+                    markovTransitionCount++;
+                }
+            }
+        });
+        const markov = markovTransitionCount / totalDraws;
+
+        // 5. bayes conditional probability relative to expected average gap
+        const baseLikelihood = freqCount / totalDraws;
+        const bayes = baseLikelihood * (1.0 / (1.0 + Math.abs(gap - (totalDraws / (freqCount || 1)))));
+
+        // 6. momentum
+        const momentum = momentumCount / 5.0;
+
+        // 7. affinity (co-occurrence with last winners)
+        let correlationSum = 0;
+        lastDrawWinners.forEach((lw: number) => {
+            if (lw !== i) {
+                const coOccurrences = trainingContext.filter(d => d.gagnants?.includes(i) && d.gagnants?.includes(lw)).length;
+                correlationSum += coOccurrences;
+            }
+        });
+        const affinity = correlationSum / totalDraws;
+
+        // 8. spatial grid proximity to last winners
+        let minGridDist = 99.0;
+        const posI = getGridPos(i);
+        lastDrawWinners.forEach((lw: number) => {
+            const posLW = getGridPos(lw);
+            const dist = Math.sqrt(Math.pow(posI.row - posLW.row, 2) + Math.pow(posI.col - posLW.col, 2));
+            if (dist < minGridDist) minGridDist = dist;
+        });
+        const spatial = Math.exp(-0.5 * minGridDist);
+
+        // 9. temporal cycle period alignment
+        const occurrenceIndices: number[] = [];
+        trainingContext.forEach((d, index) => {
+            if (d.gagnants?.includes(i)) {
+                occurrenceIndices.push(index);
+            }
+        });
+        let avgCycle = 0;
+        if (occurrenceIndices.length > 1) {
+            let sumDiffs = 0;
+            for (let o = 0; o < occurrenceIndices.length - 1; o++) {
+                sumDiffs += (occurrenceIndices[o + 1] - occurrenceIndices[o]);
+            }
+            avgCycle = sumDiffs / (occurrenceIndices.length - 1);
         }
-        signalMatrix[i] = entry;
+        const cycleDev = avgCycle > 0 ? (gap % avgCycle) : gap;
+        const temporal = Math.exp(-0.2 * cycleDev);
+
+        // 10. fractal multi-scale self-similarity (short vs long frequency matching)
+        const shortFreq = trainingContext.slice(0, 10).filter(d => d.gagnants?.includes(i)).length / 10.0;
+        const longFreq = freqCount / totalDraws;
+        const fractal = Math.exp(-Math.abs(shortFreq - longFreq));
+
+        signalMatrix[i] = {
+            frequency: freq,
+            gap: gapDecay,
+            spectral,
+            markov,
+            bayes,
+            momentum,
+            affinity,
+            spatial,
+            temporal,
+            fractal,
+            machine_bias: wasInLastMachine ? 1.0 : 0.0
+        };
     }
+
     return signalMatrix;
 };
 
 // Advanced evaluation with Cross-Validation and continuous Forensic Reward
-const evaluateGenome = (
-    weights: Record<string, number>,
-    foldsData: { signalMatrix: Record<number, any>, targets: number[][] }[],
-    hasMachine: boolean = true
-) => {
+const evaluateGenome = (weights: Record<string, number>, foldsData: { signalMatrix: Record<number, any>, targets: number[][] }[]) => {
     let totalScore = 0;
-    const normW = normalizeGenomeWeights(weights, hasMachine);
+    const normW = normalizeGenomeWeights(weights);
 
     for (const fold of foldsData) {
         const { signalMatrix, targets } = fold;
         let foldScore = 0;
-
+        
         for (const drawTargets of targets) {
-            // Calculate final scored candidates [1..90] for this genome (pondération L1 pure, zéro constante magique)
+            // Calculate final scored candidates [1..90] for this genome
             const candidates: Array<{ n: number, v: number }> = [];
             for (let i = 1; i <= 90; i++) {
                 const sig = signalMatrix[i];
                 if (!sig) continue;
 
                 let score_i = 0;
-                for (const key of ALL_GENOME_KEYS) {
-                    score_i += (sig[key] || 0) * (normW[key] || 0);
+                for (const key of GENOME_KEYS) {
+                    score_i += (sig[key] || 0) * (normW[key] || 0.1);
                 }
+                score_i += (sig.machine_bias || 0) * (normW.machine_bias || 0.1) * 30.0;
 
                 candidates.push({ n: i, v: score_i });
             }
@@ -141,13 +220,12 @@ const evaluateGenome = (
 
             // 5. Counterfactual Improvement (compared to baseline flat weights)
             const baseCandidates: Array<{ n: number, v: number }> = [];
-            const baseActiveKeys = hasMachine ? ALL_GENOME_KEYS : GENOME_KEYS;
             for (let i = 1; i <= 90; i++) {
                 const sig = signalMatrix[i];
                 if (!sig) continue;
                 let score_i = 0;
-                for (const key of baseActiveKeys) {
-                    score_i += (sig[key] || 0) * (1.0 / baseActiveKeys.length);
+                for (const key of GENOME_KEYS) {
+                    score_i += (sig[key] || 0) * (1.0 / GENOME_KEYS.length);
                 }
                 baseCandidates.push({ n: i, v: score_i });
             }
@@ -319,19 +397,15 @@ export async function handleSelfLearn(
         return new Response(JSON.stringify({ success: false, message: "Apprentissage déjà en cours (Lock)" }), { headers: { ...corsHeaders, "Content-Type": "application/json" } })
     }
 
-    const hasMachine = history.some((d) => Array.isArray(d.machine) && d.machine.length > 0);
-    const activeMutationKeys = hasMachine ? ALL_GENOME_KEYS : GENOME_KEYS;
-
     const defaultWeights: Record<string, number> = ALL_GENOME_KEYS.reduce((acc, k) => {
-        if (!hasMachine && k === 'machine_transfer') acc[k] = 0;
-        else acc[k] = 1.0 / activeMutationKeys.length;
+        acc[k] = 1.0 / ALL_GENOME_KEYS.length;
         return acc;
     }, {} as Record<string, number>);
 
-    let bestW = normalizeGenomeWeights({ ...defaultWeights, ...(current?.weights || {}) }, hasMachine);
-    let bestScore = evaluateGenome(bestW, foldsData, hasMachine)
+    let bestW = { ...defaultWeights, ...(current?.weights || {}) };
+    let bestScore = evaluateGenome(bestW, foldsData)
     let improved = false
-
+    
     // Seed LCG Random Generator deterministically based on the active drawName
     let lcgSeed = 9999;
     for (let charIdx = 0; charIdx < drawName.length; charIdx++) {
@@ -344,13 +418,13 @@ export async function handleSelfLearn(
         return lcgSeed / 4294967296;
     }
 
-    const allMutationKeys = [...activeMutationKeys];
+    const allMutationKeys = [...GENOME_KEYS, 'machine_bias'];
 
     let population = Array(25).fill(null).map((_, i) => {
         if (i === 0) return { ...bestW }
         const mutant = { ...bestW }
         const gene = allMutationKeys[Math.floor(selfLearnRandom() * allMutationKeys.length)]
-        mutant[gene] = Math.max(0.01, Math.min(1.0, (mutant[gene] || 0.04) + (selfLearnRandom() - 0.5) * 0.3))
+        mutant[gene] = Math.max(0.01, Math.min(1.0, (mutant[gene] || 0.1) + (selfLearnRandom() - 0.5) * 0.3))
         return mutant
     })
 
@@ -362,9 +436,9 @@ export async function handleSelfLearn(
             break
         }
 
-        const scored = population.map(w => ({ w, s: evaluateGenome(w, foldsData, hasMachine) }))
+        const scored = population.map(w => ({ w, s: evaluateGenome(w, foldsData) }))
         scored.sort((a, b) => b.s - a.s)
-
+        
         if (scored[0].s > bestScore) {
             bestScore = scored[0].s
             bestW = scored[0].w
@@ -378,19 +452,15 @@ export async function handleSelfLearn(
             const parent1 = survivors[Math.floor(selfLearnRandom() * survivors.length)]
             const parent2 = survivors[Math.floor(selfLearnRandom() * survivors.length)]
             const child: Record<string, number> = {}
-            for (const key of ALL_GENOME_KEYS) {
-                if (!hasMachine && key === 'machine_transfer') {
-                    child[key] = 0
-                } else {
-                    child[key] = selfLearnRandom() > 0.5 ? (parent1[key] || 0.04) : (parent2[key] || 0.04)
-                }
+            for (const key of allMutationKeys) {
+                child[key] = selfLearnRandom() > 0.5 ? (parent1[key] || 0.1) : (parent2[key] || 0.1)
             }
             const mutationRate = Math.max(0.02, 0.3 * (1 - (g/100)))
             if (selfLearnRandom() < 0.8) {
                 const numMutations = Math.floor(selfLearnRandom() * 3) + 1;
                 for (let m = 0; m < numMutations; m++) {
                     const gene = allMutationKeys[Math.floor(selfLearnRandom() * allMutationKeys.length)]
-                    child[gene] = Math.max(0.01, Math.min(1.0, (child[gene] || 0.04) + (selfLearnRandom() - 0.5) * mutationRate))
+                    child[gene] = Math.max(0.01, Math.min(1.0, (child[gene] || 0.1) + (selfLearnRandom() - 0.5) * mutationRate))
                 }
             }
             population.push(child)
@@ -398,22 +468,23 @@ export async function handleSelfLearn(
     }
 
     if (improved) {
-        const normalizedBestW = normalizeGenomeWeights(bestW, hasMachine);
-        await supabase.from('algo_weights').upsert({
-            draw_name: drawName,
-            weights: normalizedBestW,
-            updated_at: new Date().toISOString()
+        // Ensure weights are completely normalized prior to storing
+        const normalizedBestW = normalizeGenomeWeights(bestW);
+        await supabase.from('algo_weights').upsert({ 
+            draw_name: drawName, 
+            weights: normalizedBestW, 
+            updated_at: new Date().toISOString() 
         })
         bestW = normalizedBestW;
     }
 
-    return new Response(JSON.stringify({
-        success: true,
-        improved,
+    return new Response(JSON.stringify({ 
+        success: true, 
+        improved, 
         weights: bestW,
-        delta: improved ? (bestScore - evaluateGenome(current?.weights || {}, foldsData, hasMachine)).toFixed(2) : "0"
-    }), {
-        headers: { ...corsHeaders, "Content-Type": "application/json" }
+        delta: improved ? (bestScore - evaluateGenome(current?.weights || {}, foldsData)).toFixed(2) : "0"
+    }), { 
+        headers: { ...corsHeaders, "Content-Type": "application/json" } 
     })
 
   } catch (error: unknown) {

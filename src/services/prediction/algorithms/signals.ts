@@ -80,19 +80,16 @@ export const spectralPlugin: AlgorithmPlugin = {
     const normSpectral = Math.max(0.0, Math.min(100.0, sigmoidNormalize(energy, median, iqr)));
 
     // 2. Volatilité (intégrée sous forme de modulation d'amplitude pour la résonance spectrale)
-    const volRaw = ctx.advancedMetrics?.volatility as Record<number, number> | { score?: number } | number | undefined;
-    let volVal = 0.0;
-    if (typeof volRaw === 'number' && Number.isFinite(volRaw)) {
-      volVal = volRaw;
-    } else if (volRaw && typeof volRaw === 'object') {
-      const perNum = (volRaw as Record<number, number>)[num];
-      if (typeof perNum === 'number' && Number.isFinite(perNum)) {
-        volVal = perNum;
-      } else if (typeof (volRaw as { score?: number }).score === 'number' && Number.isFinite((volRaw as { score?: number }).score)) {
-        volVal = (volRaw as { score: number }).score;
+    const volMap = ctx.advancedMetrics?.volatility as Record<number, number> | number | undefined;
+    let volFactor = 1.0;
+    if (volMap && typeof volMap === 'object') {
+      const v = volMap[num];
+      if (typeof v === 'number') {
+        volFactor = 1.0 + Math.max(-0.5, Math.min(0.5, v / 100.0)); // Borné à ±50%
       }
+    } else if (typeof volMap === 'number') {
+      volFactor = 1.0 + Math.max(-0.5, Math.min(0.5, volMap / 100.0));
     }
-    const volFactor = 1.0 + 0.5 * Math.tanh(volVal / 100.0);
 
     const score = Math.max(0.0, Math.min(100.0, normSpectral * volFactor));
     return {

@@ -680,81 +680,70 @@ export const GlobalDashboard: React.FC<GlobalDashboardProps> = React.memo(
 
 
     useEffect(() => {
-      let mounted = true;
-      let syncInFlight = false;
-
       // Auto-sync exactly ~30 mins after any draw time
       const syncTimer = setInterval(async () => {
-        if (!mounted || syncInFlight) return;
-        syncInFlight = true;
-        try {
-          const now = new Date();
-          const days = [
-            "Dimanche",
-            "Lundi",
-            "Mardi",
-            "Mercredi",
-            "Jeudi",
-            "Vendredi",
-            "Samedi",
-          ];
-          const todaySchedule = DRAW_SCHEDULE[days[now.getDay()]];
-          if (!todaySchedule) return;
+        const now = new Date();
+        const days = [
+          "Dimanche",
+          "Lundi",
+          "Mardi",
+          "Mercredi",
+          "Jeudi",
+          "Vendredi",
+          "Samedi",
+        ];
+        const todaySchedule = DRAW_SCHEDULE[days[now.getDay()]];
+        if (!todaySchedule) return;
 
-          for (const time of Object.keys(todaySchedule)) {
-            if (!mounted) break;
-            const [h, m] = time.split(":").map(Number);
-            const drawDate = new Date();
-            drawDate.setHours(h, m, 0, 0);
-            const targetSyncTime = new Date(drawDate.getTime() + 30 * 60 * 1000);
+        for (const time of Object.keys(todaySchedule)) {
+          const [h, m] = time.split(":").map(Number);
+          const drawDate = new Date();
+          drawDate.setHours(h, m, 0, 0);
+          const targetSyncTime = new Date(drawDate.getTime() + 30 * 60 * 1000);
 
-            // Check if we are within a 1-minute window of the target sync time (+30m)
-            const diffMs = Math.abs(now.getTime() - targetSyncTime.getTime());
+          // Check if we are within a 1-minute window of the target sync time (+30m)
+          const diffMs = Math.abs(now.getTime() - targetSyncTime.getTime());
 
-            if (diffMs <= 60000) {
-              const drawNameKey = todaySchedule[time];
-              const dateStr = toCanonicalIsoDate(now);
-              // Ne pas tenter de synchronisation automatique un jour férié ou sur un tirage annulé
-              if (isDrawSkippedOnDate(dateStr, drawNameKey)) {
-                continue;
-              }
-              const storageKey = `nexus_autosync_${drawNameKey}_${dateStr}`;
+          if (diffMs <= 60000) {
+            const drawNameKey = todaySchedule[time];
+            const dateStr = toCanonicalIsoDate(now);
+            // Ne pas tenter de synchronisation automatique un jour férié ou sur un tirage annulé
+            if (isDrawSkippedOnDate(dateStr, drawNameKey)) {
+              continue;
+            }
+            const storageKey = `nexus_autosync_${drawNameKey}_${dateStr}`;
 
-              if (!localStorage.getItem(storageKey)) {
-                localStorage.setItem(storageKey, "true"); // Optimistic lock
-                try {
-                  const count = await checkAndSyncRecentResults();
-                  if (!mounted) return;
-                  if (count > 0) {
-                    await queryClient.invalidateQueries({
-                      queryKey: lotteryKeys.all,
-                    });
-                    if (!mounted) return;
-                    showToast(
-                      `${count} nouveaux résultats synchronisés automatiquement à +30min.`,
-                      "success",
-                    );
-                    audioEngine.play("success");
-                  }
-                } catch (e: any) {
-                  if (e?.code !== "SYNC_REQUIRES_BACKEND") {
-                    localStorage.removeItem(storageKey); // Release lock on failure to allow retry
-                    console.error("Auto-sync failed", e);
-                  }
+            if (!localStorage.getItem(storageKey)) {
+              localStorage.setItem(storageKey, "true"); // Optimistic lock
+              try {
+                const count = await checkAndSyncRecentResults();
+                if (count > 0) {
+                  await queryClient.invalidateQueries({
+                    queryKey: lotteryKeys.all,
+                  });
+                  showToast(
+                    `${count} nouveaux résultats synchronisés automatiquement à +30min.`,
+                    "success",
+                  );
+                  audioEngine.play("success");
                 }
+              } catch (e: any) {
+                if (e?.code !== "SYNC_REQUIRES_BACKEND") {
+                  localStorage.removeItem(storageKey); // Release lock on failure to allow retry
+                  console.error("Auto-sync failed", e);
+                }
+                // SYNC_REQUIRES_BACKEND (mode démo sans backend) : on garde le verrou pour ne pas
+                // retenter inutilement chaque minute, puisque le résultat ne changera pas.
               }
             }
           }
-        } finally {
-          syncInFlight = false;
         }
       }, 60 * 1000); // Verify conditions every minute
 
       return () => {
-        mounted = false;
         clearInterval(syncTimer);
       };
-    }, [showToast]);
+    }, []);
 
     const handleManualSync = useCallback(async () => {
       audioEngine.play("scan");

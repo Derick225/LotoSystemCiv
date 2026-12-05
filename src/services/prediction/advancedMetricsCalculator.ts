@@ -1,4 +1,4 @@
-import { DrawResult, type FractalMetric } from "../../types";
+import { DrawResult } from "../../types";
 import { PredictiveHyperparameters } from "./hyperParameterTuner";
 import { EnhancedMetrics } from "./metrics.types";
 import {
@@ -11,8 +11,6 @@ import {
 import { calculateSpatioTemporalHawkes } from "../../utils/engine/hawkesEngine";
 import { calculateDnaSieveWeights } from "../temporalAnalysisService";
 import { deriveSeedFromHistory } from "../../utils/deterministicSeed";
-import { runSpectral, runContinuousWaveletTransformAnalysis, runFractal } from "../math/core";
-import { calculateVolatility } from "../mathService";
 
 export const DEFAULT_HAWKES_DECAY = 0.15;
 
@@ -43,28 +41,12 @@ export const computeAdvancedMetrics = async (
     if (cached) return cached;
   }
 
-  const hasValidSpectral = Array.isArray(metrics?.spectral) && metrics.spectral.length > 0;
-  const hasValidWavelet = Array.isArray(metrics?.wavelet) && metrics.wavelet.length > 0;
-  const hasValidFractal = Array.isArray(metrics?.fractal) && metrics.fractal.length > 0;
-  const hasValidVolatility =
-    typeof metrics?.volatility === "number" ||
-    (Boolean(metrics?.volatility) && typeof (metrics?.volatility as { score?: number })?.score === "number");
-
-  const resolvedSpectral = hasValidSpectral
-    ? metrics!.spectral!
-    : runSpectral(localHistoryContext);
-
-  const aiMetricsInput: Record<string, unknown> = {
-    ...(metrics || {}),
-    spectral: resolvedSpectral,
-  };
-
   const [
     poissonScores, bayesScores, temporalScores, digitalRootScores,
     resistanceScores, gapVelocityScores, leaderSuccessionScores,
     aiIntuitionScores, fractalResonanceScores, spatialHotSpots,
     symbioticClusterScores, anomalyScores, hawkesExcitationScores,
-    topologicalLyapunovScores, dnaSievePrior, waveletScores, fractalScores, volatilityMetric
+    topologicalLyapunovScores, dnaSievePrior
   ] = await Promise.all([
     Promise.resolve().then(() => calculatePoissonScores(localHistoryContext)),
     Promise.resolve().then(() => calculateBayesianScore(localHistoryContext, hyperparameters.bayesWindowRatio)),
@@ -73,7 +55,7 @@ export const computeAdvancedMetrics = async (
     Promise.resolve().then(() => calculateResistanceScores(localHistoryContext)),
     Promise.resolve().then(() => calculateGapVelocityScores(localHistoryContext)),
     Promise.resolve().then(() => calculateLeaderSuccession(localHistoryContext)),
-    Promise.resolve().then(() => calculateAiIntuition(localHistoryContext, aiMetricsInput)),
+    Promise.resolve().then(() => calculateAiIntuition(localHistoryContext, (metrics || {}) as Record<string, unknown>)),
     Promise.resolve().then(() => calculateFractalResonance(localHistoryContext)),
     Promise.resolve().then(() => calculateSpatialHotSpots(localHistoryContext, 0.5, hyperparameters.spatialSigma)),
     Promise.resolve().then(() => calculateCoOccurrenceScores(localHistoryContext)),
@@ -83,10 +65,7 @@ export const computeAdvancedMetrics = async (
       : calculateHawkesExcitation(localHistoryContext)
     ),
     Promise.resolve().then(() => calculateTopologicalLyapunov(localHistoryContext, hyperparameters.lyapunovHorizon)),
-    Promise.resolve().then(() => calculateDnaSieveWeights(localHistoryContext, undefined, drawName)),
-    Promise.resolve().then(() => hasValidWavelet ? (metrics!.wavelet as any[]) : runContinuousWaveletTransformAnalysis(localHistoryContext)),
-    Promise.resolve().then(() => hasValidFractal ? metrics!.fractal! : (runFractal(localHistoryContext) as FractalMetric[])),
-    Promise.resolve().then(() => hasValidVolatility ? metrics!.volatility! : calculateVolatility(localHistoryContext)),
+    Promise.resolve().then(() => calculateDnaSieveWeights(localHistoryContext, undefined, drawName))
   ]);
 
   for (const k in gapVelocityScores) {
@@ -113,13 +92,8 @@ export const computeAdvancedMetrics = async (
     spatial: spatialHotSpots,
     symbioticClusters: symbioticClusterScores,
     anomaly: anomalyScores,
-    anomalyDetection: anomalyScores,
     hawkesExcitation: hawkesExcitationScores,
     topologicalLyapunov: topologicalLyapunovScores,
-    spectral: resolvedSpectral,
-    wavelet: waveletScores,
-    fractal: fractalScores,
-    volatility: volatilityMetric,
     dnaSieve: {
       multipliers: dnaSievePrior.multipliers,
       affinityPercent: dnaSievePrior.affinityPercent,

@@ -9,6 +9,7 @@ import {
   Minimize,
   Cpu,
 } from "lucide-react";
+import { MarqueeTicker } from "../ui/MarqueeTicker";
 import { useNexusStore } from "../../store/useNexusStore";
 import { useSyncStatus } from "../../hooks/useSyncStatus";
 import { useHpcEngineStatus } from "../../hooks/useHpcEngineStatus";
@@ -25,9 +26,6 @@ const CommandPalette = lazy(() =>
 );
 const QuantumInspector = lazy(() =>
   import("../QuantumInspector").then((m) => ({ default: m.QuantumInspector })),
-);
-const UserSettingsModal = lazy(() =>
-  import("../ui/UserSettingsModal").then((m) => ({ default: m.UserSettingsModal })),
 );
 
 export type ViewMode = "home" | "admin";
@@ -56,7 +54,6 @@ export const AppShell: React.FC<AppShellProps> = ({
   onLogout,
 }) => {
   const [showPalette, setShowPalette] = useState(false);
-  const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [confirmDialog, setConfirmDialog] = useState<null | "reset_infra" | "sw_update">(null);
@@ -75,7 +72,7 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   useEffect(() => {
     const handleScroll = () => setScrolled(window.scrollY > 20);
-    window.addEventListener("scroll", handleScroll, { passive: true });
+    window.addEventListener("scroll", handleScroll);
 
     const handleOnline = () => setIsOffline(false);
     const handleOffline = () => setIsOffline(true);
@@ -235,73 +232,77 @@ export const AppShell: React.FC<AppShellProps> = ({
       </div>
 
       <header
-        className={`fixed top-0 left-0 right-0 z-50 w-full overflow-hidden transition-all duration-500 md:pl-24 ${isFocusMode ? "-translate-y-full opacity-0" : "translate-y-0 opacity-100"}`}
+        className={`fixed top-0 left-0 right-0 z-50 w-full overflow-hidden transition-all duration-700 md:pl-24 ${isFocusMode ? "-translate-y-full opacity-0" : "translate-y-0 opacity-100"}`}
       >
+        <MarqueeTicker />
         <div
-          className={`mx-2 md:mx-4 mt-2 transition-all duration-300 ${scrolled ? "scale-[0.99]" : "scale-100"}`}
+          className={`mx-2 md:mx-4 mt-2 transition-all duration-500 ${scrolled ? "scale-[0.98]" : "scale-100"}`}
         >
           <div
-            className={`container mx-auto px-4 md:px-6 min-h-[3.75rem] md:min-h-[4.25rem] py-2 md:py-0 rounded-2xl border shadow-sm dark:shadow-2xl transition-all duration-300 flex justify-between items-center safe-top
-                ${scrolled ? "bg-white/95 dark:bg-nexus-950/95 backdrop-blur-xl border-slate-200 dark:border-white/10" : "bg-white/85 dark:bg-nexus-900/70 backdrop-blur-xl border-slate-200/80 dark:border-white/5"}
+            className={`container mx-auto px-4 md:px-6 min-h-[4rem] md:min-h-[5rem] py-2 md:py-0 rounded-3xl md:rounded-2xl border shadow-2xl transition-all duration-500 flex justify-between items-center safe-top
+                ${scrolled ? "bg-nexus-950/90 backdrop-blur-2xl border-white/10" : "bg-nexus-900/40 backdrop-blur-xl border-white/5"}
             `}
           >
             <div
               onClick={onReset}
-              className="flex items-center gap-2 md:gap-4 cursor-pointer group select-none shrink-0"
+              className="flex items-center gap-1.5 md:gap-4 cursor-pointer group select-none shrink-0"
             >
               <img
                 src="/logo-full.svg"
                 alt="LotoPro Platinum Elite"
-                className="h-6 xs:h-8 md:h-10 w-auto transition-all"
+                className="h-6 xs:h-8 md:h-11 w-auto drop-shadow-xl group-hover:drop-shadow-2xl transition-all"
               />
               {isOffline && (
-                <div className="hidden sm:flex items-center gap-1.5 text-rose-600 dark:text-rose-400 ml-2">
-                  <WifiOff size={13} />
-                  <span className="text-[11px] font-semibold tracking-wider">
-                    Hors ligne
+                <div className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 bg-rose-500/10 border border-rose-500/30 rounded-full text-rose-400 ml-2 animate-pulse">
+                  <WifiOff size={12} />
+                  <span className="text-[10px] font-black tracking-widest">
+                    HORS LIGNE
                   </span>
                 </div>
               )}
               {!isOffline && (
-                <div className={`hidden sm:flex items-center gap-1.5 ml-2 text-[11px] font-mono ${
-                  dbConnection === 'connected'
-                    ? "text-emerald-600 dark:text-emerald-400"
+                <div className={`hidden sm:flex items-center gap-1.5 px-2.5 py-1 rounded-full ml-2 border transition-colors ${
+                  dbConnection === 'connected' 
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400" 
                     : dbConnection === 'checking' || isSyncing
-                      ? "text-amber-600 dark:text-amber-400"
-                      : "text-rose-600 dark:text-rose-400"
+                      ? "bg-amber-500/10 border-amber-500/30 text-amber-400"
+                      : "bg-rose-500/10 border-rose-500/30 text-rose-400"
                 }`}>
-                  <Activity size={13} />
-                  <span>
-                    {dbConnection === 'connected'
-                      ? (isSyncing ? "Sync…" : "DB Liée")
-                      : dbConnection === 'checking'
-                        ? "Vérif…"
-                        : "Local"}
+                  <Activity size={12} className={dbConnection === 'checking' || isSyncing ? "animate-pulse" : ""} />
+                  <span className="text-[10px] font-black tracking-widest uppercase">
+                    {dbConnection === 'connected' 
+                      ? (isSyncing ? "SYNC..." : "DB LINKED") 
+                      : dbConnection === 'checking' 
+                        ? "CHECK..." 
+                        : "DB UNLINKED"}
                   </span>
                 </div>
               )}
 
+              {/* HPC Engine Indicator */}
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
+                onClick={() => {
                   audioEngine.play("click");
                   showToast(
                     hpcStatus.isReady
-                      ? "Noyau Rust WebAssembly actif : calcul déterministe partagé."
-                      : "Moteur HPC vectoriel SIMD actif : calcul déterministe local.",
+                      ? "Noyau Rust WebAssembly v1.0.0 actif : Recuit Simulé, Lyapunov topologique, Hawkes multi-lags & Tenseurs en mémoire partagée (0 GC)."
+                      : "Moteur HPC vectoriel SIMD actif : Fallback déterministe haute performance.",
                     hpcStatus.isReady ? "success" : "info"
                   );
                 }}
-                title={hpcStatus.isReady ? "Noyau de calcul Rust WebAssembly actif" : "Moteur HPC vectoriel SIMD déterministe actif"}
-                className={`flex items-center gap-1.5 px-2 py-1 rounded-lg ml-1 sm:ml-2 border transition-colors cursor-pointer text-[10px] font-mono font-semibold ${
+                title={hpcStatus.isReady ? "Noyau de calcul Rust WebAssembly actif (Cliquer pour diagnostic)" : "Moteur HPC vectoriel SIMD déterministe actif"}
+                className={`flex items-center gap-1.5 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full ml-1 sm:ml-2 border transition-all duration-300 cursor-pointer active:scale-95 ${
                   hpcStatus.isReady
-                    ? "bg-cyan-50 dark:bg-cyan-500/10 border-cyan-200 dark:border-cyan-500/30 text-cyan-700 dark:text-cyan-300"
-                    : "bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-400"
+                    ? "bg-cyan-500/15 border-cyan-500/40 text-cyan-300 shadow-[0_0_12px_rgba(6,182,212,0.25)] hover:bg-cyan-500/25"
+                    : "bg-amber-500/10 border-amber-500/30 text-amber-400 hover:bg-amber-500/20"
                 }`}
               >
-                <Cpu size={12} />
-                <span>{hpcStatus.isReady ? "WASM" : "SIMD"}</span>
+                <Cpu size={12} className={hpcStatus.isReady ? "text-cyan-400 animate-pulse" : "text-amber-400"} />
+                <span className="text-[9px] sm:text-[10px] font-black tracking-widest uppercase font-mono">
+                  <span className="inline sm:hidden">{hpcStatus.isReady ? "WASM" : "SIMD"}</span>
+                  <span className="hidden sm:inline">{hpcStatus.isReady ? "HPC RUST WASM" : "HPC SIMD"}</span>
+                </span>
               </button>
 
               {/* Shared State WASM Synchronization Badge */}
@@ -351,8 +352,8 @@ export const AppShell: React.FC<AppShellProps> = ({
       {/* Main Content Area - Padding left on desktop to prevent overlap with floating sidebar */}
       {/* Main Content Area - Padding left on desktop to prevent overlap with floating sidebar */}
       <main
-        className={`container mx-auto px-2.5 sm:px-4 md:pl-28 max-w-7xl flex-1 relative z-0 w-full overflow-x-hidden transition-all duration-500 ${
-          isFocusMode ? "pt-6 pb-8" : "pt-20 sm:pt-24 md:pt-24 pb-24 sm:pb-32 md:pb-32"
+        className={`container mx-auto px-2.5 sm:px-4 md:pl-28 max-w-7xl flex-1 relative z-0 w-full overflow-x-hidden transition-all duration-700 ${
+          isFocusMode ? "pt-6 pb-8" : "pt-24 sm:pt-32 md:pt-44 pb-28 sm:pb-36 md:pb-40"
         }`}
       >
         {children}
@@ -386,17 +387,17 @@ export const AppShell: React.FC<AppShellProps> = ({
           }}
           onAction={(action) => {
             if (action === "settings") {
-              setShowSettingsModal(true);
+              if (isAdmin) {
+                setViewMode("admin");
+              } else {
+                window.dispatchEvent(
+                  new CustomEvent("CROSS_MODULE_NAVIGATE", {
+                    detail: { view: "home", mainTab: "intelligence" },
+                  }),
+                );
+              }
             }
           }}
-        />
-        <UserSettingsModal
-          isOpen={showSettingsModal}
-          onClose={() => setShowSettingsModal(false)}
-          theme={theme}
-          setTheme={setTheme}
-          isAdmin={isAdmin}
-          onOpenAdmin={() => setViewMode("admin")}
         />
       </Suspense>
 

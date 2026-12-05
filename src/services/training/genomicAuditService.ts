@@ -8,7 +8,6 @@ import { algorithmRegistry, AlgorithmContext } from '../prediction/algorithmRegi
 import { calculateStatisticalBounds } from '../mathService';
 import { normalizeWeights } from '../prediction/weightsManager';
 import { deriveSeedFromHistory } from '../../utils/deterministicSeed';
-import { drawHasMachineNumbers } from '../../constants';
 
 export interface GeneAuditMetric {
   key: AlgoKey;
@@ -64,7 +63,6 @@ export const runGenomicAudit = async (
   }
 
   const validKeys = Object.values(AlgoKey);
-  const hasMachine = drawHasMachineNumbers(drawName, history);
   const evalHistory = history.slice(0, depth);
   const numAlgos = validKeys.length;
 
@@ -74,7 +72,6 @@ export const runGenomicAudit = async (
     hitsTop10: number;
     mrrSum: number;
     corrSum: number;
-    aucSum: number;
     historyScores: number[];
     topRankedCount: number;
     evalSamples: number;
@@ -86,7 +83,6 @@ export const runGenomicAudit = async (
       hitsTop10: 0,
       mrrSum: 0,
       corrSum: 0,
-      aucSum: 0,
       historyScores: [],
       topRankedCount: 0,
       evalSamples: 0,
@@ -218,34 +214,12 @@ export const runGenomicAudit = async (
       const denom = Math.sqrt(varW * varS) || Number.EPSILON;
       const pearson = Math.max(-1.0, Math.min(1.0, numCov / denom));
 
-      // AUC exacte de Mann-Whitney sur les 90 numéros (avec rangs moyens pour ex-æquo)
-      const ascRanked = [...ranked].sort((a, b) =>
-        Math.abs(a.score - b.score) > 1e-12 ? a.score - b.score : a.num - b.num
-      );
-      let rankSumWin = 0;
-      let rIdx = 0;
-      while (rIdx < ascRanked.length) {
-        let jIdx = rIdx + 1;
-        while (jIdx < ascRanked.length && Math.abs(ascRanked[jIdx].score - ascRanked[rIdx].score) <= 1e-12) {
-          jIdx++;
-        }
-        const avgR = (rIdx + 1 + jIdx) * 0.5;
-        for (let m = rIdx; m < jIdx; m++) {
-          if (actualWinners.has(ascRanked[m].num)) rankSumWin += avgR;
-        }
-        rIdx = jIdx;
-      }
-      const nW = actualWinners.size;
-      const nNW = Math.max(1, ascRanked.length - nW);
-      const stepAuc = nW > 0 ? (rankSumWin - (nW * (nW + 1)) * 0.5) / (nW * nNW) : 0.5;
-
       const stats = geneStats[key];
       stats.hitsTop5 += hits5;
       stats.hitsTop10 += hits10;
       stats.mrrSum += avgMrr;
       stats.corrSum += pearson;
-      stats.aucSum += stepAuc;
-      stats.historyScores.push(stepAuc + avgMrr);
+      stats.historyScores.push(hits5 + avgMrr);
       stats.evalSamples++;
 
       if (ranked[0] && actualWinners.has(ranked[0].num)) {
@@ -258,14 +232,10 @@ export const runGenomicAudit = async (
     options.onProgress(90, "Synthèse statistique des profils d'ADN...");
   }
 
-  // Normalisation continue des poids actuels (avec masquage Machine strict)
-  const rawCurrentSanitized: Record<string, number> = { ...currentWeights };
-  if (!hasMachine) {
-    rawCurrentSanitized[AlgoKey.MACHINE_TRANSFER] = 0;
-  }
-  const normalizedCurrent = normalizeWeights(rawCurrentSanitized as AlgoWeights);
+  // Normalisation continue des poids actuels
+  const normalizedCurrent = normalizeWeights(currentWeights);
 
-  // Construction des métriques brutes pour chaque gène
+  // Construction des métriques pour chaque gène
   const rawGeneMetrics: {
     key: AlgoKey;
     label: string;
@@ -276,47 +246,32 @@ export const runGenomicAudit = async (
     hitRate10: number;
     mrr: number;
     pearson: number;
-    aucMean: number;
     stability: number;
     totalHits: number;
     topRankedCount: number;
-    silenced: boolean;
   }[] = [];
 
   validKeys.forEach((key) => {
-    const silenced = key === AlgoKey.MACHINE_TRANSFER && !hasMachine;
     const stats = geneStats[key];
     const samples = Math.max(1, stats.evalSamples);
-    const hitRate5 = silenced ? 0 : stats.hitsTop5 / (samples * 5);
-    const hitRate10 = silenced ? 0 : stats.hitsTop10 / (samples * 5);
-    const mrr = silenced ? 0 : stats.mrrSum / samples;
-    const pearson = silenced ? 0 : stats.corrSum / samples;
-    const aucMean = silenced ? 0.5 : stats.aucSum / samples;
+    const hitRate5 = stats.hitsTop5 / (samples * 5); // Proportion de gagnants capturés dans le top 5
+    const hitRate10 = stats.hitsTop10 / (samples * 5);
+    const mrr = stats.mrrSum / samples;
+    const pearson = stats.corrSum / samples;
 
-    // Stabilité (1 / (1 + CV)) sur l'historique par pas
+    // Stabilité (1 - Coeff de variation)
     const scores = stats.historyScores;
     const meanScore = scores.reduce((a, b) => a + b, 0) / (scores.length || 1);
     const variance = scores.reduce((a, b) => a + Math.pow(b - meanScore, 2), 0) / (scores.length || 1);
     const stdDev = Math.sqrt(variance);
     const cv = meanScore > 0 ? stdDev / meanScore : 1.0;
-    const stability = silenced ? 0 : Math.max(0.0, Math.min(1.0, 1.0 / (1.0 + cv)));
+    const stability = Math.max(0.0, Math.min(1.0, 1.0 / (1.0 + cv)));
 
-    // Efficacité multi-critères sans constante arbitraire : combinaison géométrico-linéaire calibrée sur H0 (AUC=0.5, hitRate=5/90)
-    const aucGain = 0.5 + 0.5 * Math.tanh((aucMean - 0.5) * Math.sqrt(samples * 12));
-    const hitLift = 0.5 + 0.5 * Math.tanh((hitRate5 / (5.0 / 90.0) - 1.0));
-    const mrrLift = 0.5 + 0.5 * Math.tanh((mrr / (5.0 / 90.0) - 1.0));
-    const pearsonNorm = 0.5 * (pearson + 1.0);
-    const rawEfficiency = silenced
-      ? 0
-      : Math.pow(
-          Math.max(1e-6, aucGain) *
-          Math.max(1e-6, hitLift) *
-          Math.max(1e-6, mrrLift) *
-          Math.max(1e-6, pearsonNorm) *
-          Math.max(1e-6, stability),
-          1.0 / 5.0
-        );
+    // Efficacité combinée continue (Zero nombre magique, pondérée par corrélation, MRR et hit-rate)
+    const normalizedPearson = 0.5 * (pearson + 1.0); // Ramené dans [0, 1]
+    const rawEfficiency = (hitRate5 * 0.40) + (mrr * 0.30) + (normalizedPearson * 0.20) + (stability * 0.10);
 
+    // Détermination de la catégorie
     let category = "Fréquence & Markov";
     if ([AlgoKey.SPECTRAL, AlgoKey.FRACTAL, AlgoKey.TEMPORAL, AlgoKey.SHADOW_PROBABILITY, AlgoKey.ISOLATION_ANOMALY].includes(key)) {
       category = "Physique & Signal";
@@ -332,72 +287,56 @@ export const runGenomicAudit = async (
       key,
       label: LABELS_MAP[key] || key,
       category,
-      currentWeight: silenced ? 0 : (normalizedCurrent[key] ?? (1.0 / numAlgos)),
+      currentWeight: normalizedCurrent[key] || (1.0 / numAlgos),
       rawEfficiency,
       hitRate5,
       hitRate10,
       mrr,
       pearson,
-      aucMean,
       stability,
-      totalHits: silenced ? 0 : stats.hitsTop5,
-      topRankedCount: silenced ? 0 : stats.topRankedCount,
-      silenced,
+      totalHits: stats.hitsTop5,
+      topRankedCount: stats.topRankedCount,
     });
   });
 
-  // Calcul du vecteur de poids optimal recommandé via Softmax adaptatif sur les gènes actifs
-  const activeMetrics = rawGeneMetrics.filter((g) => !g.silenced);
-  const activeCount = Math.max(1, activeMetrics.length);
-  const meanEff = activeMetrics.reduce((a, b) => a + b.rawEfficiency, 0) / activeCount;
+  // Calcul du vecteur de poids optimal recommandé via Softmax adaptatif
+  const meanEff = rawGeneMetrics.reduce((a, b) => a + b.rawEfficiency, 0) / numAlgos;
   const stdEff = Math.sqrt(
-    activeMetrics.reduce((a, b) => a + Math.pow(b.rawEfficiency - meanEff, 2), 0) / activeCount
+    rawGeneMetrics.reduce((a, b) => a + Math.pow(b.rawEfficiency - meanEff, 2), 0) / numAlgos
   ) || Number.EPSILON;
 
-  // Température continue dérivée de la dispersion relative et de la racine de la dimension du simplexe
-  const cvEff = meanEff > 1e-9 ? stdEff / meanEff : 1.0;
-  const temperature = Math.max(1.0 / Math.sqrt(activeCount), Math.min(Math.sqrt(activeCount), 1.0 / Math.max(1e-3, cvEff)));
+  // Calcul des scores exponentiels Softmax avec température continue dérivée de la variance
+  const temperature = Math.max(0.2, Math.min(1.5, stdEff * 3.0));
   const expScores: Record<string, number> = {};
   let sumExp = 0;
 
   rawGeneMetrics.forEach((g) => {
-    if (g.silenced) {
-      expScores[g.key] = 0;
-      return;
-    }
     const z = (g.rawEfficiency - meanEff) / (stdEff * temperature);
-    const expVal = Math.exp(Math.max(-Math.sqrt(activeCount), Math.min(Math.sqrt(activeCount), z)));
+    const expVal = Math.exp(Math.max(-4.0, Math.min(4.0, z)));
     expScores[g.key] = expVal;
     sumExp += expVal;
   });
 
   const rawRecommendedWeights: Record<string, number> = {};
   rawGeneMetrics.forEach((g) => {
-    rawRecommendedWeights[g.key] = g.silenced || sumExp <= 0 ? 0 : expScores[g.key] / sumExp;
+    rawRecommendedWeights[g.key] = expScores[g.key] / sumExp;
   });
 
   const recommendedWeights = normalizeWeights(rawRecommendedWeights as AlgoWeights);
 
-  // Dispersion empirique des deltas pour détecter surpondération/sous-pondération sans constante magique
-  const deltas = rawGeneMetrics.filter(g => !g.silenced).map(g => g.currentWeight - (recommendedWeights[g.key] || 0));
-  const deltaStd = Math.sqrt(
-    deltas.reduce((a, d) => a + d * d, 0) / Math.max(1, deltas.length)
-  );
-  const weightThreshold = Math.max(1.0 / (activeCount * Math.sqrt(activeCount)), deltaStd);
-
   // Construction finale des gènes audités
   const allGenes: GeneAuditMetric[] = rawGeneMetrics.map((g) => {
-    const recWeight = g.silenced ? 0 : (recommendedWeights[g.key] || (1.0 / activeCount));
+    const recWeight = recommendedWeights[g.key] || (1.0 / numAlgos);
     const delta = g.currentWeight - recWeight;
 
+    // Seuil de statut continu basé sur l'écart-type des poids
+    const weightThreshold = (1.0 / numAlgos) * 0.25;
     let status: 'underweighted' | 'overweighted' | 'optimal' = 'optimal';
-    if (!g.silenced) {
-      if (delta < -weightThreshold) status = 'underweighted';
-      else if (delta > weightThreshold) status = 'overweighted';
-    }
+    if (delta < -weightThreshold) status = 'underweighted';
+    else if (delta > weightThreshold) status = 'overweighted';
 
-    // Score de résonance sur [0, 100] issu directement de rawEfficiency ∈ [0, 1]
-    const resonanceScore = g.silenced ? 0 : Math.min(100, Math.max(0, Math.round(g.rawEfficiency * 100)));
+    // Score de résonance ramené sur [0, 100]
+    const resonanceScore = Math.min(100, Math.max(0, Math.round(g.rawEfficiency * 200)));
 
     return {
       key: g.key,

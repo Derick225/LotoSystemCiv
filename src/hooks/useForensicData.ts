@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useNexusStore } from '../store/useNexusStore';
 import { getPredictionHistoryAsync, linkPredictionToResult, findMatchingResultForPrediction } from '../services/predictionHistoryService';
 import { 
@@ -32,22 +32,10 @@ export const useForensicData = (drawName: string) => {
     const [platinumAudits, setPlatinumAudits] = useState<PlatinumAudit[]>([]);
     const [loading, setLoading] = useState(true);
     const [refreshKey, setRefreshKey] = useState(0);
-    const loadSeqRef = useRef(0);
-    const mountedRef = useRef(true);
-
-    useEffect(() => {
-        mountedRef.current = true;
-        return () => {
-            mountedRef.current = false;
-        };
-    }, []);
 
     const loadData = useCallback(async () => {
-        const reqSeq = ++loadSeqRef.current;
-        const isStale = () => !mountedRef.current || reqSeq !== loadSeqRef.current;
-
         if (!drawName) {
-            if (!isStale()) setLoading(false);
+            setLoading(false);
             return;
         }
         setLoading(true);
@@ -55,7 +43,6 @@ export const useForensicData = (drawName: string) => {
         try {
             // 1. Charger les rapports locaux
             let currentReports = await getLocalForensicReports();
-            if (isStale()) return;
             currentReports = currentReports.filter((r) => normalizeDrawStr(r.drawName) === normalizeDrawStr(drawName));
 
             // Charger depuis Cloud si possible
@@ -89,13 +76,11 @@ export const useForensicData = (drawName: string) => {
 
             const existingReportIds = new Set(currentReports.map((r) => r.predictionId));
             const dismissedPredictionIds = await getDismissedAutopsyPredictionIds();
-            if (isStale()) return;
 
             // 2. Identifier les prédictions sans rapport (et non expressément supprimées par l'utilisateur)
             const preds = await getPredictionHistoryAsync(drawName);
-            if (isStale()) return;
             const pending: PredictionHistoryItem[] = [];
-            const toAnalyze: { pred: PredictionHistoryItem; actual: any }[] = [];
+            const analysisPromises: Promise<ForensicReport | null>[] = [];
 
             // O(1) Lookups
             const historyById = new Map();
@@ -119,51 +104,44 @@ export const useForensicData = (drawName: string) => {
                 }
 
                 if (actual) {
-                    toAnalyze.push({ pred, actual });
+                    analysisPromises.push(
+                        performForensicAnalysis(
+                            drawName,
+                            actual.date,
+                            pred.prediction.suggestedNumbers,
+                            actual.gagnants,
+                            pred.prediction.breakdown,
+                            pred.id,
+                            actual.id,
+                            true, // Skip LLM for bulk syncs
+                            cleanHistory
+                        ).then(async (rep) => {
+                            await saveForensicReport(rep);
+                            if (!pred.drawResultId) {
+                                await linkPredictionToResult(pred.id, actual.id);
+                            }
+                            await reconcileDnaLogsWithDrawResult(drawName, actual, cleanHistory);
+                            return rep;
+                        }).catch((e) => {
+                            console.error("Failed to perform forensic analysis for", pred.id, e);
+                            return null;
+                        })
+                    );
                 } else {
                     pending.push(pred);
                 }
             }
 
-            // Traitement séquentiel borné avec yield vers la boucle d'événements pour éviter tout gel à l'ouverture de l'onglet
-            const MAX_AUTO_ANALYZE = 10;
-            const newReports: ForensicReport[] = [];
-            for (const { pred, actual } of toAnalyze.slice(0, MAX_AUTO_ANALYZE)) {
-                if (isStale()) return;
-                try {
-                    const rep = await performForensicAnalysis(
-                        drawName,
-                        actual.date,
-                        pred.prediction.suggestedNumbers,
-                        actual.gagnants,
-                        pred.prediction.breakdown,
-                        pred.id,
-                        actual.id,
-                        true, // Skip LLM for bulk syncs
-                        cleanHistory
-                    );
-                    if (isStale()) return;
-                    await saveForensicReport(rep);
-                    if (!pred.drawResultId) {
-                        await linkPredictionToResult(pred.id, actual.id);
-                    }
-                    await reconcileDnaLogsWithDrawResult(drawName, actual, cleanHistory);
-                    newReports.push(rep);
-                } catch (e) {
-                    console.error("Failed to perform forensic analysis for", pred.id, e);
+            if (analysisPromises.length > 0) {
+                const newReports = await Promise.all(analysisPromises);
+                const validNewReports = newReports.filter((r): r is ForensicReport => r !== null);
+                if (validNewReports.length > 0) {
+                    currentReports = [...currentReports, ...validNewReports];
                 }
-                // Laisser un tick de rendu UI entre chaque autopsie
-                await new Promise((r) => setTimeout(r, 0));
             }
-            if (newReports.length > 0) {
-                currentReports = [...currentReports, ...newReports];
-            }
-
-            if (isStale()) return;
 
             // 3. Charger le Platinum Audit
             const platHistory = await getPlatinumHistory(drawName);
-            if (isStale()) return;
             const audits: PlatinumAudit[] = [];
             
             (platHistory || []).forEach(pred => {
@@ -200,19 +178,14 @@ export const useForensicData = (drawName: string) => {
             });
             const uniqueSortedList = Array.from(uniqueSortedMap.values()).map(healForensicReport);
 
-            if (isStale()) return;
             setReports(uniqueSortedList);
             setPendingPredictions(pending);
             setPlatinumAudits(audits);
         } catch (error) {
-            if (!isStale()) {
-                console.error("Erreur chargement forensic", error);
-                showToast("Erreur lors du chargement des données Forensic", "error");
-            }
+            console.error("Erreur chargement forensic", error);
+            showToast("Erreur lors du chargement des données Forensic", "error");
         } finally {
-            if (!isStale()) {
-                setLoading(false);
-            }
+            setLoading(false);
         }
     }, [drawName, storeDrawName, history, showToast]);
 

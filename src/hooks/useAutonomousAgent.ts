@@ -79,16 +79,11 @@ export const useAutonomousAgent = () => {
             }
         };
 
-        let cycleInFlight = false;
-
         /**
          * Cœur de l'Auto-Tune : Passe par la passerelle d'optimisation unifiée
          * (Proof-Guard, déduplication stricte store + tirage/rapport, verrouillage prudence).
          */
         const performAutoTune = async (isForced = false) => {
-            if (!active || cycleInFlight) return;
-            cycleInFlight = true;
-            try {
             const { globalWeights, history, lastProcessedAutonomousDrawByDraw } = useNexusStore.getState();
             const cleanHistory = purifyHistoryForDraw(drawName, history || []);
 
@@ -99,7 +94,6 @@ export const useAutonomousAgent = () => {
 
             // Fetch récents forensic reports isolés sur le tirage actif
             const reports = await getLocalForensicReports();
-            if (!active) return;
             const currentDrawReports = reports.filter(r => r.drawName === drawName).slice(0, 3);
 
             if (currentDrawReports.length === 0) {
@@ -150,7 +144,6 @@ export const useAutonomousAgent = () => {
                             auditContext: `AutonomousAgent (activation=${(activationFactor * 100).toFixed(1)}%, drift=${driftScore.toFixed(1)})`,
                         }
                     );
-                    if (!active) return;
 
                     if (closedLoopResult.idempotentHit) {
                         logAction(
@@ -173,7 +166,6 @@ export const useAutonomousAgent = () => {
 
                     const targetWeights: AlgoWeights = closedLoopResult.optimizedWeights;
                     await updateGlobalWeights(targetWeights, drawName);
-                    if (!active) return;
 
                     const adnImpact = (Object.entries(targetWeights) as [string, number][])
                         .filter(([_, w]) => w > 0)
@@ -199,9 +191,6 @@ export const useAutonomousAgent = () => {
             } else {
                 persistProcessedDraw(stateSignature);
                 logAction(`Écoute spectrale active (Score: ${driftScore.toFixed(1)}). Stable.`, "SCAN");
-            }
-            } finally {
-                cycleInFlight = false;
             }
         };
 

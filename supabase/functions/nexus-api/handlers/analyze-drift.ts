@@ -1,7 +1,6 @@
 import { createClient } from 'supabase'
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts"
-import { CANONICAL_ALGO_KEYS, normalizeWeightsSimplex } from "../../_shared/forensic-learning-engine.ts"
 
 // Schéma de validation pour déclencher l'analyse de dérive
 const DriftAnalysisSchema = z.object({
@@ -9,7 +8,11 @@ const DriftAnalysisSchema = z.object({
     userId: z.string().uuid().optional() // Optionnel si on veut affiner par utilisateur (bien que les poids soient globaux par jeu)
 });
 
-const GENOME_KEYS = [...CANONICAL_ALGO_KEYS];
+const GENOME_KEYS = [
+    'frequency', 'gap', 'spectral', 'markov', 'bayes', 
+    'momentum', 'affinity', 'spatial', 'temporal',
+    'fractal'
+];
 
 export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === 'OPTIONS') {
@@ -124,31 +127,25 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
             const penalty = 1.0 - (0.25 * driftProbability);
             const boost = 1.0 + (0.30 * driftProbability);
             const fallbackWeight = 1.0 / GENOME_KEYS.length;
-            const forcedZeroKeys = new Set<string>();
-            if ((newWeights['machine_transfer'] ?? 0) <= 0) {
-                forcedZeroKeys.add('machine_transfer');
-            }
 
             newWeights['frequency'] = Math.max(Math.exp(-4.0), (newWeights['frequency'] || fallbackWeight) * penalty);
             newWeights['gap'] = Math.max(Math.exp(-4.0), (newWeights['gap'] || fallbackWeight) * penalty);
-
+            
             newWeights['momentum'] = Math.min(1.0, (newWeights['momentum'] || fallbackWeight) * boost);
-            newWeights['inter_monthly_resonance'] = Math.min(1.0, (newWeights['inter_monthly_resonance'] || fallbackWeight) * boost);
-            newWeights['spectral'] = Math.min(1.0, (newWeights['spectral'] || fallbackWeight) * (1.0 + 0.15 * driftProbability));
+            newWeights['wavelet'] = Math.min(1.0, (newWeights['wavelet'] || fallbackWeight) * boost);
 
-            // Remplir les 25 clés canoniques manquantes puis normaliser sur le simplexe L1
-            for (const key of GENOME_KEYS) {
-                if (forcedZeroKeys.has(key)) {
-                    newWeights[key] = 0;
-                } else if (newWeights[key] === undefined || !Number.isFinite(newWeights[key]) || newWeights[key] <= 0) {
-                    newWeights[key] = fallbackWeight;
-                }
+            // Normalisation des poids pour assurer un total logique
+            let sum = 0;
+            GENOME_KEYS.forEach(key => {
+                if (!newWeights[key]) newWeights[key] = fallbackWeight;
+                sum += newWeights[key];
+            });
+
+            if (sum > 0) {
+                GENOME_KEYS.forEach(key => {
+                    newWeights[key] = parseFloat((newWeights[key] / sum).toFixed(4));
+                });
             }
-            newWeights = normalizeWeightsSimplex(newWeights, { forcedZeroKeys });
-            for (const key of GENOME_KEYS) {
-                newWeights[key] = parseFloat((newWeights[key] ?? 0).toFixed(4));
-            }
-        }
 
             // 5. Sauvegarde des nouveaux Poids
             await supabase

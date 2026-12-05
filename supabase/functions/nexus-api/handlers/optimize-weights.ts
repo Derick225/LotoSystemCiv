@@ -1,11 +1,7 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { corsHeaders } from "../../_shared/cors.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
-import {
-  CANONICAL_ALGO_KEYS,
-  computeCanonicalTopologicalLoss,
-  reconstructDeterministicGeneScores,
-} from "../../_shared/forensic-learning-engine.ts";
+import { computeCanonicalTopologicalLoss } from "../../_shared/forensic-learning-engine.ts";
 
 export async function handleOptimizeWeights(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === "OPTIONS") {
@@ -81,7 +77,6 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
     }
 
     // Fetch current weights if not provided
-    const hasAnyMachine = history.some((d: any) => Array.isArray(d.machine) && d.machine.length > 0);
     let currentWeights = reqWeights;
     if (!currentWeights || Object.keys(currentWeights).length === 0) {
       const { data, error } = await supabase
@@ -89,22 +84,23 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
         .select('weights')
         .eq('draw_name', drawName)
         .maybeSingle();
-      if (!error && data && data.weights) {
+      if (!error && data) {
         currentWeights = data.weights;
       } else {
-        currentWeights = {};
+        const defaultAlgoKeys = ['frequency', 'gap', 'spectral', 'markov', 'bayes', 'momentum', 'affinity', 'spatial', 'temporal', 'fractal', 'machine_bias'];
+        currentWeights = defaultAlgoKeys.reduce((acc, k) => {
+          acc[k] = 1.0 / defaultAlgoKeys.length;
+          return acc;
+        }, {} as Record<string, number>);
       }
     }
-    const seededWeights: Record<string, number> = {};
-    const uniformW = 1.0 / CANONICAL_ALGO_KEYS.length;
-    for (const k of CANONICAL_ALGO_KEYS) {
-      if (!hasAnyMachine && k === 'machine_transfer') {
-        seededWeights[k] = 0;
-      } else {
-        seededWeights[k] = Number(currentWeights?.[k] ?? uniformW);
-      }
-    }
-    currentWeights = seededWeights;
+
+    // Heavy coordinate descent / genetic algorithm offloaded to Edge Worker
+    const getGridPos = (val: number) => {
+      const row = Math.floor((val - 1) / 10);
+      const col = (val - 1) % 10;
+      return { row, col };
+    };
 
     const getHurstExponent = (hist: any[]): number => {
       const limit = Math.min(hist.length, 50);
@@ -156,20 +152,75 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
     };
 
     const computeSignalMatrix = (context: any[]) => {
-      const geneScores = reconstructDeterministicGeneScores(
-        context.map((d) => ({
-          gagnants: d.gagnants || d.winners || [],
-          machine: d.machine || [],
-        })),
-        [...CANONICAL_ALGO_KEYS]
-      );
       const signalMatrix: Record<number, Record<string, number>> = {};
+      const totalDraws = context.length || 1;
+      const lastWinners = context[0]?.gagnants || context[0]?.winners || [];
+
       for (let i = 1; i <= 90; i++) {
-        const entry: Record<string, number> = {};
-        for (const k of CANONICAL_ALGO_KEYS) {
-          entry[k] = geneScores[k]?.[i - 1] ?? 0;
+        const freqCount = context.filter(d => (d.gagnants || d.winners || []).includes(i)).length;
+        const lastIdx = context.findIndex(d => (d.gagnants || d.winners || []).includes(i));
+        const gap = lastIdx === -1 ? 50 : lastIdx;
+        const wasInLastMachine = (context[0]?.machine || []).includes(i);
+
+        const freq = freqCount / totalDraws;
+        const gapDecay = Math.exp(-0.05 * gap);
+        const spectral = Math.abs(Math.cos(freqCount * 0.15 + gap * 0.25));
+
+        let transitionCount = 0;
+        lastWinners.forEach((lw: number) => {
+          for (let d = 1; d < context.length; d++) {
+            const winnersCur = context[d - 1]?.gagnants || context[d - 1]?.winners || [];
+            const winnersPrev = context[d]?.gagnants || context[d]?.winners || [];
+            if (winnersPrev.includes(lw) && winnersCur.includes(i)) {
+              transitionCount++;
+            }
+          }
+        });
+        const markov = transitionCount / totalDraws;
+
+        const bayes = freq * (1.0 / (1.0 + Math.abs(gap - (totalDraws / (freqCount || 1)))));
+        const momentum = context.slice(0, 5).filter(d => (d.gagnants || d.winners || []).includes(i)).length / 5.0;
+
+        let minGridDist = 99.0;
+        const posI = getGridPos(i);
+        lastWinners.forEach((lw: number) => {
+          const posLW = getGridPos(lw);
+          const dist = Math.sqrt(Math.pow(posI.row - posLW.row, 2) + Math.pow(posI.col - posLW.col, 2));
+          if (dist < minGridDist) minGridDist = dist;
+        });
+        const spatial = Math.exp(-0.5 * minGridDist);
+
+        const occurrenceIndices: number[] = [];
+        context.forEach((d, index) => {
+          const winners = d.gagnants || d.winners || [];
+          if (winners.includes(i)) {
+            occurrenceIndices.push(index);
+          }
+        });
+        let avgCycle = 0;
+        if (occurrenceIndices.length > 1) {
+          let sumDiffs = 0;
+          for (let o = 0; o < occurrenceIndices.length - 1; o++) {
+            sumDiffs += (occurrenceIndices[o + 1] - occurrenceIndices[o]);
+          }
+          avgCycle = sumDiffs / (occurrenceIndices.length - 1);
         }
-        signalMatrix[i] = entry;
+        const cycleDev = avgCycle > 0 ? (gap % avgCycle) : gap;
+        const temporal = Math.exp(-0.2 * cycleDev);
+
+        signalMatrix[i] = {
+          frequency: freq,
+          gap: gapDecay,
+          spectral,
+          markov,
+          bayes,
+          momentum,
+          affinity: freq * (1 - gapDecay),
+          spatial,
+          temporal,
+          fractal: Math.exp(-Math.abs(freq - 0.05)),
+          machine_bias: wasInLastMachine ? 1.0 : 0.0
+        };
       }
       return signalMatrix;
     };
@@ -177,15 +228,11 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
     const normalizeWeights = (w: Record<string, number>): Record<string, number> => {
       const res: Record<string, number> = {};
       let total = 0;
-      for (const k of CANONICAL_ALGO_KEYS) {
-        if (!hasAnyMachine && k === 'machine_transfer') {
-          res[k] = 0;
-        } else {
-          res[k] = Math.max(0.001, Number(w[k] ?? 0));
-          total += res[k];
-        }
+      for (const k of Object.keys(w)) {
+        res[k] = Math.max(0.001, Number(w[k]));
+        total += res[k];
       }
-      for (const k of CANONICAL_ALGO_KEYS) {
+      for (const k of Object.keys(res)) {
         res[k] = res[k] / (total || 1.0);
       }
       return res;

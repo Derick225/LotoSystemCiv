@@ -568,7 +568,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
                 { id: "PANORAMA", label: "Panoramique", icon: Sparkles },
                 { id: "RADAR", label: "Radar 3D", icon: Radio },
                 { id: "SIEVE", label: "Tamis 1-90", icon: Filter },
-                { id: "GENOME_TABLE", label: `${ACTIVE_ALGO_COUNT} Gènes`, icon: Layers },
+                { id: "GENOME_TABLE", label: "22 Gènes", icon: Layers },
               ].map((tab) => {
                 const Icon = tab.icon;
                 return (
@@ -654,7 +654,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
               <span className="text-xs text-slate-500 font-normal"> / 100</span>
             </div>
             <span className="text-[9px] text-slate-400 block">
-              Concordance des {ACTIVE_ALGO_COUNT} gènes
+              Concordance des 22 gènes
             </span>
           </div>
           <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden">
@@ -1239,7 +1239,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
         </div>
       )}
 
-      {/* VUE 3 : TABLEAU COMPLET DES GÈNES ALGORITHMIQUES */}
+      {/* VUE 3 : TABLEAU COMPLET DES 22 GÈNES ALGORITHMIQUES */}
       {(viewMode === "PANORAMA" || viewMode === "GENOME_TABLE") &&
         auditReport && (
           <div className="space-y-4 bg-slate-900/70 p-6 md:p-8 rounded-3xl border border-slate-800 shadow-xl">
@@ -1247,7 +1247,7 @@ export const UnifiedDnaSieveRadar: React.FC<{
               <div>
                 <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
                   <Layers size={16} className="text-indigo-400" />
-                  Cartographie Exhaustive des {ACTIVE_ALGO_COUNT} Gènes Algorithmiques
+                  Cartographie Exhaustive des 22 Gènes Algorithmiques
                 </h3>
                 <p className="text-[10px] text-slate-400 mt-0.5">
                   Analyse détaillée du Mean Reciprocal Rank (MRR) et de

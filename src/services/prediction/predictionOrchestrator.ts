@@ -1,8 +1,7 @@
 import { packHistory } from '../workers/zeroCopy';
 import { DrawResult, Prediction, AlgoWeights, SymbioticContext, ForensicReport, MarginalRuptureVector, ConformalRuptureMeta } from "../../types";
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, classifyAlgoChannelType, ScoreBreakdown, MACRO_FAMILY_DEFINITIONS, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
-import { getChromosomalArm, CANONICAL_LABELS_MAP } from "../../shared/algorithmRegistry";
-import { getAlgoWeights, normalizeWeights, computeChronologicalAlgoReinforcement, adjustWeightsForRegime, evaluateAlgoEmpiricalProof, computeEmpiricalBayesProofCredibility, type AlgoProofMetric } from "./weightsManager";
+import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, classifyAlgoChannelType, ScoreBreakdown } from "../../shared/prediction.types";
+import { getAlgoWeights, normalizeWeights, computeChronologicalAlgoReinforcement } from "./weightsManager";
 import { extractFeatures, ExtractedFeatures } from "./featureExtractor";
 import { calculateScores, applyPCADenoising, ScoredNumber } from "./scoringEngine";
 import {
@@ -16,8 +15,7 @@ import { driftDetector } from "./conceptDriftDetector";
 import { generateEmpiricalCalibration } from "./ticketAnalysisService";
 import { PredictiveHyperparameters, getTunedHyperparameters } from "./hyperParameterTuner";
 import { logger } from "../../utils/logger";
-import { EnhancedMetrics, GenomicRuntimeContext } from "./metrics.types";
-import type { EpistaticCoupling } from "./dnaGeneSequenceService";
+import { EnhancedMetrics } from "./metrics.types";
 import { initializeLcgForDraw } from "../../utils/mathUtils";
 import { detectGameRegime, calculateThermodynamicRegime, calculateShannonEntropy, calculateStatisticalBounds } from "../mathService";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
@@ -210,49 +208,6 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
   );
 };
 
-const synthesizeCausalEpistaticCouplings = (
-  proofMap: Partial<Record<string, AlgoProofMetric>> | undefined,
-  hasMachine: boolean
-): EpistaticCoupling[] => {
-  if (!proofMap) return [];
-  const rankedProven = (Object.values(AlgoKey) as AlgoKey[])
-    .filter(
-      (k) =>
-        !RETIRED_ALGO_WEIGHT_KEYS.has(k) &&
-        (hasMachine || k !== AlgoKey.MACHINE_TRANSFER) &&
-        proofMap[k] !== undefined
-    )
-    .map((k) => ({
-      key: k,
-      cred: computeEmpiricalBayesProofCredibility(proofMap[k]),
-      arm: getChromosomalArm(k),
-    }))
-    .filter((entry) => entry.cred > 1e-6)
-    .sort((a, b) => b.cred - a.cred || a.key.localeCompare(b.key))
-    .slice(0, 10);
-
-  const couplings: EpistaticCoupling[] = [];
-  for (let i = 0; i < rankedProven.length; i++) {
-    for (let j = i + 1; j < rankedProven.length; j++) {
-      const a = rankedProven[i];
-      const b = rankedProven[j];
-      if (a.arm === b.arm) continue;
-      const strength = Number((Math.sqrt(a.cred * b.cred) * Math.SQRT1_2).toFixed(4));
-      if (strength <= 1e-6) continue;
-      couplings.push({
-        geneA: a.key,
-        geneB: b.key,
-        labelA: CANONICAL_LABELS_MAP[a.key] || a.key,
-        labelB: CANONICAL_LABELS_MAP[b.key] || b.key,
-        couplingStrength: strength,
-        classification: 'SYNERGISTIC_AMPLIFIER',
-        evidenceSources: 1,
-      });
-    }
-  }
-  return couplings;
-};
-
 /**
  * Pipeline local simplifié (Scénario de secours extrême)
  */
@@ -262,43 +217,15 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
   await yieldToUi();
   initializeLcgForDraw(context.drawName);
 
-  const subHistory = context.history.slice(0, context.validTemporalDepth);
-  const hasMachine = drawHasMachineNumbers(context.drawName, subHistory);
-  const rawWeights = { ...(context.weightsToUse || (await getAlgoWeights(context.drawName))) };
-  if (!hasMachine) {
-    (rawWeights as Record<string, number>)[AlgoKey.MACHINE_TRANSFER] = 0;
-  }
-  const weights = normalizeWeights(rawWeights);
+  const weights = normalizeWeights(context.weightsToUse || (await getAlgoWeights(context.drawName)));
 
   context.onProgress?.(30, "Calcul des métriques essentielles...");
   await yieldToUi();
+  const subHistory = context.history.slice(0, context.validTemporalDepth);
   const statisticalBounds = calculateStatisticalBounds(subHistory);
-  let resolvedProofMap = context.metrics?.proofMap;
-  if (!resolvedProofMap && subHistory.length >= 12) {
-    try {
-      resolvedProofMap = evaluateAlgoEmpiricalProof(context.drawName, subHistory);
-    } catch {
-      resolvedProofMap = undefined;
-    }
-  }
-  const existingGenomic = context.metrics?.genomicContext;
-  const resolvedGenomicContext: GenomicRuntimeContext = existingGenomic
-    ? {
-        ...existingGenomic,
-        epistaticCouplings:
-          existingGenomic.epistaticCouplings && existingGenomic.epistaticCouplings.length > 0
-            ? existingGenomic.epistaticCouplings
-            : synthesizeCausalEpistaticCouplings(resolvedProofMap, hasMachine),
-      }
-    : {
-        inoculationMode: 'AUTO_PROOF_GUARD',
-        epistaticCouplings: synthesizeCausalEpistaticCouplings(resolvedProofMap, hasMachine),
-      };
   
   const advancedMetrics: EnhancedMetrics = {
     statisticalBounds,
-    proofMap: resolvedProofMap,
-    genomicContext: resolvedGenomicContext,
     frequencies: subHistory.reduce((acc, draw) => {
       draw.gagnants.forEach(num => {
         acc[num] = (acc[num] || 0) + 1;
@@ -317,9 +244,7 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     features,
     weights,
     advancedMetrics,
-    subHistory,
-    0.90,
-    context.drawName
+    subHistory
   );
 
   context.onProgress?.(85, "Profilage de l'ADN Algorithmique (gènes purs)...");
@@ -351,7 +276,6 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
 
 export const resolvePredictionWeights = async (context: PredictionRuntimeContext): Promise<AlgoWeights> => {
   const boundedHistory = context.history.slice(0, context.validTemporalDepth);
-  const hasMachine = drawHasMachineNumbers(context.drawName, boundedHistory);
   // 1. Poids de base (soit forcés, soit entraînés pour ce tirage, soit égaux par défaut)
   const initialWeights = context.weightsToUse || (await getAlgoWeights(context.drawName));
 
@@ -373,30 +297,6 @@ export const resolvePredictionWeights = async (context: PredictionRuntimeContext
       currentEntropy,
       undefined,
       context.useSpatioTemporalHawkes
-    );
-  }
-
-  // 3a. Régulation thermodynamique conditionnée par la preuve empirique Empirical-Bayes OOS
-  let proofMap = context.metrics?.proofMap as Partial<Record<AlgoKey, AlgoProofMetric>> | undefined;
-  if (!proofMap && boundedHistory.length >= 12) {
-    try {
-      proofMap = evaluateAlgoEmpiricalProof(context.drawName, boundedHistory);
-    } catch {
-      proofMap = undefined;
-    }
-  }
-  const proofStrengthMap: Record<string, number> = {};
-  if (proofMap) {
-    (Object.keys(proofMap) as AlgoKey[]).forEach((k) => {
-      proofStrengthMap[k] = computeEmpiricalBayesProofCredibility(proofMap![k]);
-    });
-  }
-  if (boundedHistory.length >= 5) {
-    const regimeInfo = detectGameRegime(boundedHistory);
-    weights = adjustWeightsForRegime(
-      weights,
-      regimeInfo,
-      Object.keys(proofStrengthMap).length > 0 ? proofStrengthMap : undefined
     );
   }
 
@@ -429,36 +329,8 @@ export const resolvePredictionWeights = async (context: PredictionRuntimeContext
     weights = blended;
   }
 
-  // 3ter. Ancrage continu de l'inoculation génomique utilisateur (presets, gènes & codons sélectionnés)
-  const genomicCtx = context.metrics?.genomicContext;
-  if (genomicCtx?.inoculatedWeights && genomicCtx.inoculationMode !== 'AUTO_PROOF_GUARD') {
-    const normalizedLive = normalizeWeights(weights);
-    const sanitizedInoc = { ...genomicCtx.inoculatedWeights };
-    if (!hasMachine) {
-      (sanitizedInoc as Record<string, number>)[AlgoKey.MACHINE_TRANSFER] = 0.0;
-    }
-    RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
-      (sanitizedInoc as Record<string, number>)[rk] = 0.0;
-    });
-    const normalizedInoc = normalizeWeights(sanitizedInoc);
-    const selectedSet = new Set<AlgoKey>(genomicCtx.selectedGeneKeys || []);
-    const activeDim = Math.max(
-      1,
-      Object.values(normalizedInoc).filter((v) => (Number(v) || 0) > 0).length
-    );
-    const selGain = 1.0 + 1.0 / Math.sqrt(activeDim);
-    const alphaInoc = Math.SQRT1_2;
-    const anchored = { ...normalizedLive } as AlgoWeights;
-    (Object.keys(normalizedLive) as AlgoKey[]).forEach((k) => {
-      const wLive = Number((normalizedLive as Record<string, number>)[k]) || 0;
-      const wInoc = Number((normalizedInoc as Record<string, number>)[k]) || 0;
-      const blendedW = (1.0 - alphaInoc) * wLive + alphaInoc * wInoc;
-      (anchored as Record<string, number>)[k] = selectedSet.has(k) ? blendedW * selGain : blendedW;
-    });
-    weights = anchored;
-  }
-
   // 4. Règle d'or : Les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"
+  const hasMachine = drawHasMachineNumbers(context.drawName, boundedHistory);
   if (!hasMachine) {
     (weights as any)[AlgoKey.MACHINE_TRANSFER] = 0.0;
   }
@@ -468,46 +340,13 @@ export const resolvePredictionWeights = async (context: PredictionRuntimeContext
 
 export const computeAdvancedMetricsBundle = async (context: PredictionRuntimeContext): Promise<EnhancedMetrics> => {
   const hyperparams = await getTunedHyperparameters(context.drawName);
-  const boundedHistory = context.history.slice(0, context.validTemporalDepth);
-  const baseMetrics = await computeAdvancedMetrics(
-    boundedHistory,
+  return await computeAdvancedMetrics(
+    context.history.slice(0, context.validTemporalDepth),
     context.drawName,
     { hawkesDecay: hyperparams.hawkesDecay, gapVelocityWeight: hyperparams.gapVelocityWeight },
     context.useSpatioTemporalHawkes,
     context.metrics
   );
-
-  let resolvedProofMap = (baseMetrics.proofMap || context.metrics?.proofMap) as
-    | Partial<Record<AlgoKey | string, AlgoProofMetric>>
-    | undefined;
-  if (!resolvedProofMap && boundedHistory.length >= 12) {
-    try {
-      resolvedProofMap = evaluateAlgoEmpiricalProof(context.drawName, boundedHistory);
-    } catch {
-      resolvedProofMap = undefined;
-    }
-  }
-
-  const hasMachine = drawHasMachineNumbers(context.drawName, boundedHistory);
-  const existingGenomic = context.metrics?.genomicContext || baseMetrics.genomicContext;
-  const resolvedGenomicContext: GenomicRuntimeContext = existingGenomic
-    ? {
-        ...existingGenomic,
-        epistaticCouplings:
-          existingGenomic.epistaticCouplings && existingGenomic.epistaticCouplings.length > 0
-            ? existingGenomic.epistaticCouplings
-            : synthesizeCausalEpistaticCouplings(resolvedProofMap, hasMachine),
-      }
-    : {
-        inoculationMode: 'AUTO_PROOF_GUARD',
-        epistaticCouplings: synthesizeCausalEpistaticCouplings(resolvedProofMap, hasMachine),
-      };
-
-  return {
-    ...baseMetrics,
-    proofMap: resolvedProofMap,
-    genomicContext: resolvedGenomicContext,
-  };
 };
 
 export const extractPredictionFeatures = async (context: PredictionRuntimeContext) => {
@@ -671,10 +510,19 @@ export const applyPredictionDnaSieve = (
   const sieveIntensitySNR = parseFloat((10.0 + 90.0 * (logisticSnr - 0.5) * 2.0).toFixed(1));
   const retentionRatePct = parseFloat(((elitesCount / 90) * 100).toFixed(1));
 
-  // Dérivation vectorielle des 6 macro-familles pour le Radar Algorithmique (25 canaux canoniques)
+  // Dérivation vectorielle des 6 macro-familles pour le Radar Algorithmique
+  const macroFamilyDefinitions = [
+    { key: 'FREQ_MARKOV', name: 'Fréquence & Markov', algos: ['frequency', 'markov', 'affinity', 'cohort'] },
+    { key: 'GAPS_CADENCE', name: 'Écarts & Cadences', algos: ['gaps', 'gap_sequence', 'gap_cadence', 'gap_trend', 'gap_band_sequence'] },
+    { key: 'TEMPORAL_HAWKES', name: 'Temporel & Hawkes', algos: ['temporal', 'inter_monthly_resonance', 'isolation_anomaly', 'cross_entropy'] },
+    { key: 'SPECTRAL_FOURIER', name: 'Spectral & Harmonique', algos: ['spectral'] },
+    { key: 'SPATIAL_FRACTAL', name: 'Spatial & Fractal', algos: ['spatial', 'fractal'] },
+    { key: 'MACHINE_BAYES', name: 'Machine & Bayes', algos: ['machine_transfer', 'bayes', 'shadow_probability', 'consecutive'] }
+  ];
+
   const totalWeightsSum = Object.values(weights).reduce((acc, v) => acc + (typeof v === 'number' ? v : 0), 0) || 1.0;
 
-  const macroFamilies = MACRO_FAMILY_DEFINITIONS.map(fam => {
+  const macroFamilies = macroFamilyDefinitions.map(fam => {
     let famWeightSum = 0;
     fam.algos.forEach(algo => {
       famWeightSum += (weights as Record<string, number>)[algo] || 0;
@@ -1067,11 +915,7 @@ export const generateMasterPrediction = async (
   const familyId = family ? family.id : "isolated";
   const engineType = context.useCloudEngine ? "cloud" : "oracle_base";
   const resolvedStrategy = context.predictionStrategy ?? 'optimal_selection';
-  const gCtx = context.metrics?.genomicContext;
-  const genomicSig = gCtx
-    ? `${gCtx.inoculationMode}_${gCtx.activePresetId || 'none'}_${(gCtx.selectedGeneKeys || []).slice().sort().join(',')}_${(gCtx.selectedCodonIds || []).slice().sort().join(',')}_${gCtx.sequenceSignature || ''}`
-    : 'std';
-  const keyParams = `${engineType}_strat_${resolvedStrategy}_fam_${familyId}_${context.history.length}_${context.contentHash}_w_${weightsHash}_gen_${genomicSig}_adv_${context.adversarialMode}_outsider_${context.forcedOutsiderCount ?? "none"}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}`;
+  const keyParams = `${engineType}_strat_${resolvedStrategy}_fam_${familyId}_${context.history.length}_${context.contentHash}_w_${weightsHash}_adv_${context.adversarialMode}_outsider_${context.forcedOutsiderCount ?? "none"}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}`;
   const cacheKey = globalCache.generateKey('prediction', context.drawName, keyParams);
 
   return globalCache.getOrCompute(

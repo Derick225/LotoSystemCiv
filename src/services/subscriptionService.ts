@@ -135,77 +135,31 @@ export const subscribeToSubscriptionUpdates = (userId: string, onUpdate: (sub: S
     return () => { supabase.removeChannel(channel); };
 };
 
-export interface MobileMoneyPaymentResult {
-    success: boolean;
-    message: string;
-    paymentUrl?: string;
-    transactionId?: string;
-}
-
-export const processMobileMoneyPayment = async (
-    userId: string,
-    provider: MobileMoneyProvider
-): Promise<MobileMoneyPaymentResult> => {
-    if (!userId || !userId.trim()) {
-        return { success: false, message: "Identifiant utilisateur requis pour le paiement." };
-    }
-
+export const processMobileMoneyPayment = async (userId: string, provider: MobileMoneyProvider): Promise<boolean> => {
     const providerValidation = MobileMoneyProviderSchema.safeParse(provider);
     if (!providerValidation.success) {
         console.error("Fournisseur Mobile Money non valide :", provider);
-        return { success: false, message: "Fournisseur Mobile Money non supporté." };
+        return false;
     }
 
-    if (!isSupabaseConfigured()) {
-        return {
-            success: false,
-            message: "Paiement indisponible hors ligne : connexion serveur requise."
-        };
-    }
-
-    try {
-        const rawResponse = await apiClient.post<unknown>('init-payment', {
-            userId: userId.trim(),
-            amount: SUBSCRIPTION_COST,
-            provider: providerValidation.data
-        });
-
-        const parsedResponse = InitPaymentResponseSchema.safeParse(rawResponse);
-        if (!parsedResponse.success || !parsedResponse.data.payment_url) {
-            return {
-                success: false,
-                message: parsedResponse.success && parsedResponse.data.message
-                    ? parsedResponse.data.message
-                    : "La passerelle n'a pas fourni d'URL de paiement valide."
-            };
-        }
-
-        const paymentUrl = parsedResponse.data.payment_url;
-        let parsedUrl: URL;
+    // 1. Try Backend Edge Function (Preferred for Security)
+    if (isSupabaseConfigured()) {
         try {
-            parsedUrl = new URL(paymentUrl);
-        } catch {
-            return { success: false, message: "URL de redirection de paiement invalide." };
-        }
+            const rawResponse = await apiClient.post<unknown>('init-payment', {
+                userId,
+                amount: SUBSCRIPTION_COST,
+                provider: providerValidation.data
+            });
 
-        if (parsedUrl.protocol !== 'https:') {
-            return { success: false, message: "URL de redirection de paiement non sécurisée (HTTPS requis)." };
+            const parsedResponse = InitPaymentResponseSchema.safeParse(rawResponse);
+            if (parsedResponse.success && parsedResponse.data.payment_url) {
+                window.location.href = parsedResponse.data.payment_url;
+                return true;
+            }
+        } catch (e: unknown) {
+            console.warn("Backend payment init failed, falling back to Client SDK:", e);
         }
-
-        if (typeof window !== 'undefined' && window.location && typeof window.location.assign === 'function') {
-            window.location.assign(paymentUrl);
-        }
-
-        return {
-            success: true,
-            message: "Redirection vers la passerelle de paiement sécurisée...",
-            paymentUrl,
-            transactionId: parsedResponse.data.transaction_id
-        };
-    } catch (e: unknown) {
-        const message = e instanceof Error && e.message
-            ? e.message
-            : "Impossible d'initialiser le paiement Mobile Money.";
-        return { success: false, message };
     }
+    console.error("Configuration de paiement manquante (Pas de backend ni de clés API).");
+    return false;
 };

@@ -7,23 +7,7 @@ import { logger } from '../../utils/logger';
 import { drawHasMachineNumbers, getMirrorNumber, getComplement90, getDrawNetworkId, normalizeDrawName } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { algorithmRegistry, type AlgorithmContext } from './algorithmRegistry';
-import { calculateStatisticalBounds, calculateVolatility } from '../mathService';
-import {
-  calculatePoissonScores,
-  calculateBayesianScore,
-  calculateTemporalScores,
-  calculateDigitalRootAnalysis,
-  calculateResistanceScores,
-  calculateGapVelocityScores,
-  calculateLeaderSuccession,
-  calculateAiIntuition,
-  calculateFractalResonance,
-  calculateSpatialHotSpots,
-  calculateCoOccurrenceScores,
-  calculateAnomalyScores,
-  calculateHawkesExcitation,
-  calculateTopologicalLyapunov,
-} from '../advancedMathService';
+import { calculateStatisticalBounds } from '../mathService';
 import { LCG } from '../../utils/mathUtils';
 import { deriveSeedFromHistory } from '../../utils/deterministicSeed';
 
@@ -447,40 +431,12 @@ export const evaluateAlgoEmpiricalProof = (
       }
     }
 
-    const hasMachineStep = drawHasMachineNumbers(drawName, subHistory);
     const machineScores = new Float32Array(91);
-    if (hasMachineStep) {
-      const prevMachine = subHistory[0]?.machine || [];
-      const prevMachSet = new Set(prevMachine.filter(n => n >= 1 && n <= 90));
-      const machCarryCounts = new Float64Array(91);
-      const machOccCounts = new Float64Array(91);
-      const machWinPairs = new Int32Array(91 * 91);
-      const machHistoryLimit = Math.min(subT - 1, 60);
-      for (let s = 0; s < machHistoryLimit; s++) {
-        const nextWins = subHistory[s]?.gagnants || [];
-        const prevMach = subHistory[s + 1]?.machine || [];
-        const winSet = new Set(nextWins.filter(n => n >= 1 && n <= 90));
-        for (const m of prevMach) {
-          if (m < 1 || m > 90) continue;
-          machOccCounts[m] += 1;
-          if (winSet.has(m)) machCarryCounts[m] += 1;
-          for (const w of winSet) {
-            machWinPairs[m * 91 + w] += 1;
-          }
-        }
-      }
-      const p0 = 5.0 / 90.0;
-      const alphaSmooth = 90.0 / 5.0;
-      for (let n = 1; n <= 90; n++) {
-        let liftLogSum = prevMachSet.has(n)
-          ? Math.log(Math.max(1e-4, ((machCarryCounts[n] + alphaSmooth * p0) / (machOccCounts[n] + alphaSmooth)) / p0))
-          : 0;
-        for (const m of prevMachSet) {
-          const pCond = (machWinPairs[m * 91 + n] + alphaSmooth * p0) / (machOccCounts[m] + alphaSmooth);
-          liftLogSum += Math.log(Math.max(1e-4, pCond / p0));
-        }
-        machineScores[n] = prevMachSet.size > 0 ? 100.0 / (1.0 + Math.exp(-liftLogSum)) : 0;
-      }
+    const prevMachine = subHistory[0]?.machine || [];
+    if (Array.isArray(prevMachine) && prevMachine.length > 0) {
+      prevMachine.forEach(m => {
+        if (m >= 1 && m <= 90) machineScores[m] += 1.0;
+      });
     }
 
     const affinityMap: Float32Array[] = Array.from({ length: 91 }, () => new Float32Array(91));
@@ -514,129 +470,33 @@ export const evaluateAlgoEmpiricalProof = (
       }
     }
 
-    // Résonance intra-historique causale adaptative (sans aucune fuite temporelle future)
     const interDrawScores = new Float32Array(91);
     if (lastWinners.length > 0) {
-      const lastSet = new Set(lastWinners.filter(n => n >= 1 && n <= 90));
-      let carryHits = 0;
-      let mirrorHits = 0;
-      let compHits = 0;
-      const transLimit = Math.min(subT - 1, 60);
-      for (let s = 0; s < transLimit; s++) {
-        const curr = subHistory[s]?.gagnants || [];
-        const prev = subHistory[s + 1]?.gagnants || [];
-        const prevSet = new Set(prev);
-        for (const c of curr) {
-          if (prevSet.has(c)) carryHits++;
-          if (prevSet.has(getMirrorNumber(c))) mirrorHits++;
-          if (prevSet.has(getComplement90(c))) compHits++;
+      lastWinners.forEach(n => {
+        if (n >= 1 && n <= 90) {
+          interDrawScores[n] += 1.8;
+          const mir = getMirrorNumber(n);
+          if (mir !== n && mir >= 1 && mir <= 90) interDrawScores[mir] += 1.1;
+          const comp = getComplement90(n);
+          if (comp !== n && comp >= 1 && comp <= 90) interDrawScores[comp] += 1.0;
         }
-      }
-      const totalRelTrials = Math.max(1, transLimit * 5);
-      const p0 = 5.0 / 90.0;
-      const carryLift = Math.max(0.25, ((carryHits + 1) / (totalRelTrials + 18)) / p0);
-      const mirrorLift = Math.max(0.25, ((mirrorHits + 1) / (totalRelTrials + 18)) / p0);
-      const compLift = Math.max(0.25, ((compHits + 1) / (totalRelTrials + 18)) / p0);
-      for (let n = 1; n <= 90; n++) {
-        let s = p0;
-        if (lastSet.has(n)) s += p0 * carryLift;
-        if (lastSet.has(getMirrorNumber(n))) s += p0 * mirrorLift;
-        if (lastSet.has(getComplement90(n))) s += p0 * compLift;
-        if (markovTrans[n] > 0) s += p0 * Math.tanh(markovTrans[n] / Math.max(1, subT * p0));
-        interDrawScores[n] = s;
-      }
+      });
     }
 
-    // Métriques spectrales, ondelettes de Ricker & exposants fractals R/S rapides et strictement causaux
-    const specWindow = Math.min(subT, 45);
-    const spectralPeriods = [3, 5, 7, 9, 12, 18];
     const spectralEnergies: Array<{ number: number; energy: number }> = [];
-    const waveletEnergies: Array<{ number: number; energy: number }> = [];
-    const fractalMetrics: Array<{ number: number; hurst: number }> = [];
-
-    const occurrenceSeries = new Uint8Array(91 * specWindow);
-    for (let s = 0; s < specWindow; s++) {
-      const g = subHistory[s]?.gagnants || [];
-      for (const n of g) {
-        if (n >= 1 && n <= 90) occurrenceSeries[n * specWindow + s] = 1;
-      }
-    }
-
+    const harmonicOmega = (2 * Math.PI) / Math.max(4, Math.floor(subT / 3));
     for (let n = 1; n <= 90; n++) {
-      const offset = n * specWindow;
-      let specPowerSum = 0;
-      for (const period of spectralPeriods) {
-        if (period > specWindow) continue;
-        const omega = (2.0 * Math.PI) / period;
-        let re = 0;
-        let im = 0;
-        for (let s = 0; s < specWindow; s++) {
-          const val = occurrenceSeries[offset + s] ? 1.0 : -5.0 / 85.0;
-          re += val * Math.cos(omega * s);
-          im += val * Math.sin(omega * s);
-        }
-        specPowerSum += Math.sqrt(re * re + im * im);
-      }
-      spectralEnergies.push({ number: n, energy: specPowerSum });
-
-      // Ricker multi-échelle sur les deux cycles naturels (T0/2=9, T0=18)
-      let wavEnergy = 0;
-      for (const scale of [4.5, 9.0, 18.0]) {
-        let sumW = 0;
-        for (let s = 0; s < specWindow; s++) {
-          if (!occurrenceSeries[offset + s]) continue;
-          const u = s / scale;
-          const u2 = u * u;
-          sumW += (1.0 - 2.0 * u2) * Math.exp(-u2);
-        }
-        wavEnergy += sumW * sumW;
-      }
-      waveletEnergies.push({ number: n, energy: Math.sqrt(wavEnergy) });
-
-      // Exposant de Hurst rapide R/S sur série binaire de longueur specWindow
-      let hurstEst = 0.5;
-      if (specWindow >= 12) {
-        let meanBin = 0;
-        for (let s = 0; s < specWindow; s++) meanBin += occurrenceSeries[offset + s];
-        meanBin /= specWindow;
-        let cumDev = 0;
-        let maxCum = -Infinity;
-        let minCum = Infinity;
-        let varBin = 0;
-        for (let s = 0; s < specWindow; s++) {
-          const d = occurrenceSeries[offset + s] - meanBin;
-          cumDev += d;
-          if (cumDev > maxCum) maxCum = cumDev;
-          if (cumDev < minCum) minCum = cumDev;
-          varBin += d * d;
-        }
-        const stdBin = Math.sqrt(varBin / specWindow);
-        const rangeBin = maxCum - minCum;
-        if (stdBin > 1e-9 && rangeBin > 0) {
-          hurstEst = Math.max(0.05, Math.min(0.95, Math.log(rangeBin / stdBin) / Math.log(specWindow * 0.5)));
+      let re = 0, im = 0;
+      for (let s = 0; s < Math.min(subT, 30); s++) {
+        if (subHistory[s]?.gagnants?.includes(n)) {
+          re += Math.cos(harmonicOmega * s);
+          im += Math.sin(harmonicOmega * s);
         }
       }
-      fractalMetrics.push({ number: n, hurst: hurstEst });
+      spectralEnergies.push({ number: n, energy: Math.sqrt(re * re + im * im) });
     }
 
-    const boundedSub = subHistory.slice(0, Math.min(subT, 60));
     const bounds = calculateStatisticalBounds(subHistory);
-    const hurstStep = bounds.hurstExponent ?? 0.5;
-    const poissonScores = calculatePoissonScores(boundedSub);
-    const bayesScores = calculateBayesianScore(boundedSub);
-    const temporalScores = calculateTemporalScores(boundedSub, hurstStep);
-    const digitalRootScores = calculateDigitalRootAnalysis(boundedSub, hurstStep);
-    const resistanceScores = calculateResistanceScores(boundedSub, hurstStep);
-    const gapVelocityScores = calculateGapVelocityScores(boundedSub, hurstStep);
-    const leaderSuccessionScores = calculateLeaderSuccession(boundedSub, hurstStep);
-    const aiIntuitionScores = calculateAiIntuition(boundedSub, { spectral: spectralEnergies });
-    const fractalResonanceScores = calculateFractalResonance(boundedSub, hurstStep);
-    const spatialHotSpots = calculateSpatialHotSpots(boundedSub, hurstStep);
-    const symbioticClusterScores = calculateCoOccurrenceScores(boundedSub, hurstStep);
-    const anomalyScores = calculateAnomalyScores(boundedSub, hurstStep);
-    const hawkesExcitationScores = calculateHawkesExcitation(boundedSub);
-    const topologicalLyapunovScores = calculateTopologicalLyapunov(boundedSub, Math.min(30, boundedSub.length));
-    const volatilityStep = calculateVolatility(boundedSub);
 
     const stepContext: AlgorithmContext = {
       features: {
@@ -652,25 +512,10 @@ export const evaluateAlgoEmpiricalProof = (
       },
       advancedMetrics: {
         spectral: spectralEnergies,
-        wavelet: waveletEnergies,
-        fractal: fractalMetrics,
-        poisson: poissonScores,
-        bayes: bayesScores,
-        temporal: temporalScores,
-        aiIntuition: aiIntuitionScores,
-        digitalRoot: digitalRootScores,
-        resistance: resistanceScores,
-        gapVelocity: gapVelocityScores,
-        leaderSuccession: leaderSuccessionScores,
-        fractalResonance: fractalResonanceScores,
-        spatial: spatialHotSpots,
-        symbioticClusters: symbioticClusterScores,
-        anomaly: anomalyScores,
-        anomalyDetection: anomalyScores,
-        hawkesExcitation: hawkesExcitationScores,
-        topologicalLyapunov: topologicalLyapunovScores,
-        volatility: volatilityStep,
+        spatial: lastWinners,
         proximityDiagnostic: {},
+        volatility: {},
+        digitalRoot: {},
         harmonicTension: {},
         drift: {},
       } as any,
@@ -756,32 +601,7 @@ export const evaluateAlgoEmpiricalProof = (
     const t = trials[k] || 0;
     const h = hits[k] || 0;
     const rate = t > 0 ? h / t : baselineRate;
-    // Correction continue d'autocorrélation sérielle de Bartlett / Newey-West sur les pas chevauchants
-    const diffsK = stepAucDiffs[k];
-    let bartlettVif = 1.0;
-    if (diffsK.length >= 4) {
-      const meanDiff = diffsK.reduce((a, b) => a + b, 0) / diffsK.length;
-      let gamma0 = 0;
-      for (let idx = 0; idx < diffsK.length; idx++) {
-        const d = diffsK[idx] - meanDiff;
-        gamma0 += d * d;
-      }
-      if (gamma0 > 1e-18) {
-        const maxLag = Math.min(3, Math.floor(diffsK.length / 3));
-        let lagWeightedSum = 0;
-        for (let lag = 1; lag <= maxLag; lag++) {
-          let gammaL = 0;
-          for (let idx = lag; idx < diffsK.length; idx++) {
-            gammaL += (diffsK[idx] - meanDiff) * (diffsK[idx - lag] - meanDiff);
-          }
-          const rhoL = gammaL / gamma0;
-          const bartlettWeight = 1.0 - lag / (maxLag + 1.0);
-          lagWeightedSum += bartlettWeight * Math.max(0, rhoL);
-        }
-        bartlettVif = Math.max(1.0, 1.0 + 2.0 * lagWeightedSum);
-      }
-    }
-    const varTotal = aucVarSum[k] * bartlettVif;
+    const varTotal = aucVarSum[k];
     const tested = t > 0 && varTotal > 1e-14 && aucWeightSum[k] > 0;
     const stdErrAuc = tested ? Math.sqrt(varTotal) : 1.0;
     const aucMean = tested ? 0.5 + aucWeightedDiffSum[k] / aucWeightSum[k] : 0.5;

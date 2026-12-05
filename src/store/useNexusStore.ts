@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { persist, createJSONStorage } from "zustand/middleware";
-import { useShallow } from "zustand/react/shallow";
 import { idbStorage } from "./idbStorage";
 import {
   AlgoWeights,
@@ -17,9 +16,6 @@ import {
   NumberRegularity,
   SymbioticContext,
   NeuralFeedbackLog,
-  ActiveGenomicProfile,
-  GenomicInoculationMode,
-  GenomicPresetId,
 } from "../types";
 import { getNextScheduledDraw, fetchResults, syncHistoryToRustStore } from "../services/lotteryService";
 import { normalizeDrawName } from "../constants";
@@ -28,14 +24,8 @@ import {
   saveAlgoWeights,
   normalizeWeights,
 } from "../services/prediction/weightsManager";
-import { AlgoKey, EmpiricalCalibration } from "../shared/prediction.types";
+import { EmpiricalCalibration } from "../shared/prediction.types";
 import type { TransitionScope } from "../services/interDrawTransitionMatrix";
-import {
-  applyGenomicInoculation,
-  buildBaselineGenomicProfile,
-  detectAndSynthesizeGenomicProfile,
-} from "../services/prediction/genomicPipelineService";
-import { purifyHistoryForDraw } from "../utils/arrayUtils";
 
 interface NexusState {
   // UI State
@@ -92,11 +82,6 @@ interface NexusState {
   empiricalCalibration: EmpiricalCalibration | null;
   loading: boolean;
 
-  // Genomic & DNA Proof-Guard State (strictly isolated per draw key)
-  genomicProfilesByDraw: Record<string, ActiveGenomicProfile>;
-  genomicLoadingByDraw: Record<string, boolean>;
-  genomicRefreshToken: number;
-
   // Actions
   setDrawName: (name: string) => void;
   setInspectingNumber: (num: number | null) => void;
@@ -143,27 +128,7 @@ interface NexusState {
   refresh: () => Promise<void>;
   resetInfrastructure: () => void;
   initialize: () => void;
-
-  // Genomic Pipeline Actions
-  refreshGenomicProfile: (
-    targetDrawName?: string,
-    options?: { applyWeightsThroughProofGuard?: boolean; force?: boolean },
-  ) => Promise<ActiveGenomicProfile | null>;
-  inoculateGenomicProfile: (options: {
-    drawName?: string;
-    mode: GenomicInoculationMode;
-    presetId?: GenomicPresetId;
-    selectedGeneKeys?: AlgoKey[];
-    selectedCodonIds?: string[];
-    persistToGlobalWeights?: boolean;
-  }) => ActiveGenomicProfile | null;
-  resetGenomicProfileToAuto: (targetDrawName?: string) => ActiveGenomicProfile | null;
-  applyProvenGenomicWeightsToEngine: (targetDrawName?: string) => Promise<void>;
 }
-
-let latestRefreshSeq = 0;
-let latestDrawWeightsSeq = 0;
-const genomicSeqByDraw: Record<string, number> = {};
 
 export const useNexusStore = create<NexusState>()(
   persist(
@@ -208,9 +173,6 @@ export const useNexusStore = create<NexusState>()(
       calibration: null,
       empiricalCalibration: null,
       loading: true,
-      genomicProfilesByDraw: {},
-      genomicLoadingByDraw: {},
-      genomicRefreshToken: 0,
 
       initialize: async () => {
         // Safety boot check
@@ -327,23 +289,17 @@ export const useNexusStore = create<NexusState>()(
         const predMismatched =
           Boolean(currentPred?.drawName) &&
           normalizeDrawName(currentPred!.drawName!) !== normalizeDrawName(name);
-        const reqSeq = ++latestDrawWeightsSeq;
         set({
           drawName: name,
           currentDrawName: name,
           ...(drawChanged || predMismatched ? { lastPrediction: null } : {}),
         });
         if (name) {
-          getAlgoWeights(name)
-            .then((weights) => {
-              if (
-                reqSeq === latestDrawWeightsSeq &&
-                normalizeDrawName(get().drawName) === normalizeDrawName(name)
-              ) {
-                set({ globalWeights: weights });
-              }
-            })
-            .catch(() => {});
+          getAlgoWeights(name).then((weights) => {
+            if (normalizeDrawName(get().drawName) === normalizeDrawName(name)) {
+              set({ globalWeights: weights });
+            }
+          }).catch(() => {});
         }
       },
       markAutonomousDrawProcessed: (name, signature) => {
@@ -367,82 +323,30 @@ export const useNexusStore = create<NexusState>()(
 
         if (lower === "flux" || lower === "history" || lower === "data") {
           targetMain = "Flux";
-        } else if (
-          lower === "genes" ||
-          lower === "gènes" ||
-          lower === "genomique" ||
-          lower === "genomic" ||
-          lower === "forensic" ||
-          lower === "audit" ||
-          lower === "autopsy" ||
-          lower === "dna" ||
-          lower === "dnahistory" ||
-          lower === "dna_history"
-        ) {
-          targetMain = "Genes";
-          if (!targetSub) {
-            if (lower === "dnahistory" || lower === "dna" || lower === "dna_history") {
-              targetSub = "history_dna";
-            } else if (lower === "autopsy") {
-              targetSub = "autopsy";
-            } else if (lower === "forensic" || lower === "audit") {
-              targetSub = "forensic";
-            } else if (lower === "genomique" || lower === "genomic") {
-              targetSub = "sequencer";
-            }
+        } else if (lower === "signaux" || lower === "signals" || lower === "ensemble" || lower === "stats") {
+          targetMain = "Signaux";
+          if (lower === "stats" && !targetSub) targetSub = "stats";
+        } else if (lower === "topologie" || lower === "topology" || lower === "geometry") {
+          targetMain = "Topologie";
+        } else if (lower === "combinations" || lower === "covering" || lower === "kernel") {
+          targetMain = "Topologie";
+          if (!targetSub) targetSub = lower === "kernel" ? "python" : "combinations";
+        } else if (lower === "oracle" || lower === "predictive" || lower === "prediction" || lower === "predictions" || lower === "inference") {
+          targetMain = "Oracle";
+          if ((lower === "prediction" || lower === "predictions" || lower === "inference") && !targetSub) {
+            targetSub = "prediction";
           }
-        } else if (
-          lower === "predictions" ||
-          lower === "prediction" ||
-          lower === "oracle" ||
-          lower === "predictive" ||
-          lower === "inference" ||
-          lower === "meta"
-        ) {
-          targetMain = "Predictions";
-          if (!targetSub) {
-            if (lower === "prediction" || lower === "predictions" || lower === "inference") {
-              targetSub = "prediction";
-            } else if (lower === "meta") {
-              targetSub = "meta";
-            }
-          }
-        } else if (
-          lower === "labo" ||
-          lower === "lab" ||
-          lower === "signaux" ||
-          lower === "signals" ||
-          lower === "ensemble" ||
-          lower === "stats" ||
-          lower === "topologie" ||
-          lower === "topology" ||
-          lower === "geometry" ||
-          lower === "combinations" ||
-          lower === "covering" ||
-          lower === "kernel" ||
-          lower === "simulation" ||
-          lower === "backtest" ||
-          lower === "replay" ||
-          lower === "forest" ||
-          lower === "decision_forest" ||
-          lower === "whatif" ||
-          lower === "interdraw" ||
-          lower === "weights_audit"
-        ) {
-          targetMain = "Labo";
-          if (!targetSub) {
-            if (lower === "stats") targetSub = "stats";
-            else if (lower === "combinations" || lower === "covering") targetSub = "combinations";
-            else if (lower === "kernel") targetSub = "python";
-            else if (lower === "replay") targetSub = "replay";
-            else if (lower === "simulation" || lower === "backtest") targetSub = "simulation";
-            else if (lower === "forest" || lower === "decision_forest") targetSub = "decision_forest";
-            else if (lower === "whatif") targetSub = "whatif";
-            else if (lower === "interdraw") targetSub = "interdraw";
-            else if (lower === "weights_audit") targetSub = "weights_audit";
-            else if (lower === "signaux" || lower === "signals" || lower === "ensemble") targetSub = "signals";
-            else if (lower === "topologie" || lower === "topology" || lower === "geometry") targetSub = "topology";
-          }
+        } else if (lower === "simulation" || lower === "backtest" || lower === "replay") {
+          targetMain = "Simulation";
+          if (lower === "replay" && !targetSub) targetSub = "replay";
+        } else if (lower === "forensic" || lower === "audit" || lower === "autopsy") {
+          targetMain = "Forensic";
+        } else if (lower === "genomique" || lower === "genomic") {
+          targetMain = "Forensic";
+          if (!targetSub) targetSub = "dna";
+        } else if (lower === "dnahistory" || lower === "dna" || lower === "dna_history") {
+          targetMain = "Forensic";
+          targetSub = "history_dna";
         } else if (lower === "admin") {
           targetMain = "admin";
           const subLower = (targetSub || "").trim().toLowerCase();
@@ -526,7 +430,6 @@ export const useNexusStore = create<NexusState>()(
       setLoading: (loading) => set({ loading }),
 
       refreshData: async (name, force) => {
-        const refreshSeq = ++latestRefreshSeq;
         const prevDraw = get().drawName;
         const currentPred = get().lastPrediction;
         const drawChanged = normalizeDrawName(name) !== normalizeDrawName(prevDraw);
@@ -541,12 +444,6 @@ export const useNexusStore = create<NexusState>()(
         });
         try {
           const { data } = await fetchResults(name, force);
-          if (
-            refreshSeq !== latestRefreshSeq ||
-            normalizeDrawName(get().drawName) !== normalizeDrawName(name)
-          ) {
-            return;
-          }
           const historyData = data || [];
           
           const counts: Record<number, number> = {};
@@ -583,25 +480,14 @@ export const useNexusStore = create<NexusState>()(
             gaps.push({ number: i, gap: gapLookup[i] });
           }
 
-          if (
-            refreshSeq !== latestRefreshSeq ||
-            normalizeDrawName(get().drawName) !== normalizeDrawName(name)
-          ) {
-            return;
-          }
-
           // Synchronisation immédiate zéro-copie avec le store natif Rust/WASM
           syncHistoryToRustStore(historyData, name);
 
           set({ history: historyData, stats, gaps });
         } catch (error) {
-          if (refreshSeq === latestRefreshSeq) {
-            console.error("Failed to refresh data:", error);
-          }
+          console.error("Failed to refresh data:", error);
         } finally {
-          if (refreshSeq === latestRefreshSeq) {
-            set({ loading: false });
-          }
+          set({ loading: false });
         }
       },
       updateGlobalWeights: async (weights, targetDrawName) => {
@@ -629,165 +515,6 @@ export const useNexusStore = create<NexusState>()(
             window.location.reload();
           });
         }
-      },
-
-      refreshGenomicProfile: async (targetDrawName, options) => {
-        const effectiveDraw = targetDrawName || get().drawName;
-        if (!effectiveDraw || effectiveDraw === "ALL") return null;
-        const drawKey = normalizeDrawName(effectiveDraw);
-        const seq = (genomicSeqByDraw[drawKey] || 0) + 1;
-        genomicSeqByDraw[drawKey] = seq;
-
-        const stateSnapshot = get();
-        const pureHistory = purifyHistoryForDraw(effectiveDraw, stateSnapshot.history || []);
-        const currentWeights =
-          Object.keys(stateSnapshot.globalWeights || {}).length > 0
-            ? stateSnapshot.globalWeights
-            : await getAlgoWeights(effectiveDraw).catch(() => ({} as AlgoWeights));
-
-        if (genomicSeqByDraw[drawKey] !== seq) return null;
-
-        // Instant synchronous baseline seed so UI never flickers blank
-        if (!get().genomicProfilesByDraw[drawKey]) {
-          const seed = buildBaselineGenomicProfile(effectiveDraw, pureHistory, currentWeights);
-          set((s) => ({
-            genomicProfilesByDraw: { ...s.genomicProfilesByDraw, [drawKey]: seed },
-          }));
-        }
-
-        set((s) => ({
-          genomicLoadingByDraw: { ...s.genomicLoadingByDraw, [drawKey]: true },
-        }));
-
-        try {
-          const profile = await detectAndSynthesizeGenomicProfile(
-            effectiveDraw,
-            pureHistory,
-            currentWeights,
-            {
-              applyWeightsThroughProofGuard: options?.applyWeightsThroughProofGuard,
-              shouldCancel: () => genomicSeqByDraw[drawKey] !== seq,
-            },
-          );
-
-          if (genomicSeqByDraw[drawKey] !== seq) return null;
-
-          // Preserve active manual inoculation if not explicitly resetting via applyWeightsThroughProofGuard
-          const existing = get().genomicProfilesByDraw[drawKey];
-          const finalProfile =
-            !options?.force &&
-            !options?.applyWeightsThroughProofGuard &&
-            existing &&
-            existing.inoculationMode !== "AUTO_PROOF_GUARD"
-              ? applyGenomicInoculation(profile, {
-                  mode: existing.inoculationMode,
-                  presetId: existing.activePresetId,
-                  selectedGeneKeys: existing.selectedGeneKeys,
-                  selectedCodonIds: existing.selectedCodonIds,
-                })
-              : profile;
-
-          set((s) => ({
-            genomicProfilesByDraw: { ...s.genomicProfilesByDraw, [drawKey]: finalProfile },
-            genomicLoadingByDraw: { ...s.genomicLoadingByDraw, [drawKey]: false },
-            genomicRefreshToken: s.genomicRefreshToken + 1,
-          }));
-
-          if (options?.applyWeightsThroughProofGuard) {
-            await get().updateGlobalWeights(finalProfile.appliedWeights, effectiveDraw);
-          }
-
-          return finalProfile;
-        } catch (err) {
-          console.warn("[GenomicPipeline] Profile detection fallback:", err);
-          if (genomicSeqByDraw[drawKey] === seq) {
-            set((s) => ({
-              genomicLoadingByDraw: { ...s.genomicLoadingByDraw, [drawKey]: false },
-            }));
-          }
-          return get().genomicProfilesByDraw[drawKey] ?? null;
-        }
-      },
-
-      inoculateGenomicProfile: (options) => {
-        const effectiveDraw = options.drawName || get().drawName;
-        if (!effectiveDraw || effectiveDraw === "ALL") return null;
-        const drawKey = normalizeDrawName(effectiveDraw);
-        const stateSnapshot = get();
-        const existing =
-          stateSnapshot.genomicProfilesByDraw[drawKey] ||
-          buildBaselineGenomicProfile(
-            effectiveDraw,
-            purifyHistoryForDraw(effectiveDraw, stateSnapshot.history || []),
-            stateSnapshot.globalWeights,
-          );
-
-        const modulated = applyGenomicInoculation(existing, {
-          mode: options.mode,
-          presetId: options.presetId,
-          selectedGeneKeys: options.selectedGeneKeys,
-          selectedCodonIds: options.selectedCodonIds,
-        });
-
-        set((s) => ({
-          genomicProfilesByDraw: { ...s.genomicProfilesByDraw, [drawKey]: modulated },
-          genomicRefreshToken: s.genomicRefreshToken + 1,
-          ...(normalizeDrawName(s.drawName) === drawKey
-            ? { globalWeights: modulated.appliedWeights }
-            : {}),
-        }));
-
-        if (options.persistToGlobalWeights !== false) {
-          saveAlgoWeights(effectiveDraw, modulated.appliedWeights).catch((err) => {
-            console.warn("Failed to persist inoculated genomic weights:", err);
-          });
-        }
-
-        return modulated;
-      },
-
-      resetGenomicProfileToAuto: (targetDrawName) => {
-        const effectiveDraw = targetDrawName || get().drawName;
-        if (!effectiveDraw || effectiveDraw === "ALL") return null;
-        const drawKey = normalizeDrawName(effectiveDraw);
-        const existing = get().genomicProfilesByDraw[drawKey];
-        if (!existing) return null;
-
-        const restored = applyGenomicInoculation(existing, {
-          mode: "AUTO_PROOF_GUARD",
-          presetId: "AUTO_OOS",
-          selectedGeneKeys: [],
-          selectedCodonIds: [],
-        });
-
-        set((s) => ({
-          genomicProfilesByDraw: { ...s.genomicProfilesByDraw, [drawKey]: restored },
-          genomicRefreshToken: s.genomicRefreshToken + 1,
-          ...(normalizeDrawName(s.drawName) === drawKey
-            ? { globalWeights: restored.appliedWeights }
-            : {}),
-        }));
-
-        saveAlgoWeights(effectiveDraw, restored.appliedWeights).catch((err) => {
-          console.warn("Failed to persist auto OOS genomic weights:", err);
-        });
-
-        return restored;
-      },
-
-      applyProvenGenomicWeightsToEngine: async (targetDrawName) => {
-        const effectiveDraw = targetDrawName || get().drawName;
-        if (!effectiveDraw || effectiveDraw === "ALL") return;
-        const drawKey = normalizeDrawName(effectiveDraw);
-        const profile = get().genomicProfilesByDraw[drawKey];
-        if (!profile) {
-          await get().refreshGenomicProfile(effectiveDraw, {
-            applyWeightsThroughProofGuard: true,
-            force: true,
-          });
-          return;
-        }
-        await get().updateGlobalWeights(profile.appliedWeights, effectiveDraw);
       },
     }),
     {
@@ -863,57 +590,37 @@ export const useNexusCalibration = () => useNexusStore((s) => s.calibration);
 export const useNexusEmpiricalCalibration = () => useNexusStore((s) => s.empiricalCalibration);
 export const useNexusLoading = () => useNexusStore((s) => s.loading);
 
-// Genomic selectors
-export const useNexusGenomicProfilesByDraw = () => useNexusStore((s) => s.genomicProfilesByDraw);
-export const useNexusActiveGenomicProfile = (drawName?: string) =>
-  useNexusStore((s) => {
-    const key = normalizeDrawName(drawName || s.drawName);
-    return key ? s.genomicProfilesByDraw[key] ?? null : null;
-  });
-export const useNexusGenomicLoadingForDraw = (drawName?: string) =>
-  useNexusStore((s) => {
-    const key = normalizeDrawName(drawName || s.drawName);
-    return key ? Boolean(s.genomicLoadingByDraw[key]) : false;
-  });
-export const useNexusGenomicRefreshToken = () => useNexusStore((s) => s.genomicRefreshToken);
-
 // Actions selectors
 export const useNexusActions = () =>
-  useNexusStore(
-    useShallow((s) => ({
-      setDrawName: s.setDrawName,
-      setInspectingNumber: s.setInspectingNumber,
-      setHoveredNumber: s.setHoveredNumber,
-      setFocusMode: s.setFocusMode,
-      navigateToModule: s.navigateToModule,
-      setGlobalWeights: s.setGlobalWeights,
-      setForensicOptimized: s.setForensicOptimized,
-      setAutonomousAgentActive: s.setAutonomousAgentActive,
-      markAutonomousDrawProcessed: s.markAutonomousDrawProcessed,
-      addAgentLog: s.addAgentLog,
-      addNeuralFeedbackLogs: s.addNeuralFeedbackLogs,
-      setVocalContext: s.setVocalContext,
-      setUseCloudEngine: s.setUseCloudEngine,
-      setUseSpatioTemporalHawkes: s.setUseSpatioTemporalHawkes,
-      setTemporalDepth: s.setTemporalDepth,
-      setInterDrawMatrixScope: s.setInterDrawMatrixScope,
-      setStrategicPosture: s.setStrategicPosture,
-      setForcedOutsiderCount: s.setForcedOutsiderCount,
-      setLastPrediction: s.setLastPrediction,
-      setSmartInsights: s.setSmartInsights,
-      setCalibration: s.setCalibration,
-      setEmpiricalCalibration: s.setEmpiricalCalibration,
-      setHistoryData: s.setHistoryData,
-      setAnalyticsData: s.setAnalyticsData,
-      setLoading: s.setLoading,
-      refreshData: s.refreshData,
-      updateGlobalWeights: s.updateGlobalWeights,
-      refresh: s.refresh,
-      resetInfrastructure: s.resetInfrastructure,
-      refreshGenomicProfile: s.refreshGenomicProfile,
-      inoculateGenomicProfile: s.inoculateGenomicProfile,
-      resetGenomicProfileToAuto: s.resetGenomicProfileToAuto,
-      applyProvenGenomicWeightsToEngine: s.applyProvenGenomicWeightsToEngine,
-    })),
-  );
+  useNexusStore((s) => ({
+    setDrawName: s.setDrawName,
+    setInspectingNumber: s.setInspectingNumber,
+    setHoveredNumber: s.setHoveredNumber,
+    setFocusMode: s.setFocusMode,
+    navigateToModule: s.navigateToModule,
+    setGlobalWeights: s.setGlobalWeights,
+    setForensicOptimized: s.setForensicOptimized,
+    setAutonomousAgentActive: s.setAutonomousAgentActive,
+    markAutonomousDrawProcessed: s.markAutonomousDrawProcessed,
+    addAgentLog: s.addAgentLog,
+    addNeuralFeedbackLogs: s.addNeuralFeedbackLogs,
+    setVocalContext: s.setVocalContext,
+    setUseCloudEngine: s.setUseCloudEngine,
+    setUseSpatioTemporalHawkes: s.setUseSpatioTemporalHawkes,
+    setTemporalDepth: s.setTemporalDepth,
+    setInterDrawMatrixScope: s.setInterDrawMatrixScope,
+    setStrategicPosture: s.setStrategicPosture,
+    setForcedOutsiderCount: s.setForcedOutsiderCount,
+    setLastPrediction: s.setLastPrediction,
+    setSmartInsights: s.setSmartInsights,
+    setCalibration: s.setCalibration,
+    setEmpiricalCalibration: s.setEmpiricalCalibration,
+    setHistoryData: s.setHistoryData,
+    setAnalyticsData: s.setAnalyticsData,
+    setLoading: s.setLoading,
+    refreshData: s.refreshData,
+    updateGlobalWeights: s.updateGlobalWeights,
+    refresh: s.refresh,
+    resetInfrastructure: s.resetInfrastructure,
+  }));
 

@@ -19,22 +19,22 @@ describe('CONTRAT NAVIGATION & ADAPTATION MOBILE ANDROID', () => {
     }
   });
 
-  it('verifie le bon routage vers les hubs majeurs via navigateToModule (Predictions, Labo, Genes, Flux)', () => {
+  it('verifie le bon routage vers les hubs majeurs via navigateToModule (Oracle, Foret, Forensic)', () => {
     const store = useNexusStore.getState();
 
-    // 1. Navigation vers Predictions
+    // 1. Navigation vers Oracle
     store.navigateToModule('Oracle', 'stacking');
-    expect(useNexusStore.getState().activeMainTab).toBe('Predictions');
+    expect(useNexusStore.getState().activeMainTab).toBe('Oracle');
     expect(useNexusStore.getState().activeSubTab).toBe('stacking');
 
-    // 2. Navigation vers Labo / Foret de Decision
+    // 2. Navigation vers Foret de Decision
     store.navigateToModule('Topologie', 'decision_forest');
-    expect(useNexusStore.getState().activeMainTab).toBe('Labo');
+    expect(useNexusStore.getState().activeMainTab).toBe('Topologie');
     expect(useNexusStore.getState().activeSubTab).toBe('decision_forest');
 
-    // 3. Navigation vers Genes / Autopsie ADN
+    // 3. Navigation vers Forensic Autopsie
     store.navigateToModule('Forensic', 'autopsy');
-    expect(useNexusStore.getState().activeMainTab).toBe('Genes');
+    expect(useNexusStore.getState().activeMainTab).toBe('Forensic');
     expect(useNexusStore.getState().activeSubTab).toBe('autopsy');
 
     // 4. Navigation vers Flux / Station

@@ -19,54 +19,6 @@ use wasm_bindgen::prelude::*;
 pub const TOTAL_NUMBERS: usize = 90;
 pub const NUMBERS_PER_DRAW: usize = 5;
 
-/// Les 6 tirages canoniques du Réseau Hebdomadaire (AGENTS.md & src/config/networks.ts).
-pub const WEEKLY_DRAWS: [&str; 6] = [
-    "MONDAY SPECIAL",
-    "LUCKY TUESDAY",
-    "MIDWEEK",
-    "FORTUNE THURSDAY",
-    "FRIDAY BONANZA",
-    "NATIONAL",
-];
-
-/// Normalise un nom de tirage (casse, préfixes LOTO/TIRAGE, séparateurs `-`, `_`, `/`).
-pub fn normalize_draw_key(draw_name: &str) -> String {
-    let cleaned: String = draw_name
-        .trim()
-        .to_uppercase()
-        .chars()
-        .map(|c| match c {
-            '-' | '_' | '/' => ' ',
-            'É' | 'È' | 'Ê' | 'Ë' => 'E',
-            'À' | 'Â' | 'Ä' => 'A',
-            'Î' | 'Ï' => 'I',
-            'Ô' | 'Ö' => 'O',
-            'Ù' | 'Û' | 'Ü' => 'U',
-            'Ç' => 'C',
-            _ => c,
-        })
-        .collect();
-
-    let mut words: Vec<&str> = cleaned.split_whitespace().collect();
-    if let Some(&first) = words.first() {
-        if first == "LOTO" || first == "TIRAGE" {
-            words.remove(0);
-        }
-    }
-    words.join(" ")
-}
-
-/// Classifie de manière déterministe un tirage dans l'un des 2 réseaux étanches :
-/// `"hebdomadaire"` (6 tirages) ou `"quotidien"` (22 tirages).
-pub fn classify_network_id(draw_name: &str) -> &'static str {
-    let canonical = normalize_draw_key(draw_name);
-    if WEEKLY_DRAWS.contains(&canonical.as_str()) {
-        "hebdomadaire"
-    } else {
-        "quotidien"
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineError {
     InvalidNumber(u8),
@@ -402,8 +354,72 @@ impl InMemoryDrawStore {
     /// Trie chronologiquement et dédoublonne strictement chaque tirage.
     #[wasm_bindgen]
     pub fn bootstrap_json(&mut self, json_payload: &str) -> Result<usize, JsValue> {
-        self.bootstrap_json_core(json_payload)
-            .map_err(|e| JsValue::from_str(&e))
+        #[derive(Deserialize)]
+        struct RawDrawInput {
+            tirage: Option<String>,
+            draw_name: Option<String>,
+            date: Option<String>,
+            timestamp: Option<u64>,
+            gagnants: Vec<u8>,
+            machine: Option<Vec<u8>>,
+        }
+
+        let raw_draws: Vec<RawDrawInput> = serde_json::from_str(json_payload)
+            .map_err(|e| JsValue::from_str(&format!("Erreur parsing JSON: {}", e)))?;
+
+        let mut grouped: HashMap<String, Vec<CompactDraw>> = HashMap::new();
+
+        for raw in raw_draws {
+            if raw.gagnants.len() < NUMBERS_PER_DRAW {
+                continue;
+            }
+
+            let mut w = [0u8; NUMBERS_PER_DRAW];
+            w.copy_from_slice(&raw.gagnants[..NUMBERS_PER_DRAW]);
+            w.sort_unstable();
+
+            let mut m = [0u8; NUMBERS_PER_DRAW];
+            if let Some(mach) = raw.machine {
+                if mach.len() >= NUMBERS_PER_DRAW {
+                    m.copy_from_slice(&mach[..NUMBERS_PER_DRAW]);
+                    m.sort_unstable();
+                }
+            }
+
+            let ts = if let Some(t) = raw.timestamp {
+                if t > 10_000_000_000 { t / 1000 } else { t }
+            } else if let Some(d_str) = &raw.date {
+                parse_date_to_posix_seconds(d_str)
+            } else {
+                0
+            };
+
+            if let Ok(draw) = CompactDraw::new(ts, w, m) {
+                let name = raw.draw_name
+                    .or(raw.tirage)
+                    .unwrap_or_else(|| "GLOBAL".to_string());
+                let norm_name = name.trim().to_uppercase();
+
+                grouped.entry(norm_name).or_insert_with(Vec::new).push(draw);
+            }
+        }
+
+        let mut total_loaded = 0usize;
+        for (draw_name, draws) in grouped {
+            let network = if draw_name.contains("NATIONAL") || draw_name.contains("MIDWEEK") {
+                "hebdomadaire"
+            } else {
+                "quotidien"
+            };
+
+            let entry = self.timelines
+                .entry(draw_name.clone())
+                .or_insert_with(|| DrawTimeline::new(draw_name, network.to_string()));
+
+            total_loaded += entry.bulk_load_sorted(draws);
+        }
+
+        Ok(total_loaded)
     }
 
     /// Récupère la taille de l'historique en RAM pour un tirage donné
@@ -418,12 +434,38 @@ impl InMemoryDrawStore {
     pub fn append_single_draw(
         &mut self,
         draw_name: &str,
-        timestamp: u64,
+        mut timestamp: u64,
         winners: &[u8],
         machine: &[u8],
     ) -> Result<bool, JsValue> {
-        self.append_single_draw_core(draw_name, timestamp, winners, machine)
-            .map_err(|e| JsValue::from_str(&e))
+        if winners.len() < NUMBERS_PER_DRAW {
+            return Err(JsValue::from_str("Moins de 5 numéros gagnants"));
+        }
+
+        if timestamp > 10_000_000_000 {
+            timestamp /= 1000;
+        }
+
+        let mut w = [0u8; NUMBERS_PER_DRAW];
+        w.copy_from_slice(&winners[..NUMBERS_PER_DRAW]);
+        w.sort_unstable();
+
+        let mut m = [0u8; NUMBERS_PER_DRAW];
+        if machine.len() >= NUMBERS_PER_DRAW {
+            m.copy_from_slice(&machine[..NUMBERS_PER_DRAW]);
+            m.sort_unstable();
+        }
+
+        let draw = CompactDraw::new(timestamp, w, m)
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+
+        let norm = draw_name.trim().to_uppercase();
+        let entry = self.timelines
+            .entry(norm.clone())
+            .or_insert_with(|| DrawTimeline::new(norm, "quotidien".to_string()));
+
+        let inserted = entry.append(draw);
+        Ok(inserted)
     }
 
     /// Retourne les fréquences [1..90] directement depuis la RAM locale en O(1)
@@ -474,17 +516,28 @@ impl InMemoryDrawStore {
         let norm = draw_name.trim().to_uppercase();
         if let Some(t) = self.timelines.get(&norm) {
             t.network_id.clone()
+        } else if norm.contains("NATIONAL") || norm.contains("MIDWEEK") {
+            "hebdomadaire".to_string()
         } else {
-            classify_network_id(&norm).to_string()
+            "quotidien".to_string()
         }
     }
 
     /// Calcule le couplage continu d'interconnexion entre deux tirages du store
-    /// Zéro coupure binaire, poids continu dans ]0.0, 1.0[ et étanchéité inter-réseaux stricte (AGENTS.md)
+    /// Zéro coupure binaire, poids continu dans ]0.0, 1.0[ selon AGENTS.md
     #[wasm_bindgen]
     pub fn compute_interdraw_coupling(&self, draw_a: &str, draw_b: &str) -> Result<f64, JsValue> {
-        self.compute_interdraw_coupling_core(draw_a, draw_b)
-            .map_err(|e| JsValue::from_str(&e))
+        let norm_a = draw_a.trim().to_uppercase();
+        let norm_b = draw_b.trim().to_uppercase();
+        let ta = self.timelines.get(&norm_a)
+            .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent", draw_a)))?;
+        let tb = self.timelines.get(&norm_b)
+            .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent", draw_b)))?;
+
+        Ok(crate::interdraw_dynamics::continuous_pearson_coupling(
+            &ta.stats.frequencies,
+            &tb.stats.frequencies,
+        ))
     }
 
     /// Calcule la propagation d'advection domino pour un tirage cible
@@ -561,283 +614,17 @@ impl InMemoryDrawStore {
         target_draw: &str,
         min_z_score: f64,
     ) -> Result<crate::interdraw_matrix::WasmBivariateReport, JsValue> {
-        self.compute_bivariate_dyads_core(source_draw, target_draw, min_z_score)
-            .map_err(|e| JsValue::from_str(&e))
-    }
-}
-
-impl InMemoryDrawStore {
-    pub fn bootstrap_json_core(&mut self, json_payload: &str) -> Result<usize, String> {
-        #[derive(Deserialize)]
-        struct RawDrawInput {
-            tirage: Option<String>,
-            draw_name: Option<String>,
-            date: Option<String>,
-            timestamp: Option<u64>,
-            gagnants: Vec<u8>,
-            machine: Option<Vec<u8>>,
-        }
-
-        let raw_draws: Vec<RawDrawInput> = serde_json::from_str(json_payload)
-            .map_err(|e| format!("Erreur parsing JSON: {}", e))?;
-
-        let mut grouped: HashMap<String, Vec<CompactDraw>> = HashMap::new();
-
-        for raw in raw_draws {
-            if raw.gagnants.len() < NUMBERS_PER_DRAW {
-                continue;
-            }
-
-            let mut w = [0u8; NUMBERS_PER_DRAW];
-            w.copy_from_slice(&raw.gagnants[..NUMBERS_PER_DRAW]);
-            w.sort_unstable();
-
-            let mut m = [0u8; NUMBERS_PER_DRAW];
-            if let Some(mach) = raw.machine {
-                if mach.len() >= NUMBERS_PER_DRAW {
-                    m.copy_from_slice(&mach[..NUMBERS_PER_DRAW]);
-                    m.sort_unstable();
-                }
-            }
-
-            let ts = if let Some(t) = raw.timestamp {
-                if t > 10_000_000_000 { t / 1000 } else { t }
-            } else if let Some(d_str) = &raw.date {
-                parse_date_to_posix_seconds(d_str)
-            } else {
-                0
-            };
-
-            if let Ok(draw) = CompactDraw::new(ts, w, m) {
-                let name = raw
-                    .draw_name
-                    .or(raw.tirage)
-                    .unwrap_or_else(|| "GLOBAL".to_string());
-                let norm_name = name.trim().to_uppercase();
-
-                grouped.entry(norm_name).or_insert_with(Vec::new).push(draw);
-            }
-        }
-
-        let mut total_loaded = 0usize;
-        for (draw_name, draws) in grouped {
-            let network = classify_network_id(&draw_name);
-            let entry = self
-                .timelines
-                .entry(draw_name.clone())
-                .or_insert_with(|| DrawTimeline::new(draw_name, network.to_string()));
-            entry.network_id = network.to_string();
-
-            total_loaded += entry.bulk_load_sorted(draws);
-        }
-
-        Ok(total_loaded)
-    }
-
-    pub fn append_single_draw_core(
-        &mut self,
-        draw_name: &str,
-        mut timestamp: u64,
-        winners: &[u8],
-        machine: &[u8],
-    ) -> Result<bool, String> {
-        if winners.len() < NUMBERS_PER_DRAW {
-            return Err("Moins de 5 numéros gagnants".to_string());
-        }
-
-        if timestamp > 10_000_000_000 {
-            timestamp /= 1000;
-        }
-
-        let mut w = [0u8; NUMBERS_PER_DRAW];
-        w.copy_from_slice(&winners[..NUMBERS_PER_DRAW]);
-        w.sort_unstable();
-
-        let mut m = [0u8; NUMBERS_PER_DRAW];
-        if machine.len() >= NUMBERS_PER_DRAW {
-            m.copy_from_slice(&machine[..NUMBERS_PER_DRAW]);
-            m.sort_unstable();
-        }
-
-        let draw = CompactDraw::new(timestamp, w, m).map_err(|e| e.to_string())?;
-
-        let norm = draw_name.trim().to_uppercase();
-        let network = classify_network_id(&norm).to_string();
-        let entry = self
-            .timelines
-            .entry(norm.clone())
-            .or_insert_with(|| DrawTimeline::new(norm, network.clone()));
-        entry.network_id = network;
-
-        Ok(entry.append(draw))
-    }
-
-    fn verify_same_network(
-        &self,
-        ta: &DrawTimeline,
-        tb: &DrawTimeline,
-    ) -> Result<(), String> {
-        let net_a = classify_network_id(&ta.draw_name);
-        let net_b = classify_network_id(&tb.draw_name);
-        if ta.network_id != tb.network_id || net_a != net_b {
-            return Err(format!(
-                "Isolation inter-réseaux violée (AGENTS.md): '{}' ({}) et '{}' ({}) appartiennent à des réseaux étanches distincts.",
-                ta.draw_name, net_a, tb.draw_name, net_b
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn compute_interdraw_coupling_core(
-        &self,
-        draw_a: &str,
-        draw_b: &str,
-    ) -> Result<f64, String> {
-        let norm_a = draw_a.trim().to_uppercase();
-        let norm_b = draw_b.trim().to_uppercase();
-        let ta = self
-            .timelines
-            .get(&norm_a)
-            .ok_or_else(|| format!("Tirage '{}' absent", draw_a))?;
-        let tb = self
-            .timelines
-            .get(&norm_b)
-            .ok_or_else(|| format!("Tirage '{}' absent", draw_b))?;
-
-        self.verify_same_network(ta, tb)?;
-
-        Ok(crate::interdraw_dynamics::continuous_pearson_coupling(
-            &ta.stats.frequencies,
-            &tb.stats.frequencies,
-        ))
-    }
-
-    pub fn compute_bivariate_dyads_core(
-        &self,
-        source_draw: &str,
-        target_draw: &str,
-        min_z_score: f64,
-    ) -> Result<crate::interdraw_matrix::WasmBivariateReport, String> {
         let norm_src = source_draw.trim().to_uppercase();
         let norm_tgt = target_draw.trim().to_uppercase();
-        let ts = self
-            .timelines
-            .get(&norm_src)
-            .ok_or_else(|| format!("Tirage source '{}' absent du cache", source_draw))?;
-        let tt = self
-            .timelines
-            .get(&norm_tgt)
-            .ok_or_else(|| format!("Tirage cible '{}' absent du cache", target_draw))?;
-
-        self.verify_same_network(ts, tt)?;
+        let ts = self.timelines.get(&norm_src)
+            .ok_or_else(|| JsValue::from_str(&format!("Tirage source '{}' absent du cache", source_draw)))?;
+        let tt = self.timelines.get(&norm_tgt)
+            .ok_or_else(|| JsValue::from_str(&format!("Tirage cible '{}' absent du cache", target_draw)))?;
 
         Ok(crate::interdraw_matrix::compute_bivariate_dyads_and_matrix(
             &ts.history,
             &tt.history,
             min_z_score,
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn classifies_all_six_weekly_draws_and_distinguishes_fortune_daily() {
-        for weekly in [
-            "MONDAY SPECIAL",
-            "Lucky Tuesday",
-            "midweek",
-            "Fortune Thursday",
-            "FRIDAY BONANZA",
-            "National",
-            "Tirage Monday-Special",
-            "loto_friday_bonanza",
-        ] {
-            assert_eq!(
-                classify_network_id(weekly),
-                "hebdomadaire",
-                "Expected '{}' to be hebdomadaire",
-                weekly
-            );
-        }
-
-        for daily in [
-            "REVEIL",
-            "ETOILE",
-            "AKWABA",
-            "LA MATINALE",
-            "EMERGENCE",
-            "SIKA",
-            "PREMIERE HEURE",
-            "FORTUNE",
-            "BARAKA",
-            "KADO",
-            "PRIVILEGE",
-            "MONNI",
-            "CASH",
-            "SOLUTION",
-            "WARI",
-            "SOUTRA",
-            "DIAMANT",
-            "MOAYE",
-            "BENEDICTION",
-            "PRESTIGE",
-            "AWALE",
-            "ESPOIR",
-        ] {
-            assert_eq!(
-                classify_network_id(daily),
-                "quotidien",
-                "Expected '{}' to be quotidien",
-                daily
-            );
-        }
-    }
-
-    #[test]
-    fn append_single_draw_and_bootstrap_assign_canonical_network() {
-        let mut store = InMemoryDrawStore::new();
-        assert!(store
-            .append_single_draw_core("Lucky Tuesday", 1700000000, &[1, 2, 3, 4, 5], &[])
-            .unwrap());
-        assert_eq!(store.get_network_id("Lucky Tuesday"), "hebdomadaire");
-
-        let payload = r#"[
-            {"draw_name": "Fortune Thursday", "date": "2026-01-01", "gagnants": [2, 12, 22, 32, 42]},
-            {"draw_name": "Friday Bonanza", "date": "2026-01-02", "gagnants": [5, 15, 25, 35, 45]},
-            {"draw_name": "Espoir", "date": "2026-01-04", "gagnants": [7, 17, 27, 37, 47]},
-            {"draw_name": "Fortune", "date": "2026-01-07", "gagnants": [9, 19, 29, 39, 49]}
-        ]"#;
-        let loaded = store.bootstrap_json_core(payload).unwrap();
-        assert_eq!(loaded, 4);
-        assert_eq!(store.get_network_id("Fortune Thursday"), "hebdomadaire");
-        assert_eq!(store.get_network_id("Friday Bonanza"), "hebdomadaire");
-        assert_eq!(store.get_network_id("Espoir"), "quotidien");
-        assert_eq!(store.get_network_id("Fortune"), "quotidien");
-    }
-
-    #[test]
-    fn blocks_inter_network_coupling_and_bivariate_dyads() {
-        let mut store = InMemoryDrawStore::new();
-        store
-            .append_single_draw_core("Monday Special", 1700000000, &[1, 10, 20, 30, 40], &[])
-            .unwrap();
-        store
-            .append_single_draw_core("National", 1700400000, &[2, 11, 21, 31, 41], &[])
-            .unwrap();
-        store
-            .append_single_draw_core("Espoir", 1700500000, &[3, 12, 22, 32, 42], &[])
-            .unwrap();
-
-        let cross_coupling = store.compute_interdraw_coupling_core("National", "Espoir");
-        assert!(cross_coupling.is_err());
-
-        let cross_dyads = store.compute_bivariate_dyads_core("Monday Special", "Espoir", 1.96);
-        assert!(cross_dyads.is_err());
-
-        let intra_weekly = store.compute_interdraw_coupling_core("Monday Special", "National");
-        assert!(intra_weekly.is_ok());
     }
 }

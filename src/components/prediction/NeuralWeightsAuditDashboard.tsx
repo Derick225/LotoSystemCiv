@@ -1,15 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useNexusStore } from "../../store/useNexusStore";
-import {
-  AlgoKey,
-  DEFAULT_ALGO_WEIGHTS,
-  RETIRED_ALGO_WEIGHT_KEYS,
-} from "../../shared/prediction.types";
-import {
-  CANONICAL_ALGO_DEFINITIONS,
-  type AuditLayerCategory,
-} from "../../shared/algorithmRegistry";
-import { LABELS_MAP } from "../../hooks/useAlgorithmSync";
+import { AlgoKey, DEFAULT_ALGO_WEIGHTS } from "../../shared/prediction.types";
 import {
   evaluateAlgoEmpiricalProof,
   computeChronologicalAlgoReinforcement,
@@ -22,6 +13,8 @@ import { drawHasMachineNumbers } from "../../constants";
 import { useToast } from "../ui/Toast";
 import { audioEngine } from "../../utils/audioEngine";
 import {
+  BrainCircuit,
+  Network,
   Sliders,
   RotateCcw,
   Check,
@@ -29,9 +22,18 @@ import {
   Lock,
   Unlock,
   AlertTriangle,
+  Info,
+  ShieldCheck,
+  TrendingUp,
+  Activity,
+  Layers,
+  Zap,
+  Flame,
+  FileSpreadsheet,
   X,
   Sparkles,
-  FileText,
+  BarChart2,
+  FileText
 } from "lucide-react";
 
 interface NeuralWeightsAuditDashboardProps {
@@ -40,33 +42,261 @@ interface NeuralWeightsAuditDashboardProps {
   isModal?: boolean;
 }
 
-export interface AuditLayerMeta {
+interface LayerMeta {
   key: AlgoKey;
   label: string;
-  category: AuditLayerCategory;
+  category: "temp_freq" | "gaps_cadence" | "markov_point" | "chaos_bayes" | "transient_machine";
   categoryLabel: string;
   description: string;
   formula: string;
+  iconName: string;
 }
 
-export const ALGO_REGISTRY: AuditLayerMeta[] = CANONICAL_ALGO_DEFINITIONS
-  .filter((def) => !RETIRED_ALGO_WEIGHT_KEYS.has(def.key))
-  .map((def) => ({
-    key: def.key,
-    label: def.label,
-    category: def.auditLayer,
-    categoryLabel: def.auditLayerLabel,
-    description: def.description,
-    formula: def.formula,
-  }));
+const ALGO_REGISTRY: LayerMeta[] = [
+  // 1. Temporelle & Fréquence
+  {
+    key: AlgoKey.FREQUENCY,
+    label: "Fréquence Laplacienne",
+    category: "temp_freq",
+    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
+    description: "Distribution de fréquence historique régularisée par lissage bayésien de Laplace.",
+    formula: "P(n) = (Count(n) + 1) / (N + 90)",
+    iconName: "BarChart2",
+  },
+  {
+    key: AlgoKey.TEMPORAL,
+    label: "Mémoire Temporelle (LSTM-like)",
+    category: "temp_freq",
+    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
+    description: "Modélisation de la dynamique court/moyen terme par amortissement exponentiel.",
+    formula: "M_t = lambda * M_{t-1} + (1-lambda) * X_t",
+    iconName: "Activity",
+  },
+  {
+    key: AlgoKey.SPECTRAL,
+    label: "Analyse Spectrale FFT",
+    category: "temp_freq",
+    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
+    description: "Détection des périodicités latentes et résonances cycliques dans le domaine fréquentiel.",
+    formula: "X(k) = sum(x_n * exp(-i 2pi k n / N))",
+    iconName: "Activity",
+  },
+  {
+    key: AlgoKey.INTER_MONTHLY_RESONANCE,
+    label: "Résonance Calendaire & Mois",
+    category: "temp_freq",
+    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
+    description: "Corrélations synchrones sur cycles calendaires et jours de tirage fixes.",
+    formula: "R_cal = <X_t, X_{t - T_cal}>",
+    iconName: "Activity",
+  },
 
-// Comptages dérivés du registre actif (jamais codés en dur : ils suivent le registre).
-const CATEGORY_COUNTS: Record<AuditLayerMeta["category"], number> = ALGO_REGISTRY.reduce(
+  // 2. Gaps & Cadences
+  {
+    key: AlgoKey.GAPS,
+    label: "Théorie des Écarts (Gaps)",
+    category: "gaps_cadence",
+    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
+    description: "Tension stochastique accumulée par l'absence temporelle et réversion à la moyenne.",
+    formula: "Ecart_t(n) = t - last_seen(n)",
+    iconName: "Layers",
+  },
+  {
+    key: AlgoKey.GAP_CADENCE,
+    label: "Cadence Périodique d'Écarts",
+    category: "gaps_cadence",
+    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
+    description: "Identification de la fréquence de sortie récurrente d'un numéro selon son espérance propre.",
+    formula: "Cadence(n) = mean(Delta Gap_n) / std(Delta Gap_n)",
+    iconName: "Layers",
+  },
+  {
+    key: AlgoKey.GAP_PATTERN,
+    label: "Patterns Récurrents d'Écarts",
+    category: "gaps_cadence",
+    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
+    description: "Reconnaissance de motifs d'écarts successifs [g_{t-2}, g_{t-1}, g_t].",
+    formula: "Dist_pattern = ||G_vec - G_historique||_2",
+    iconName: "Layers",
+  },
+  {
+    key: AlgoKey.GAP_SEQUENCE,
+    label: "Séquences d'Écarts Résiduels",
+    category: "gaps_cadence",
+    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
+    description: "Modélisation des distributions marginales d'écarts résiduels.",
+    formula: "P(Ecart = k | Sequence = S)",
+    iconName: "Layers",
+  },
+  {
+    key: AlgoKey.GAP_BAND_SEQUENCE,
+    label: "Bandes Topologiques d'Écarts",
+    category: "gaps_cadence",
+    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
+    description: "Partitionnement en quantiles d'écarts (court, médian, séculaire).",
+    formula: "Quantile_k = F^{-1}(k / Q)",
+    iconName: "Layers",
+  },
+  {
+    key: AlgoKey.GAP_TREND,
+    label: "Tendance Dérivée des Écarts",
+    category: "gaps_cadence",
+    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
+    description: "Gradient différentiel d'accélération d'écart d(Gap)/dt.",
+    formula: "Grad(Gap) = (Gap_t - Gap_{t-k}) / k",
+    iconName: "Layers",
+  },
+
+  // 3. Markov & Processus Ponctuels
+  {
+    key: AlgoKey.MARKOV,
+    label: "Chaînes de Markov (Ordre 1 & 2)",
+    category: "markov_point",
+    categoryLabel: "Couche 3 : Transitions & Processus Ponctuels",
+    description: "Matrices de transition stochastique conditionnelle entre tirages consécutifs.",
+    formula: "P(X_t = j | X_{t-1} = i) = N_{ij} / sum(N_{ik})",
+    iconName: "Network",
+  },
+  {
+    key: AlgoKey.SEQUENCE_PATTERN,
+    label: "Patterns de Séquences Temporelles",
+    category: "markov_point",
+    categoryLabel: "Couche 3 : Transitions & Processus Ponctuels",
+    description: "Modélisation de séquences d'apparition récurrentes et sous-graphes temporels.",
+    formula: "P(Seq_t = S | Seq_{t-1} = S')",
+    iconName: "Network",
+  },
+
+  {
+    key: AlgoKey.MOMENTUM,
+    label: "Momentum Relatif",
+    category: "markov_point",
+    categoryLabel: "Couche 3 : Transitions & Processus Ponctuels",
+    description: "Différentiel de vitesse d'apparition court terme vs moyen terme.",
+    formula: "Mom = Freq_{short}(5) - Freq_{long}(20)",
+    iconName: "Network",
+  },
+  {
+    key: AlgoKey.AFFINITY,
+    label: "Matrice d'Affinité Conjointe",
+    category: "markov_point",
+    categoryLabel: "Couche 3 : Transitions & Processus Ponctuels",
+    description: "Taux d'apparition conjointe (co-occurrence bivariée normalisée).",
+    formula: "Aff(i, j) = P(i cap j) / (P(i) * P(j))",
+    iconName: "Network",
+  },
+
+  // 4. Chaos, Bayes & Topologie
+  {
+    key: AlgoKey.BAYES,
+    label: "Inférence Bayésienne Inverse",
+    category: "chaos_bayes",
+    categoryLabel: "Couche 4 : Régimes Chaotiques & Entropie",
+    description: "Actualisation de la distribution a posteriori selon le théorème de Bayes continu.",
+    formula: "P(theta | D) = P(D | theta) * P(theta) / P(D)",
+    iconName: "Sparkles",
+  },
+  {
+    key: AlgoKey.FRACTAL,
+    label: "Dimensions Fractales & Hurst",
+    category: "chaos_bayes",
+    categoryLabel: "Couche 4 : Régimes Chaotiques & Entropie",
+    description: "Auto-similarité multi-échelles et mémoire persistante de Hurst (H).",
+    formula: "H = log(R/S) / log(N)",
+    iconName: "Sparkles",
+  },
+  {
+    key: AlgoKey.ECHO_STATE,
+    label: "Réseau Echo State (RC)",
+    category: "chaos_bayes",
+    categoryLabel: "Couche 4 : Régimes Chaotiques & Entropie",
+    description: "Réservoir récurrent à haute dimensionnalité pour dynamiques chaotiques non-linéaires.",
+    formula: "h_t = tanh(W_in * u_t + W_res * h_{t-1})",
+    iconName: "Sparkles",
+  },
+  {
+    key: AlgoKey.DERIVED_NEIGHBOR,
+    label: "Voisinage Dérivé & Symétries",
+    category: "chaos_bayes",
+    categoryLabel: "Couche 4 : Régimes Chaotiques & Entropie",
+    description: "Symétries modulaires (n +/- 1, n +/- 10, miroirs modulo 90).",
+    formula: "Vois(n) = { (n+1)%90, (n-1)%90, (91-n) }",
+    iconName: "Sparkles",
+  },
+  {
+    key: AlgoKey.SPATIAL,
+    label: "Topologie Spatiale",
+    category: "chaos_bayes",
+    categoryLabel: "Couche 4 : Régimes Chaotiques & Entropie",
+    description: "Répartition géométrique sur la grille 10x9 et centre de gravité vectoriel.",
+    formula: "Dist_Euclidienne(Pos_i, Pos_j)",
+    iconName: "Sparkles",
+  },
+  {
+    key: AlgoKey.SHADOW_PROBABILITY,
+    label: "Probabilité d'Ombre Topologique",
+    category: "chaos_bayes",
+    categoryLabel: "Couche 4 : Régimes Chaotiques & Entropie",
+    description: "Zones d'exclusion géométrique et absorption d'entropie locale.",
+    formula: "Shadow(n) = 1.0 - Density_voisinage(n)",
+    iconName: "Sparkles",
+  },
+  {
+    key: AlgoKey.NETWORK_CORRELATION,
+    label: "Corrélation de Graphe Spectral",
+    category: "chaos_bayes",
+    categoryLabel: "Couche 4 : Régimes Chaotiques & Entropie",
+    description: "Centralité d'intermédiarité et vecteurs propres du laplacien de graphe.",
+    formula: "L = D - A, L * v = lambda * v",
+    iconName: "Sparkles",
+  },
+
+  // 5. Transitoires & Machine Transfer
+  {
+    key: AlgoKey.MACHINE_TRANSFER,
+    label: "Transfert Machine ➔ Gagnants",
+    category: "transient_machine",
+    categoryLabel: "Couche 5 : Transitoires & Machine Transfer",
+    description: "Corrélation cinématique de transition entre numéros machine du tirage précédent et gagnants actuels. Strictement conditionné à l'existence de données machine.",
+    formula: "P(Winner_t = n | Machine_{t-1} = n) conditionné par hasMachineData",
+    iconName: "Zap",
+  },
+  {
+    key: AlgoKey.ISOLATION_ANOMALY,
+    label: "Détection d'Anomalie d'Isolement",
+    category: "transient_machine",
+    categoryLabel: "Couche 5 : Transitoires & Machine Transfer",
+    description: "Repérage des bifurcations singulières et numéros ultra-isolés en phase de transition.",
+    formula: "Anomaly(n) = Exp(-dist(n, Attracteurs))",
+    iconName: "Zap",
+  },
+  {
+    key: AlgoKey.INTER_DRAW_RESONANCE,
+    label: "Résonance Inter-Tirages Réseau",
+    category: "markov_point",
+    categoryLabel: "Couche 3 : Transitions & Processus Ponctuels",
+    description: "Transitions Markov et cooccurrences au sein du réseau hermétique de tirages.",
+    formula: "Res(A, B) = Cov(D_A, D_B) / (sigma_A * sigma_B)",
+    iconName: "Network",
+  },
+  {
+    key: AlgoKey.JACCARD,
+    label: "Similitude de Jaccard",
+    category: "markov_point",
+    categoryLabel: "Couche 3 : Transitions & Processus Ponctuels",
+    description: "Coefficient d'intersection d'ensembles et récurrence de régimes de tirage.",
+    formula: "J(A, B) = |A ∩ B| / |A ∪ B|",
+    iconName: "Network",
+  },
+];
+
+// Comptages dérivés du registre réel (jamais codés en dur : ils suivent le registre).
+const CATEGORY_COUNTS: Record<LayerMeta["category"], number> = ALGO_REGISTRY.reduce(
   (acc, m) => {
     acc[m.category] = (acc[m.category] || 0) + 1;
     return acc;
   },
-  {} as Record<AuditLayerMeta["category"], number>
+  {} as Record<LayerMeta["category"], number>
 );
 const TOTAL_LAYER_COUNT = ALGO_REGISTRY.length;
 
@@ -88,11 +318,7 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
     const initial: Record<string, number> = {};
     const source = globalWeights || DEFAULT_ALGO_WEIGHTS;
     ALGO_REGISTRY.forEach((meta) => {
-      const candidate = (source as Record<string, number>)[meta.key];
-      initial[meta.key] =
-        typeof candidate === "number" && Number.isFinite(candidate)
-          ? candidate
-          : DEFAULT_ALGO_WEIGHTS[meta.key] ?? 1.0;
+      initial[meta.key] = typeof (source as any)[meta.key] === "number" ? (source as any)[meta.key] : 1.0;
     });
     return initial;
   });
@@ -117,11 +343,9 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
         if (meta.key === AlgoKey.MACHINE_TRANSFER && !hasMachineDataInHistory) {
           next[meta.key] = 0.0;
         } else {
-          const candidate = (globalWeights as Record<string, number>)[meta.key];
-          next[meta.key] =
-            typeof candidate === "number" && Number.isFinite(candidate)
-              ? candidate
-              : DEFAULT_ALGO_WEIGHTS[meta.key] ?? 1.0;
+          next[meta.key] = typeof (globalWeights as any)[meta.key] === "number"
+            ? (globalWeights as any)[meta.key]
+            : 1.0;
         }
       });
       setLocalWeights(next);
@@ -200,10 +424,7 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
     // Special safety constraint for machine_transfer if no machine data
     if (key === AlgoKey.MACHINE_TRANSFER && !hasMachineDataInHistory) {
       safeVal = 0.0;
-      showToast(
-        `${LABELS_MAP[AlgoKey.MACHINE_TRANSFER]} forcé à 0% : aucune donnée machine dans l'historique de ce tirage.`,
-        "info"
-      );
+      showToast("Module machine_transfer forcé à 0% : Aucune donnée machine dans l'historique de ce tirage.", "info");
     }
 
     setLocalWeights((prev) => ({
@@ -252,7 +473,7 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
       if (meta.key === AlgoKey.MACHINE_TRANSFER && !hasMachineDataInHistory) {
         def[meta.key] = 0.0;
       } else {
-        def[meta.key] = DEFAULT_ALGO_WEIGHTS[meta.key] ?? 1.0;
+        def[meta.key] = 1.0;
       }
     });
     setLocalWeights(def);
@@ -466,7 +687,7 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
         <div className="bg-slate-950/60 p-3 rounded-2xl border border-slate-800">
           <span className="text-[10px] uppercase font-bold text-slate-500 block mb-1">Module Machine Transfer</span>
           <div className="flex items-center gap-1.5 mt-0.5">
-            <div className={`w-2 h-2 rounded-full ${hasMachineDataInHistory ? "bg-emerald-500" : "bg-slate-600"}`} />
+            <div className={`w-2 h-2 rounded-full ${hasMachineDataInHistory ? "bg-emerald-500 animate-pulse" : "bg-slate-600"}`} />
             <span className={`text-xs font-bold font-mono ${hasMachineDataInHistory ? "text-emerald-400" : "text-slate-400"}`}>
               {hasMachineDataInHistory ? "Actif & Couplé" : "Désactivé (0%)"}
             </span>
@@ -478,11 +699,11 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
       <div className="flex flex-wrap gap-2 py-3 border-b border-slate-800/80 relative z-10 shrink-0">
         {[
           { id: "all", label: `Toutes les Couches (${TOTAL_LAYER_COUNT})` },
-          { id: "temp_freq", label: `1. Temporelle & Fréquence (${CATEGORY_COUNTS["temp_freq"] || 0})` },
-          { id: "gaps_cadence", label: `2. Écarts & Cadences (${CATEGORY_COUNTS["gaps_cadence"] || 0})` },
-          { id: "markov_point", label: `3. Markov & Hawkes (${CATEGORY_COUNTS["markov_point"] || 0})` },
-          { id: "chaos_bayes", label: `4. Chaos, Entropie & Ising (${CATEGORY_COUNTS["chaos_bayes"] || 0})` },
-          { id: "transient_machine", label: `5. Machine & Isolation (${CATEGORY_COUNTS["transient_machine"] || 0})` },
+          { id: "temp_freq", label: `1. Temporelle & Fréquence (${CATEGORY_COUNTS["temp_freq"]})` },
+          { id: "gaps_cadence", label: `2. Écarts & Cadences (${CATEGORY_COUNTS["gaps_cadence"]})` },
+          { id: "markov_point", label: `3. Markov & Hawkes (${CATEGORY_COUNTS["markov_point"]})` },
+          { id: "chaos_bayes", label: `4. Chaos & Bayes (${CATEGORY_COUNTS["chaos_bayes"]})` },
+          { id: "transient_machine", label: `5. Machine Transfer (${CATEGORY_COUNTS["transient_machine"]})` },
         ].map((tab) => (
           <button
             key={tab.id}
@@ -490,7 +711,7 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
               audioEngine.play("click");
               setActiveCategory(tab.id);
             }}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
+            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
               activeCategory === tab.id
                 ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
                 : "bg-slate-950/50 text-slate-400 hover:text-slate-200 border border-slate-800/80"
@@ -524,11 +745,11 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
               }`}
             >
               <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 mb-3">
-                <div className="flex items-start gap-2.5 min-w-0">
+                <div className="flex items-center gap-2.5">
                   <button
                     onClick={() => toggleLock(meta.key)}
                     disabled={isMachineDisabled}
-                    className={`p-1.5 mt-0.5 rounded-lg border transition-colors shrink-0 ${
+                    className={`p-1.5 rounded-lg border transition-colors ${
                       isLocked
                         ? "bg-indigo-500/20 border-indigo-500/40 text-indigo-400"
                         : "bg-slate-900 border-slate-800 text-slate-500 hover:text-slate-300"
@@ -538,18 +759,15 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
                     {isLocked ? <Lock size={13} /> : <Unlock size={13} />}
                   </button>
 
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
                       <span className="text-sm font-bold text-white">{meta.label}</span>
-                      <span className="text-[10px] font-mono text-slate-500">
-                        {meta.categoryLabel}
+                      <span className="text-[10px] font-mono px-2 py-0.5 rounded-md bg-slate-900 text-slate-400 border border-slate-800">
+                        {meta.key}
                       </span>
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5">
+                    <p className="text-[11px] text-slate-400 mt-0.5 line-clamp-1">
                       {meta.description}
-                    </p>
-                    <p className="text-[10px] font-mono text-indigo-300/80 mt-1 truncate" title={meta.formula}>
-                      {meta.formula}
                     </p>
                   </div>
                 </div>

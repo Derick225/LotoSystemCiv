@@ -1,4 +1,4 @@
-import { AlgoWeights, ScoreBreakdown, AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
+import { AlgoWeights, ScoreBreakdown, AlgoKey } from "../../shared/prediction.types";
 import { calculateMicroDNAPerNumber, createMicroDnaContext } from "./microDnaService";
 import { sigmoid } from "./deterministicCore";
 import { ExtractedFeatures } from "./featureExtractor";
@@ -6,8 +6,8 @@ import { denoiseFeaturesKernelPCA_wrapper } from "../mathService";
 import type { DrawResult } from "../../types";
 import { algorithmRegistry, AlgorithmContext, getAlgorithmsForContext } from "./algorithmRegistry";
 import './coreAlgorithms';
-import { EnhancedMetrics, GenomicRuntimeContext } from './metrics.types';
-import { normalizeWeights, computeEmpiricalBayesProofCredibility, type AlgoProofMetric } from "./weightsManager";
+import { EnhancedMetrics } from './metrics.types';
+import { normalizeWeights, computeEmpiricalBayesProofCredibility } from "./weightsManager";
 import { resolveWeightsWithExpertBiasDecay } from "./expertBiasService";
 import { logger } from "../../utils/logger";
 import { calculateCyclicPhaseProfileMatrix } from "./dynamicProfileMatrix";
@@ -24,8 +24,6 @@ export interface ScoredNumber {
     shapValues: Record<string, number>; // Contribution of each algo to the final score (0-100)
     topologicalTension: number;
     dnaOrbitingIndex: number;
-    epistaticBoost?: number;
-    promoterCodons?: string[];
     narrativeInterpretation?: string;
     // Poids effectif figé par (numéro, algo) tel qu'appliqué dans la passe nominale : intègre déjà
     // les modifiers dynamiques, la phase cyclique, la résonance Micro-ADN et la mise à zéro des algos
@@ -274,11 +272,7 @@ export const applyLogLinearSimplexProbabilities = (masterScores: ScoredNumber[])
     const fallbackLogit = m.score > 0
       ? Math.log(Math.max(1e-12, (m.score / 100.0) / uniformBaseRate))
       : 0;
-    const epistaticShift =
-      totalWeight > 0 && Number.isFinite(m.explainability?.epistaticBoost)
-        ? ((m.explainability!.epistaticBoost as number) / totalWeight) * LOGISTIC_APPROX_FACTOR
-        : 0;
-    logits[idx] = (totalWeight > 0 ? weightedLogOdds / totalWeight : fallbackLogit) + epistaticShift;
+    logits[idx] = totalWeight > 0 ? weightedLogOdds / totalWeight : fallbackLogit;
     if (logits[idx] > maxLogit) maxLogit = logits[idx];
   });
 
@@ -310,23 +304,22 @@ export const calculateScores = (
   drawName?: string
 ): ScoredNumber[] => {
   const N = 90;
-  const resolvedDrawName = drawName || (history.length > 0 ? history[0].drawName : undefined);
-  const hasMachine = drawHasMachineNumbers(resolvedDrawName, history);
   const context: AlgorithmContext = {
     features,
     advancedMetrics,
     history,
-    drawName: resolvedDrawName,
+    drawName: drawName || (history.length > 0 ? history[0].drawName : undefined),
     weights: { ...weights },
     algoWeights: { ...weights },
     statisticalBounds: advancedMetrics.statisticalBounds || { median: 0, q1: 0, q3: 0, variance: 0, kurtosis: 0, skewness: 0, shannonEntropy: 0, hurstExponent: 0.5 },
-    deterministicSeed: deriveSeedFromHistory(history, hasMachine),
+    deterministicSeed: deriveSeedFromHistory(history),
     maxFreq: Math.max(1, ...Array.from(features.freqMap || [])),
     maxMarkov: Math.max(0.001, ...Array.from(features.markovMap || [])),
-    maxMachineTransfer: hasMachine ? Math.max(0.001, ...Array.from(features.machineTransferMap || [])) : 0.001
+    maxMachineTransfer: Math.max(0.001, ...Array.from(features.machineTransferMap || []))
   };
 
   // Filtrage strict : les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"
+  const hasMachine = drawHasMachineNumbers(context.drawName, history);
   const activePlugins = getAlgorithmsForContext(context);
 
   // PRÉCALCUL DE RENDEMENT PHÉNOMÉNAL POUR TOUS LES PLUGINS UNIFIÉS APPLICABLES (Séparation des responsabilités & Optimisation temporelle)
@@ -447,180 +440,7 @@ export const calculateScores = (
     context.advancedMetrics?.topologicalLyapunov as Record<number, number>
   );
 
-  interface PreparedEpistaticPair {
-    geneA: AlgoKey;
-    geneB: AlgoKey;
-    couplingStrength: number;
-    selBoost: number;
-    credProductSqrt: number;
-  }
-
-  const prepareEpistaticPairs = (
-    robustStats: Record<string, { median: number; mad: number }>,
-    proofMapArg: Partial<Record<string, AlgoProofMetric>> | undefined,
-    genomicContext: GenomicRuntimeContext | undefined,
-    machineEnabled: boolean
-  ): {
-    pairs: PreparedEpistaticPair[];
-    selectedCodonIds: Set<string>;
-  } => {
-    const selectedGeneSet = new Set<AlgoKey>(genomicContext?.selectedGeneKeys || []);
-    const selectedCodonIds = new Set<string>(genomicContext?.selectedCodonIds || []);
-    const selectedCodonPairs = new Set<string>();
-    (genomicContext?.codons || []).forEach((c) => {
-      if (!selectedCodonIds.has(c.id)) return;
-      for (let a = 0; a < c.genes.length; a++) {
-        for (let b = a + 1; b < c.genes.length; b++) {
-          selectedCodonPairs.add(`${c.genes[a]}|${c.genes[b]}`);
-          selectedCodonPairs.add(`${c.genes[b]}|${c.genes[a]}`);
-        }
-      }
-    });
-
-    const pairMap = new Map<string, { geneA: AlgoKey; geneB: AlgoKey; strength: number }>();
-    const pushPair = (geneA: AlgoKey, geneB: AlgoKey, strength: number) => {
-      if (geneA === geneB || !Number.isFinite(strength) || Math.abs(strength) <= 1e-6) return;
-      if (RETIRED_ALGO_WEIGHT_KEYS.has(geneA) || RETIRED_ALGO_WEIGHT_KEYS.has(geneB)) return;
-      if (!machineEnabled && (geneA === AlgoKey.MACHINE_TRANSFER || geneB === AlgoKey.MACHINE_TRANSFER)) return;
-      if (!robustStats[geneA] || !robustStats[geneB]) return;
-      const canonicalKey = geneA < geneB ? `${geneA}|${geneB}` : `${geneB}|${geneA}`;
-      const existing = pairMap.get(canonicalKey);
-      if (!existing || Math.abs(strength) > Math.abs(existing.strength)) {
-        pairMap.set(canonicalKey, {
-          geneA: geneA < geneB ? geneA : geneB,
-          geneB: geneA < geneB ? geneB : geneA,
-          strength: Math.max(-1, Math.min(1, strength)),
-        });
-      }
-    };
-
-    (genomicContext?.epistaticCouplings || []).forEach((c) => {
-      pushPair(c.geneA, c.geneB, c.couplingStrength);
-    });
-    (genomicContext?.codons || []).forEach((c) => {
-      const lift = Number.isFinite(c.synergyLift) ? c.synergyLift : 0;
-      if (lift === 0) return;
-      for (let a = 0; a < c.genes.length; a++) {
-        for (let b = a + 1; b < c.genes.length; b++) {
-          const pairId = c.genes[a] < c.genes[b]
-            ? `${c.genes[a]}|${c.genes[b]}`
-            : `${c.genes[b]}|${c.genes[a]}`;
-          if (!pairMap.has(pairId)) {
-            pushPair(c.genes[a], c.genes[b], Math.tanh(lift));
-          }
-        }
-      }
-    });
-
-    const pairs: PreparedEpistaticPair[] = [];
-    pairMap.forEach(({ geneA, geneB, strength }) => {
-      const credA = proofMapArg?.[geneA] ? computeEmpiricalBayesProofCredibility(proofMapArg[geneA]) : 1.0;
-      const credB = proofMapArg?.[geneB] ? computeEmpiricalBayesProofCredibility(proofMapArg[geneB]) : 1.0;
-      const credProductSqrt = Math.sqrt(Math.max(0, credA) * Math.max(0, credB));
-      if (credProductSqrt <= 1e-9) return;
-      const selGenesInPair = (selectedGeneSet.has(geneA) ? 1 : 0) + (selectedGeneSet.has(geneB) ? 1 : 0);
-      const inSelectedCodon = selectedCodonPairs.has(`${geneA}|${geneB}`) ? 1 : 0;
-      const selBoost =
-        (1.0 + inSelectedCodon * Math.SQRT1_2) *
-        (1.0 + (selGenesInPair / 2.0) * Math.SQRT1_2);
-      pairs.push({ geneA, geneB, couplingStrength: strength, selBoost, credProductSqrt });
-    });
-
-    return { pairs, selectedCodonIds };
-  };
-
-  const evaluateNumberEpistasis = (
-    breakdown: ScoreBreakdown,
-    effWeights: Record<string, number>,
-    robustStats: Record<string, { median: number; mad: number }>,
-    pairs: PreparedEpistaticPair[],
-    genomicContext: GenomicRuntimeContext | undefined,
-    selectedCodonIds: Set<string>,
-    shapValues: Record<string, number>,
-    machineEnabled: boolean
-  ): { epistaticBoost: number; promoterCodons: string[] } => {
-    let totalEffWeight = 0;
-    for (const k of Object.keys(effWeights)) {
-      const w = Number(effWeights[k]) || 0;
-      if (w > 0) totalEffWeight += w;
-    }
-
-    const zCache: Record<string, number> = {};
-    const getZ = (k: string): number => {
-      if (zCache[k] !== undefined) return zCache[k];
-      const st = robustStats[k];
-      const z = st ? getModifiedZScore(Number(breakdown[k as AlgoKey]) || 0, st.median, st.mad) : 0;
-      zCache[k] = z;
-      return z;
-    };
-
-    let rawSynergySum = 0;
-    let activePairs = 0;
-    for (let p = 0; p < pairs.length; p++) {
-      const pair = pairs[p];
-      const wA = Number(effWeights[pair.geneA]) || 0;
-      const wB = Number(effWeights[pair.geneB]) || 0;
-      if (wA <= 0 || wB <= 0) continue;
-
-      const tA = Math.tanh(getZ(pair.geneA) * Math.SQRT1_2);
-      const tB = Math.tanh(getZ(pair.geneB) * Math.SQRT1_2);
-      const coActivation = tA * tB * Math.tanh(tA + tB);
-      const pairTerm =
-        pair.couplingStrength *
-        pair.selBoost *
-        pair.credProductSqrt *
-        Math.sqrt(wA * wB) *
-        coActivation;
-      rawSynergySum += pairTerm;
-      activePairs++;
-
-      if (pairTerm > 0 && shapValues) {
-        const halfBoost = 0.5 * pairTerm / Math.sqrt(Math.max(1, pairs.length));
-        shapValues[pair.geneA] = (shapValues[pair.geneA] || 0) + halfBoost;
-        shapValues[pair.geneB] = (shapValues[pair.geneB] || 0) + halfBoost;
-      }
-    }
-
-    const epistaticBoost =
-      activePairs > 0 && totalEffWeight > 1e-9
-        ? totalEffWeight * Math.tanh((rawSynergySum / totalEffWeight) / Math.sqrt(activePairs))
-        : 0;
-
-    const promoted: Array<{ label: string; strength: number }> = [];
-    (genomicContext?.codons || []).forEach((c) => {
-      if (!machineEnabled && c.genes.includes(AlgoKey.MACHINE_TRANSFER)) return;
-      if (c.genes.some((g) => (Number(effWeights[g]) || 0) <= 0 || !robustStats[g])) return;
-      const zs = c.genes.map((g) => getZ(g));
-      if (zs.length > 0 && zs.every((z) => z > 0)) {
-        const meanZ = zs.reduce((a, b) => a + b, 0) / zs.length;
-        const selGain = 1.0 + (selectedCodonIds.has(c.id) ? Math.SQRT1_2 : 0);
-        promoted.push({
-          label: c.labels.join(' ⊕ '),
-          strength: meanZ * selGain,
-        });
-      }
-    });
-    promoted.sort((a, b) => b.strength - a.strength || a.label.localeCompare(b.label));
-
-    return {
-      epistaticBoost: Number.isFinite(epistaticBoost) ? epistaticBoost : 0,
-      promoterCodons: promoted.slice(0, 3).map((p) => p.label),
-    };
-  };
-
-  const resolvedProofMap =
-    (context.advancedMetrics?.proofMap as Partial<Record<string, AlgoProofMetric>> | undefined) ||
-    ((context as any).proofMap as Partial<Record<string, AlgoProofMetric>> | undefined) ||
-    ((context as any).proofMetrics as Partial<Record<string, AlgoProofMetric>> | undefined);
-  const genomicRuntimeCtx = context.advancedMetrics?.genomicContext;
-  const preparedEpistasis = prepareEpistaticPairs(
-    algoRobustStats,
-    resolvedProofMap,
-    genomicRuntimeCtx,
-    hasMachine
-  );
-
-  // Étape 4 : Z-Score Robuste, Sigmoïde Logistique, Résonance Micro-ADN & Épistasie Codonique
+  // Étape 4 : Z-Score Robuste, Sigmoïde Logistique & Résonance Micro-ADN
   const masterScores: ScoredNumber[] = [];
   for (let i = 1; i <= N; i++) {
     const num = i;
@@ -641,7 +461,7 @@ export const calculateScores = (
       const key = k as AlgoKey;
       let baseWeight = Number(effectiveWeights[key]) || 0;
       const rawWeightModifier = context.advancedMetrics?.dynamicWeightModifiers?.[num]?.[key] || 0;
-      const proofMetric = resolvedProofMap?.[key];
+      const proofMetric = (context as any).proofMap?.[key] || (context as any).proofMetrics?.[key];
       const credibility = proofMetric ? computeEmpiricalBayesProofCredibility(proofMetric) : 1.0;
       const weightModifier = rawWeightModifier > 0
         ? rawWeightModifier * credibility
@@ -669,18 +489,6 @@ export const calculateScores = (
       }
     });
 
-    const { epistaticBoost, promoterCodons } = evaluateNumberEpistasis(
-      breakdown,
-      effectiveWeightsPerNum,
-      algoRobustStats,
-      preparedEpistasis.pairs,
-      genomicRuntimeCtx,
-      preparedEpistasis.selectedCodonIds,
-      shapValues,
-      hasMachine
-    );
-    finalScore += epistaticBoost;
-
     // Extract topology tension and dna index
     const dnaOrbitingIndex = microDnaCache[num] || 0;
     const topologicalTension = context.advancedMetrics?.topologicalTension?.[num] || 0;
@@ -693,8 +501,6 @@ export const calculateScores = (
             shapValues,
             topologicalTension,
             dnaOrbitingIndex,
-            epistaticBoost,
-            promoterCodons: promoterCodons.length > 0 ? promoterCodons : undefined,
             effectiveWeights: effectiveWeightsPerNum
         }
     });
@@ -834,7 +640,6 @@ export const applyPCADenoising = async (
       });
       
       // Recalcul des scores avec les features fondées sur des lois statistiques exactes
-      const denoisedRobustStats: Record<string, { median: number; mad: number }> = {};
       masterScores.forEach(m => {
           m.score = 0; // Reset
           if (m.explainability) {
@@ -846,7 +651,6 @@ export const applyPCADenoising = async (
         const vals = masterScores.map(m => Number(m.breakdown[k]) || 0);
         const median = getMedian(vals);
         const mad = getMAD(vals, median);
-        denoisedRobustStats[k] = { median, mad };
         
         masterScores.forEach(m => {
           const val = Number(m.breakdown[k]) || 0;
@@ -869,119 +673,6 @@ export const applyPCADenoising = async (
           }
         });
       });
-
-      // Ré-application du Champ de Synergie Épistasique sur les features débruitées PCA
-      const pcaGenomicCtx = enhancedMetrics?.genomicContext;
-      const pcaProofMap = enhancedMetrics?.proofMap as Partial<Record<string, AlgoProofMetric>> | undefined;
-      const pcaMachineEnabled = masterScores.some(
-        (m) => (m.explainability?.effectiveWeights?.[AlgoKey.MACHINE_TRANSFER] ?? (Number(weights[AlgoKey.MACHINE_TRANSFER]) || 0)) > 0
-      );
-      if (pcaGenomicCtx && ((pcaGenomicCtx.epistaticCouplings?.length || 0) > 0 || (pcaGenomicCtx.codons?.length || 0) > 0)) {
-        const selectedGeneSet = new Set<AlgoKey>(pcaGenomicCtx.selectedGeneKeys || []);
-        const selectedCodonIds = new Set<string>(pcaGenomicCtx.selectedCodonIds || []);
-        const selectedCodonPairs = new Set<string>();
-        (pcaGenomicCtx.codons || []).forEach((c) => {
-          if (!selectedCodonIds.has(c.id)) return;
-          for (let a = 0; a < c.genes.length; a++) {
-            for (let b = a + 1; b < c.genes.length; b++) {
-              selectedCodonPairs.add(`${c.genes[a]}|${c.genes[b]}`);
-              selectedCodonPairs.add(`${c.genes[b]}|${c.genes[a]}`);
-            }
-          }
-        });
-
-        const pairMap = new Map<string, { geneA: AlgoKey; geneB: AlgoKey; strength: number }>();
-        const pushPair = (geneA: AlgoKey, geneB: AlgoKey, strength: number) => {
-          if (geneA === geneB || !Number.isFinite(strength) || Math.abs(strength) <= 1e-6) return;
-          if (RETIRED_ALGO_WEIGHT_KEYS.has(geneA) || RETIRED_ALGO_WEIGHT_KEYS.has(geneB)) return;
-          if (!pcaMachineEnabled && (geneA === AlgoKey.MACHINE_TRANSFER || geneB === AlgoKey.MACHINE_TRANSFER)) return;
-          if (!denoisedRobustStats[geneA] || !denoisedRobustStats[geneB]) return;
-          const canonicalKey = geneA < geneB ? `${geneA}|${geneB}` : `${geneB}|${geneA}`;
-          const existing = pairMap.get(canonicalKey);
-          if (!existing || Math.abs(strength) > Math.abs(existing.strength)) {
-            pairMap.set(canonicalKey, {
-              geneA: geneA < geneB ? geneA : geneB,
-              geneB: geneA < geneB ? geneB : geneA,
-              strength: Math.max(-1, Math.min(1, strength)),
-            });
-          }
-        };
-        (pcaGenomicCtx.epistaticCouplings || []).forEach((c) => pushPair(c.geneA, c.geneB, c.couplingStrength));
-        (pcaGenomicCtx.codons || []).forEach((c) => {
-          const lift = Number.isFinite(c.synergyLift) ? c.synergyLift : 0;
-          if (lift === 0) return;
-          for (let a = 0; a < c.genes.length; a++) {
-            for (let b = a + 1; b < c.genes.length; b++) {
-              const cid = c.genes[a] < c.genes[b] ? `${c.genes[a]}|${c.genes[b]}` : `${c.genes[b]}|${c.genes[a]}`;
-              if (!pairMap.has(cid)) pushPair(c.genes[a], c.genes[b], Math.tanh(lift));
-            }
-          }
-        });
-
-        const pcaPairs: Array<{ geneA: AlgoKey; geneB: AlgoKey; strength: number; selBoost: number; credSqrt: number }> = [];
-        pairMap.forEach(({ geneA, geneB, strength }) => {
-          const credA = pcaProofMap?.[geneA] ? computeEmpiricalBayesProofCredibility(pcaProofMap[geneA]) : 1.0;
-          const credB = pcaProofMap?.[geneB] ? computeEmpiricalBayesProofCredibility(pcaProofMap[geneB]) : 1.0;
-          const credSqrt = Math.sqrt(Math.max(0, credA) * Math.max(0, credB));
-          if (credSqrt <= 1e-9) return;
-          const selGenesInPair = (selectedGeneSet.has(geneA) ? 1 : 0) + (selectedGeneSet.has(geneB) ? 1 : 0);
-          const inSelectedCodon = selectedCodonPairs.has(`${geneA}|${geneB}`) ? 1 : 0;
-          const selBoost = (1.0 + inSelectedCodon * Math.SQRT1_2) * (1.0 + (selGenesInPair / 2.0) * Math.SQRT1_2);
-          pcaPairs.push({ geneA, geneB, strength, selBoost, credSqrt });
-        });
-
-        masterScores.forEach((m) => {
-          const effWeights = m.explainability?.effectiveWeights || (weights as Record<string, number>);
-          let totalW = 0;
-          for (const k of featureKeys) {
-            totalW += Number(effWeights[k]) || 0;
-          }
-          let rawSum = 0;
-          let activePairs = 0;
-          for (const pair of pcaPairs) {
-            const wA = Number(effWeights[pair.geneA]) || 0;
-            const wB = Number(effWeights[pair.geneB]) || 0;
-            if (wA <= 0 || wB <= 0) continue;
-            const stA = denoisedRobustStats[pair.geneA];
-            const stB = denoisedRobustStats[pair.geneB];
-            const tA = Math.tanh(getModifiedZScore(Number(m.breakdown[pair.geneA]) || 0, stA.median, stA.mad) * Math.SQRT1_2);
-            const tB = Math.tanh(getModifiedZScore(Number(m.breakdown[pair.geneB]) || 0, stB.median, stB.mad) * Math.SQRT1_2);
-            const coAct = tA * tB * Math.tanh(tA + tB);
-            const term = pair.strength * pair.selBoost * pair.credSqrt * Math.sqrt(wA * wB) * coAct;
-            rawSum += term;
-            activePairs++;
-            if (term > 0 && m.explainability) {
-              const halfB = 0.5 * term / Math.sqrt(Math.max(1, pcaPairs.length));
-              m.explainability.shapValues[pair.geneA] = (m.explainability.shapValues[pair.geneA] || 0) + halfB;
-              m.explainability.shapValues[pair.geneB] = (m.explainability.shapValues[pair.geneB] || 0) + halfB;
-            }
-          }
-          const pcaBoost = activePairs > 0 && totalW > 1e-9
-            ? totalW * Math.tanh((rawSum / totalW) / Math.sqrt(activePairs))
-            : 0;
-          m.score += pcaBoost;
-
-          const promoted: Array<{ label: string; strength: number }> = [];
-          (pcaGenomicCtx.codons || []).forEach((c) => {
-            if (!pcaMachineEnabled && c.genes.includes(AlgoKey.MACHINE_TRANSFER)) return;
-            if (c.genes.some((g) => (Number(effWeights[g]) || 0) <= 0 || !denoisedRobustStats[g])) return;
-            const zs = c.genes.map((g) => {
-              const st = denoisedRobustStats[g];
-              return getModifiedZScore(Number(m.breakdown[g]) || 0, st.median, st.mad);
-            });
-            if (zs.length > 0 && zs.every((z) => z > 0)) {
-              const meanZ = zs.reduce((a, b) => a + b, 0) / zs.length;
-              const selGain = 1.0 + (selectedCodonIds.has(c.id) ? Math.SQRT1_2 : 0);
-              promoted.push({ label: c.labels.join(' ⊕ '), strength: meanZ * selGain });
-            }
-          });
-          promoted.sort((a, b) => b.strength - a.strength || a.label.localeCompare(b.label));
-          if (m.explainability) {
-            m.explainability.epistaticBoost = pcaBoost;
-            m.explainability.promoterCodons = promoted.length > 0 ? promoted.slice(0, 3).map((p) => p.label) : undefined;
-          }
-        });
-      }
 
       // Les probabilités calibrées doivent refléter les features débruitées, pas la passe
       // nominale : sinon le simplex exporté contredit le classement final.

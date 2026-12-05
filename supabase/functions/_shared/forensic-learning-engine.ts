@@ -1261,40 +1261,14 @@ export function computeCautiousAggregatedWeightUpdate(params: {
  * (utilisable dans l'Edge Function Deno et dans le validateur walk-forward chronologique sans fuite).
  * Les clés génériques et les clés `AlgoKey` sont toutes prises en charge de façon cohérente.
  */
-export const CANONICAL_ALGO_KEYS = [
-  'frequency',
-  'gap',
-  'spectral',
-  'markov',
-  'bayes',
-  'momentum',
-  'affinity',
-  'spatial',
-  'temporal',
-  'fractal',
-  'shadow',
-  'network',
-  'echo_state',
-  'gap_sequence',
-  'derived_neighbor',
-  'gap_pattern',
-  'sequence_pattern',
-  'gap_cadence',
-  'gap_trend',
-  'inter_monthly_resonance',
-  'isolation_anomaly',
-  'gap_band_sequence',
-  'machine_transfer',
-  'inter_draw_resonance',
-  'jaccard',
-] as const;
-
 export function reconstructDeterministicGeneScores(
   priorDrawsNewestFirst: Array<{ gagnants: number[]; machine?: number[] }>,
   requestedKeys: string[]
 ): Record<string, number[]> {
   const T = priorDrawsNewestFirst.length;
-  const keys = requestedKeys.length > 0 ? requestedKeys : [...CANONICAL_ALGO_KEYS];
+  const keys = requestedKeys.length > 0
+    ? requestedKeys
+    : ['frequency', 'gap', 'spectral', 'markov', 'bayes', 'momentum', 'affinity', 'spatial', 'temporal', 'fractal'];
 
   const out: Record<string, number[]> = {};
   for (const k of keys) {
@@ -1310,9 +1284,7 @@ export function reconstructDeterministicGeneScores(
   const lastWinners = (priorDrawsNewestFirst[0]?.gagnants || []).filter((n) => n >= 1 && n <= DOMAIN_SIZE);
   const lastMachine = (priorDrawsNewestFirst[0]?.machine || []).filter((n) => n >= 1 && n <= DOMAIN_SIZE);
   const shortWin = Math.max(1, Math.min(DRAW_PICK_SIZE, Math.floor(T / 2)));
-  const midWin = Math.max(1, Math.min(SAMPLE_CYCLE_SCALE, T));
   const shortFreq = new Array<number>(DOMAIN_SIZE).fill(0);
-  const midFreq = new Array<number>(DOMAIN_SIZE).fill(0);
 
   for (let t = 0; t < T; t++) {
     const g = priorDrawsNewestFirst[t]?.gagnants || [];
@@ -1321,11 +1293,11 @@ export function reconstructDeterministicGeneScores(
         freq[n - 1] += 1;
         if (gap[n - 1] === T) gap[n - 1] = t;
         if (t < shortWin) shortFreq[n - 1] += 1;
-        if (t < midWin) midFreq[n - 1] += 1;
       }
     }
   }
 
+  // Co-occurrences & transitions Markoviennes (ordre 1) uniquement dans priorDraws
   const coOccur = new Array<number>(DOMAIN_SIZE).fill(0);
   const markov = new Array<number>(DOMAIN_SIZE).fill(0);
   const lastSet = new Set(lastWinners);
@@ -1344,109 +1316,70 @@ export function reconstructDeterministicGeneScores(
   }
 
   const omega = (2 * Math.PI) / Math.max(3, Math.floor(T / 3));
-  const omega18 = (2 * Math.PI) / SAMPLE_CYCLE_SCALE;
   const lastMachSet = new Set(lastMachine);
   const hasMachine = priorDrawsNewestFirst.some((d) => Array.isArray(d.machine) && d.machine.length > 0);
-  const lastWinnersFreqSum = Math.max(1, lastWinners.length * Math.max(1, T));
 
   for (let i = 0; i < DOMAIN_SIZE; i++) {
     const n = i + 1;
     const fNorm = (freq[i] + UNIFORM_MARGINAL_PROB) / (T + 1);
     const gNorm = Math.exp(-gap[i] / SAMPLE_CYCLE_SCALE);
     const momNorm = clamp(0.5 + (shortFreq[i] / shortWin - freq[i] / T), 0, 1);
-    const trendNorm = clamp(0.5 + (midFreq[i] / midWin - freq[i] / T), 0, 1);
     const markovNorm = markov[i] / Math.max(1, markovDepth);
     const bayesNorm = fNorm / (1 + Math.abs(gap[i] - T / Math.max(1, freq[i])) / SAMPLE_CYCLE_SCALE);
     const affNorm = coOccur[i] / Math.max(1, markovDepth);
-    const jaccardNorm = coOccur[i] / (freq[i] + lastWinnersFreqSum / T + 1);
 
     // Spatial grid (9x10)
     const row = Math.floor((n - 1) / 10);
     const col = (n - 1) % 10;
     let minGrid = 10;
-    let sumExpDist = 0;
     for (const lw of lastWinners) {
       const lr = Math.floor((lw - 1) / 10);
       const lc = (lw - 1) % 10;
       const dist = Math.hypot(row - lr, col - lc);
       if (dist < minGrid) minGrid = dist;
-      sumExpDist += Math.exp(-(dist * dist) / SAMPLE_CYCLE_SCALE);
     }
     const spatialNorm = lastWinners.length > 0 ? Math.exp(-minGrid / Math.sqrt(SAMPLE_CYCLE_SCALE)) : UNIFORM_MARGINAL_PROB;
-    const shadowNorm = lastWinners.length > 0 ? sumExpDist / lastWinners.length : UNIFORM_MARGINAL_PROB;
 
-    // Spectral DFT & Wavelet Cycle 18
+    // Spectral DFT à l'instant t-1
     let re = 0;
     let im = 0;
-    let wav18 = 0;
     const specDepth = Math.min(T, SAMPLE_CYCLE_SCALE * 2);
     for (let s = 0; s < specDepth; s++) {
       if ((priorDrawsNewestFirst[s]?.gagnants || []).includes(n)) {
         re += Math.cos(omega * s);
         im += Math.sin(omega * s);
-        wav18 += Math.cos(omega18 * s) * Math.exp(-s / SAMPLE_CYCLE_SCALE);
       }
     }
     const specNorm = Math.hypot(re, im) / Math.max(1, specDepth);
-    const waveletNorm = clamp(0.5 + 0.5 * Math.tanh(wav18), 0, 1);
 
-    // Miroir / complément 91 & voisins
+    // Résistance miroir / complément 91 & voisins
     const mir91 = 91 - n;
     const neighborHit = lastWinners.some((lw) => Math.abs(lw - n) === 1 || lw === mir91) ? 1 : 0;
-    const fractalNorm = Math.exp(-Math.abs(shortFreq[i] / shortWin - freq[i] / T));
 
     for (const key of keys) {
       const kLower = key.toLowerCase();
-      if (kLower === 'machine_transfer' || kLower.includes('machine')) {
+      if (kLower.includes('machine')) {
         out[key][i] = hasMachine && lastMachSet.has(n) ? 1.0 : 0.0;
-      } else if (kLower === 'frequency') {
+      } else if (kLower.includes('freq')) {
         out[key][i] = fNorm;
-      } else if (kLower === 'gap') {
+      } else if (kLower === 'gap' || kLower.includes('gap_')) {
         out[key][i] = gNorm;
-      } else if (kLower === 'spectral') {
+      } else if (kLower.includes('spectral') || kLower.includes('monthly') || kLower.includes('wavelet')) {
         out[key][i] = specNorm;
-      } else if (kLower === 'inter_monthly_resonance') {
-        out[key][i] = waveletNorm;
-      } else if (kLower === 'markov') {
+      } else if (kLower.includes('markov') || kLower.includes('inter_draw')) {
         out[key][i] = markovNorm;
-      } else if (kLower === 'inter_draw_resonance') {
-        out[key][i] = 0.6 * markovNorm + 0.4 * (lastWinners.includes(mir91) ? 1 : specNorm);
-      } else if (kLower === 'bayes') {
+      } else if (kLower.includes('bayes') || kLower.includes('shadow')) {
         out[key][i] = bayesNorm;
-      } else if (kLower === 'shadow') {
-        out[key][i] = shadowNorm;
-      } else if (kLower === 'momentum') {
+      } else if (kLower.includes('momentum') || kLower.includes('trend')) {
         out[key][i] = momNorm;
-      } else if (kLower === 'gap_trend') {
-        out[key][i] = trendNorm;
-      } else if (kLower === 'affinity') {
+      } else if (kLower.includes('affinity') || kLower.includes('jaccard') || kLower.includes('network')) {
         out[key][i] = affNorm;
-      } else if (kLower === 'jaccard') {
-        out[key][i] = clamp(jaccardNorm, 0, 1);
-      } else if (kLower === 'network') {
-        out[key][i] = 0.5 * affNorm + 0.5 * shadowNorm;
-      } else if (kLower === 'spatial') {
-        out[key][i] = spatialNorm;
-      } else if (kLower === 'derived_neighbor') {
+      } else if (kLower.includes('spatial') || kLower.includes('neighbor') || kLower.includes('derived')) {
         out[key][i] = 0.5 * spatialNorm + 0.5 * neighborHit;
-      } else if (kLower === 'gap_pattern') {
-        out[key][i] = 0.5 * momNorm + 0.5 * gNorm;
-      } else if (kLower === 'gap_sequence') {
-        out[key][i] = 0.5 * spatialNorm + 0.5 * shadowNorm;
-      } else if (kLower === 'sequence_pattern') {
-        out[key][i] = 0.5 * fractalNorm + 0.5 * trendNorm;
-      } else if (kLower === 'gap_cadence') {
-        out[key][i] = 0.5 * bayesNorm + 0.5 * waveletNorm;
-      } else if (kLower === 'gap_band_sequence') {
-        out[key][i] = 0.5 * gNorm + 0.5 * bayesNorm;
-      } else if (kLower === 'isolation_anomaly') {
-        out[key][i] = Math.abs(shortFreq[i] / shortWin - fNorm);
-      } else if (kLower === 'echo_state') {
-        out[key][i] = 0.5 * markovNorm + 0.5 * trendNorm;
-      } else if (kLower === 'temporal') {
+      } else if (kLower.includes('temporal') || kLower.includes('sequence') || kLower.includes('echo')) {
         out[key][i] = 0.5 * gNorm + 0.5 * momNorm;
-      } else if (kLower === 'fractal') {
-        out[key][i] = fractalNorm;
+      } else if (kLower.includes('fractal') || kLower.includes('isolation')) {
+        out[key][i] = Math.exp(-Math.abs(shortFreq[i] / shortWin - freq[i] / T));
       } else {
         out[key][i] = 0.5 * fNorm + 0.5 * bayesNorm;
       }

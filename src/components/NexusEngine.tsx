@@ -888,11 +888,7 @@ export const NexusEngine: React.FC = () => {
                 impact: integrityReport.discrepancyReasons[0],
               });
             }
-            if (mounted) {
-              const predChecksum = computePredictionDnaGeneChecksum(prediction);
-              lastVerifiedPredictionSignatureRef.current = `${drawName}|${history.length}|${prediction.timestamp}|${predChecksum.predictionChecksum}`;
-              setLastPrediction(prediction);
-            }
+            if (mounted) setLastPrediction(prediction);
           }
         }
       } catch (e: unknown) {
@@ -1004,15 +1000,12 @@ export const NexusEngine: React.FC = () => {
       }
     };
 
-    const verifyTimer = setTimeout(() => {
-      verifyActivePrediction().catch((err) => {
-        logger.warn({ err }, "[NexusEngine] Échec audit intégrité ADN.");
-      });
-    }, 120);
+    verifyActivePrediction().catch((err) => {
+      logger.warn({ err }, "[NexusEngine] Échec audit intégrité ADN.");
+    });
 
     return () => {
       mounted = false;
-      clearTimeout(verifyTimer);
     };
   }, [
     lastPrediction,

@@ -61,9 +61,7 @@ export const HeatmapCalendar: React.FC<HeatmapCalendarProps> = ({
     // Alignement au Dimanche précédent
     cursor.setDate(cursor.getDate() - cursor.getDay());
 
-    let safetyIter = 0;
-    while (cursor <= today && safetyIter < 420) {
-      safetyIter++;
+    while (cursor <= today) {
       const iso = toCanonicalIsoDate(cursor);
       const match = map.get(iso);
       const exception = !match ? getDrawException(iso, drawName || "*") : null;

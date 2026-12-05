@@ -15,12 +15,12 @@ import { audioEngine } from "../../utils/audioEngine";
 import { useAlgorithmSync } from "../../hooks/useAlgorithmSync";
 import {
   computeFullJacobianMatrix,
-  computeKLDivergenceAsync,
+  computeKLDivergence,
   normalizeGridToSimplex,
   interpolateScenarios,
   findInverseWhatIfWeights,
   detectBifurcationPoints,
-  runMonteCarloStressTestAsync,
+  runMonteCarloStressTest,
   computeHessianCoupling,
   InverseWhatIfResult,
   BifurcationPoint,
@@ -125,134 +125,46 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
     };
   }, [drawName, history, temporalDepth, globalWeights]);
 
-  // Function to evaluate grid scores across all 25 canonical AlgoKeys for a specific history slice
+  // Function to evaluate grid scores for arbitrary weights based on a specific history slice
   const evalGridScoresForHistory = useCallback(
     (w: AlgoWeights, histSlice: typeof history): number[] => {
       const scores = new Array(90).fill(0);
-      const keys = Object.values(AlgoKey);
+      const keys = Object.keys(w) as AlgoKey[];
+
+      const freqMap = new Array(91).fill(0);
+      const lastSeen = new Array(91).fill(histSlice.length);
       const totalDraws = Math.max(1, histSlice.length);
-      const scaleT0 = 18;
-      const shortWin = Math.max(1, Math.min(5, totalDraws));
-      const midWin = Math.max(1, Math.min(scaleT0, totalDraws));
 
-      const freqMap = new Int32Array(91);
-      const shortFreq = new Int32Array(91);
-      const midFreq = new Int32Array(91);
-      const lastSeen = new Int32Array(91).fill(totalDraws);
-      const coOccur = new Int32Array(91);
-      const markovHits = new Int32Array(91);
-
-      const lastWinners = (histSlice[0]?.gagnants || []).filter((n) => n >= 1 && n <= 90);
-      const lastMachine = (histSlice[0]?.machine || []).filter((n) => n >= 1 && n <= 90);
-      const hasMachine = histSlice.some((d) => Array.isArray(d.machine) && d.machine.length > 0);
-      const lastSet = new Set(lastWinners);
-      const lastMachSet = new Set(lastMachine);
-
-      for (let idx = 0; idx < histSlice.length; idx++) {
-        const g = histSlice[idx]?.gagnants;
-        if (!Array.isArray(g)) continue;
-        const prev = histSlice[idx + 1]?.gagnants;
-        const prevHasLast = Array.isArray(prev) && prev.some((p) => lastSet.has(p));
-        let hasLastInCurr = false;
-        for (const n of g) {
-          if (n >= 1 && n <= 90) {
-            freqMap[n]++;
-            if (idx < shortWin) shortFreq[n]++;
-            if (idx < midWin) midFreq[n]++;
-            if (idx < lastSeen[n]) lastSeen[n] = idx;
-            if (lastSet.has(n)) hasLastInCurr = true;
-            if (prevHasLast) markovHits[n]++;
-          }
+      histSlice.forEach((d, idx) => {
+        if (Array.isArray(d.gagnants)) {
+          d.gagnants.forEach((n) => {
+            if (n >= 1 && n <= 90) {
+              freqMap[n]++;
+              if (idx < lastSeen[n]) lastSeen[n] = idx;
+            }
+          });
         }
-        if (hasLastInCurr) {
-          for (const n of g) {
-            if (n >= 1 && n <= 90 && !lastSet.has(n)) coOccur[n]++;
-          }
-        }
-      }
-
-      const omega = (2 * Math.PI) / Math.max(3, Math.floor(totalDraws / 3));
-      const omega18 = (2 * Math.PI) / scaleT0;
-      const specDepth = Math.min(histSlice.length, scaleT0 * 2);
+      });
 
       for (let num = 1; num <= 90; num++) {
-        const fRatio = freqMap[num] / totalDraws;
-        const gVal = lastSeen[num];
-        const gapDecay = Math.exp(-gVal / scaleT0);
-        const momVal = Math.max(0, Math.min(1, 0.5 + (shortFreq[num] / shortWin - fRatio)));
-        const trendVal = Math.max(0, Math.min(1, 0.5 + (midFreq[num] / midWin - fRatio)));
-        const markovVal = markovHits[num] / Math.max(1, totalDraws - 1);
-        const expectedGap = totalDraws / Math.max(1, freqMap[num]);
-        const bayesVal = fRatio / (1.0 + Math.abs(gVal - expectedGap) / scaleT0);
-        const affVal = coOccur[num] / Math.max(1, totalDraws);
-        const jaccardVal = coOccur[num] / (freqMap[num] + lastWinners.length + 1);
-
-        const row = Math.floor((num - 1) / 10);
-        const col = (num - 1) % 10;
-        let minGrid = 10;
-        let shadowAcc = 0;
-        for (const lw of lastWinners) {
-          const lr = Math.floor((lw - 1) / 10);
-          const lc = (lw - 1) % 10;
-          const dist = Math.hypot(row - lr, col - lc);
-          if (dist < minGrid) minGrid = dist;
-          shadowAcc += Math.exp(-(dist * dist) / scaleT0);
-        }
-        const spatialVal = lastWinners.length > 0 ? Math.exp(-minGrid / Math.sqrt(scaleT0)) : 5 / 90;
-        const shadowVal = lastWinners.length > 0 ? shadowAcc / lastWinners.length : 5 / 90;
-
-        let re = 0;
-        let im = 0;
-        let wav18 = 0;
-        for (let s = 0; s < specDepth; s++) {
-          if (histSlice[s]?.gagnants?.includes(num)) {
-            re += Math.cos(omega * s);
-            im += Math.sin(omega * s);
-            wav18 += Math.cos(omega18 * s) * Math.exp(-s / scaleT0);
-          }
-        }
-        const spectralVal = specDepth > 0 ? Math.hypot(re, im) / specDepth : 0.5;
-        const waveletVal = 0.5 + 0.5 * Math.tanh(wav18);
-        const mir91 = 91 - num;
-        const neighborHit = lastWinners.some((lw) => Math.abs(lw - num) === 1 || lw === mir91) ? 1 : 0;
-        const fractalVal = Math.exp(-Math.abs(shortFreq[num] / shortWin - fRatio));
-
         let s = 0;
-        for (const k of keys) {
-          const rawW = w[k] ?? 0;
-          const weightVal = !hasMachine && k === AlgoKey.MACHINE_TRANSFER ? 0 : rawW;
-          if (weightVal <= 0) continue;
+        const freqRatio = freqMap[num] / totalDraws;
+        const gapDecay = Math.exp(-0.05 * lastSeen[num]);
+        const spectralVal = Math.abs(Math.sin(num * 0.1 + freqRatio * 3.14));
 
-          let featVal = 0;
-          switch (k) {
-            case AlgoKey.FREQUENCY: featVal = fRatio * 5; break;
-            case AlgoKey.GAPS: featVal = gapDecay; break;
-            case AlgoKey.SPECTRAL: featVal = spectralVal; break;
-            case AlgoKey.MARKOV: featVal = markovVal; break;
-            case AlgoKey.BAYES: featVal = bayesVal; break;
-            case AlgoKey.MOMENTUM: featVal = momVal; break;
-            case AlgoKey.AFFINITY: featVal = affVal; break;
-            case AlgoKey.SPATIAL: featVal = spatialVal; break;
-            case AlgoKey.TEMPORAL: featVal = 0.5 * gapDecay + 0.5 * momVal; break;
-            case AlgoKey.FRACTAL: featVal = fractalVal; break;
-            case AlgoKey.SHADOW_PROBABILITY: featVal = shadowVal; break;
-            case AlgoKey.NETWORK_CORRELATION: featVal = 0.5 * affVal + 0.5 * shadowVal; break;
-            case AlgoKey.ECHO_STATE: featVal = 0.5 * markovVal + 0.5 * trendVal; break;
-            case AlgoKey.GAP_SEQUENCE: featVal = 0.5 * spatialVal + 0.5 * shadowVal; break;
-            case AlgoKey.DERIVED_NEIGHBOR: featVal = 0.5 * spatialVal + 0.5 * neighborHit; break;
-            case AlgoKey.GAP_PATTERN: featVal = 0.5 * momVal + 0.5 * gapDecay; break;
-            case AlgoKey.SEQUENCE_PATTERN: featVal = 0.5 * fractalVal + 0.5 * trendVal; break;
-            case AlgoKey.GAP_CADENCE: featVal = 0.5 * bayesVal + 0.5 * waveletVal; break;
-            case AlgoKey.GAP_TREND: featVal = trendVal; break;
-            case AlgoKey.INTER_MONTHLY_RESONANCE: featVal = waveletVal; break;
-            case AlgoKey.ISOLATION_ANOMALY: featVal = Math.abs(shortFreq[num] / shortWin - fRatio); break;
-            case AlgoKey.GAP_BAND_SEQUENCE: featVal = 0.5 * gapDecay + 0.5 * bayesVal; break;
-            case AlgoKey.MACHINE_TRANSFER: featVal = hasMachine && lastMachSet.has(num) ? 1.0 : 0.0; break;
-            case AlgoKey.INTER_DRAW_RESONANCE: featVal = 0.6 * markovVal + 0.4 * (lastWinners.includes(mir91) ? 1 : spectralVal); break;
-            case AlgoKey.JACCARD: featVal = jaccardVal; break;
-          }
+        keys.forEach((k) => {
+          const weightVal = w[k] || 0.05;
+          let featVal = 0.5;
+          if (k === "frequency") featVal = freqRatio * 5;
+          else if (k === "gap") featVal = gapDecay;
+          else if (k === "spectral") featVal = spectralVal;
+          else if (k === "bayes")
+            featVal = freqRatio * (1.0 / (1.0 + Math.abs(lastSeen[num] - 10)));
+          else if (k === "momentum") featVal = Math.exp(-0.1 * lastSeen[num]);
+          else featVal = 0.5;
+
           s += weightVal * (featVal * 100);
-        }
+        });
         scores[num - 1] = Math.max(1.0, s);
       }
       return scores;
@@ -300,11 +212,11 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
           }));
         setJacobianSensitivities(formattedSensitivities);
 
-        // 2. Compute KL Divergence (Stability) via WASM Worker Pool
+        // 2. Compute KL Divergence (Stability)
         if (basePrediction) {
           const pBase = normalizeGridToSimplex(evalGridScores(globalWeights));
           const pSim = normalizeGridToSimplex(evalGridScores(weights));
-          const kl = await computeKLDivergenceAsync(pBase, pSim);
+          const kl = computeKLDivergence(pBase, pSim);
           setKlDivergence(kl);
         }
 
@@ -642,29 +554,26 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
     );
   };
 
-  // Monte Carlo Stress Test Trigger (non-blocking via WASM Worker Pool)
-  const handleRunMonteCarlo = async () => {
+  // Monte Carlo Stress Test Trigger
+  const handleRunMonteCarlo = () => {
     setIsMonteCarloRunning(true);
     audioEngine.play("click");
 
-    try {
-      const results = await runMonteCarloStressTestAsync(
+    setTimeout(() => {
+      const results = runMonteCarloStressTest(
         customWeights,
         evalGridScores,
         120,
         0.05,
       );
       setMcResults(results);
+      setIsMonteCarloRunning(false);
       showToast(
         "Test de stress Monte Carlo achevé (120 itérations stochastiques)",
         "success",
       );
       audioEngine.play("success");
-    } catch {
-      showToast("Erreur lors du test de stress Monte Carlo", "error");
-    } finally {
-      setIsMonteCarloRunning(false);
-    }
+    }, 400);
   };
 
   const suggested = simPrediction?.suggestedNumbers || [];

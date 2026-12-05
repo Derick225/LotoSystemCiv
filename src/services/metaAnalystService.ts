@@ -7,7 +7,7 @@ import { extractFeatures } from './prediction/featureExtractor';
 import { getLocalForensicReports } from './postPredictionAnalysisService';
 import { calculateDnaSieveWeights } from './temporalAnalysisService';
 import { EnhancedMetrics } from './prediction/metrics.types';
-import { AlgoKey, MACRO_FAMILY_DEFINITIONS } from '../shared/prediction.types';
+import { AlgoKey } from '../shared/prediction.types';
 import { computeMarkowitzKellyPortfolio } from './prediction/markowitzKellyPortfolioService';
 import { computeSpatioTemporalHawkes2D } from './prediction/spatioTemporalHawkes2DService';
 import { updateEntropyKalmanRegime } from './prediction/stochasticKalmanRegimeService';
@@ -589,26 +589,29 @@ export async function generatePlatinumPredictionCore(
         return 100.0 * squared / (1.0 + squared);
     };
 
-    // Helper de calcul continu de l'empreinte spectrale d'un scénario sur les 6 Macro-Familles (25 canaux canoniques)
+    // Helper de calcul continu de l'empreinte spectrale d'un scénario sur les 6 Macro-Familles
     const computeScenarioMacroFingerprint = (numbers: number[]) => {
+        const definitions = [
+            { key: 'FREQ_MARKOV', name: 'Fréquence & Markov', getVal: (n: number) => (stdFreq[n] + stdMarkov[n]) / 2.0 },
+            { key: 'GAPS_CADENCE', name: 'Écarts & Cadences', getVal: (n: number) => stdGap[n] },
+            { key: 'TEMPORAL_HAWKES', name: 'Temporel & Hawkes', getVal: (n: number) => stdMomentum[n] },
+            { key: 'SPECTRAL_FOURIER', name: 'Spectral & Harmonique', getVal: (n: number) => stdSpectral[n] },
+            { key: 'SPATIAL_FRACTAL', name: 'Spatial & Fractal', getVal: (n: number) => (stdSpatial[n] + stdFractal[n]) / 2.0 },
+            {
+              key: 'MACHINE_BAYES',
+              name: 'Machine & Bayes',
+              getVal: (n: number) =>
+                (weights[AlgoKey.MACHINE_TRANSFER] ?? 0) > 0
+                  ? (stdBayes[n] + stdVectors[AlgoKey.MACHINE_TRANSFER][n]) / 2.0
+                  : stdBayes[n]
+            }
+        ];
+
         let totalEnergy = 0;
-        const rawEnergies = MACRO_FAMILY_DEFINITIONS.map(def => {
+        const rawEnergies = definitions.map(def => {
             let energy = 0;
             numbers.forEach(n => {
-                let weightedSum = 0;
-                let weightAcc = 0;
-                for (const algo of def.algos) {
-                    const w = Math.max(0, weights[algo] ?? 0);
-                    const v = stdVectors[algo]?.[n] ?? 0;
-                    if (w > 0) {
-                        weightedSum += v * w;
-                        weightAcc += w;
-                    }
-                }
-                const familyVal = weightAcc > 1e-9
-                    ? weightedSum / weightAcc
-                    : def.algos.reduce((acc, a) => acc + (stdVectors[a]?.[n] ?? 0), 0) / Math.max(1, def.algos.length);
-                energy += Math.max(0.05, familyVal + 2.0);
+                energy += Math.max(0.05, def.getVal(n) + 2.0);
             });
             totalEnergy += energy;
             return { def, energy };

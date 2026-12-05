@@ -890,35 +890,3 @@ export function computeHedgeFixedShareStepHpc(
 
   return { weights: out, eta, alpha, engine: 'TS_FALLBACK' };
 }
-
-/**
- * Exécution asynchrone hors thread principal via wasmHpcWorkerPool.
- */
-export async function computeEpigenomeMatrixAsync(
-  input: EpigenomeMatrixHpcInput
-): Promise<EpigenomeMatrixHpcOutput> {
-  const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeEpigenomeMatrixHpcAsync(input);
-}
-
-export async function computeSequenceOrderMetricsAsync(
-  seqA: Uint32Array | number[],
-  seqB: Uint32Array | number[]
-): Promise<SequenceOrderMetricsHpcResult> {
-  const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeSequenceOrderMetricsHpcAsync(seqA, seqB);
-}
-
-export async function scoreEpigenomeWalkForwardStepAsync(
-  input: EpigenomeWalkForwardStepHpcInput
-): Promise<EpigenomeWalkForwardStepHpcOutput> {
-  const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.scoreEpigenomeWalkForwardStepHpcAsync(input);
-}
-
-export async function computeHedgeFixedShareStepAsync(
-  input: HedgeFixedShareStepHpcInput
-): Promise<HedgeFixedShareStepHpcOutput> {
-  const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeHedgeFixedShareStepHpcAsync(input);
-}

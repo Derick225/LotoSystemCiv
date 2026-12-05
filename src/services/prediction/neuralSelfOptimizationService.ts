@@ -1301,67 +1301,28 @@ export const runNeuralSelfOptimizationAsync = (
   params: Partial<NeuralHyperparameters> = {},
   onEpochProgress?: NeuralEpochProgressCallback
 ): Promise<NeuralOptimizationResult> => {
-  const runFallback = () =>
-    runNeuralSelfOptimization(
-      drawName,
-      history,
-      initialWeights,
-      params,
-      onEpochProgress
-    );
-
   if (typeof Worker !== 'undefined') {
     return new Promise((resolve, reject) => {
       let worker: Worker | null = null;
-      let settled = false;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-
-      const cleanup = () => {
-        if (timer) {
-          clearTimeout(timer);
-          timer = null;
-        }
-        try {
-          worker?.terminate();
-        } catch {
-          // Ignorer erreur terminaison
-        }
-      };
-
-      const settleResolve = (val: NeuralOptimizationResult) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(val);
-      };
-
-      const settleFallback = () => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        try {
-          resolve(runFallback());
-        } catch (err) {
-          reject(err);
-        }
-      };
-
       try {
         worker = new Worker(
           new URL('../workers/neuralOptimization.worker.ts', import.meta.url),
           { type: 'module' }
         );
       } catch {
-        settleFallback();
+        resolve(
+          runNeuralSelfOptimization(
+            drawName,
+            history,
+            initialWeights,
+            params,
+            onEpochProgress
+          )
+        );
         return;
       }
 
-      timer = setTimeout(() => {
-        settleFallback();
-      }, 60000);
-
       worker.onmessage = (event: MessageEvent) => {
-        if (settled) return;
         const msg = event.data as
           | {
               type: 'EPOCH_PROGRESS';
@@ -1373,7 +1334,7 @@ export const runNeuralSelfOptimizationAsync = (
           | { type: 'COMPLETE'; result: NeuralOptimizationResult }
           | { type: 'ERROR'; error: string };
 
-        if (msg?.type === 'EPOCH_PROGRESS') {
+        if (msg.type === 'EPOCH_PROGRESS') {
           if (onEpochProgress) {
             onEpochProgress(
               msg.epoch,
@@ -1385,33 +1346,41 @@ export const runNeuralSelfOptimizationAsync = (
           return;
         }
 
-        if (msg?.type === 'COMPLETE') {
-          settleResolve(msg.result);
+        if (msg.type === 'COMPLETE') {
+          worker?.terminate();
+          resolve(msg.result);
           return;
         }
 
-        if (msg?.type === 'ERROR') {
-          settled = true;
-          cleanup();
+        if (msg.type === 'ERROR') {
+          worker?.terminate();
           reject(new Error(msg.error));
         }
       };
 
       worker.onerror = () => {
-        settleFallback();
+        worker?.terminate();
+        resolve(
+          runNeuralSelfOptimization(
+            drawName,
+            history,
+            initialWeights,
+            params,
+            onEpochProgress
+          )
+        );
       };
 
-      worker.onmessageerror = () => {
-        settleFallback();
-      };
-
-      try {
-        worker.postMessage({ drawName, history, initialWeights, params });
-      } catch {
-        settleFallback();
-      }
+      worker.postMessage({ drawName, history, initialWeights, params });
     });
   }
 
-  return Promise.resolve(runFallback());
+  const result = runNeuralSelfOptimization(
+    drawName,
+    history,
+    initialWeights,
+    params,
+    onEpochProgress
+  );
+  return Promise.resolve(result);
 };

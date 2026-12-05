@@ -30,25 +30,7 @@ import {
   computeTensorScoreHpc,
   computeTopologicalProximityVectorHpc,
 } from '../wasm/lotoEngineBridge';
-import {
-  computeEpigenomeMatrixHpc,
-  computeSequenceOrderMetricsHpc,
-  scoreEpigenomeWalkForwardStepHpc,
-  computeHedgeFixedShareStepHpc,
-} from '../wasm/epigenomeBridge';
-import {
-  runMonteCarloWhatIfHpc,
-  computeKlDivergenceHpc,
-  runFinancialSimulationHpc,
-  computeClosedLoopAutopsyHpc,
-  optimizeNeuralWeightsBceHpc,
-} from '../wasm/simulationAutopsyBridge';
-import {
-  computeGapRangeAnalysisHpc,
-  computeGapRangeWalkForwardHpc,
-  mineCyclePatternsHpc,
-} from '../wasm/gapRangePatternBridge';
-import { collectTransferables } from './zeroCopy';
+import { collectTransferables, unpackHistory } from './zeroCopy';
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -68,7 +50,7 @@ async function ensureWasmInitialized(): Promise<boolean> {
 ensureWasmInitialized();
 
 ctx.onmessage = async (e: MessageEvent) => {
-  const { taskId, task, payload } = e.data;
+  const { taskId, task, payload, historyBuffer, drawCount, winningCount, totalCols } = e.data;
 
   try {
     await ensureWasmInitialized();
@@ -181,79 +163,6 @@ ctx.onmessage = async (e: MessageEvent) => {
         const feat = p.featuresFlat instanceof Float64Array ? p.featuresFlat : new Float64Array(p.featuresFlat || []);
         const w = p.weights instanceof Float64Array ? p.weights : new Float64Array(p.weights || []);
         result = computeTensorScoreHpc(feat, w, p.numNumbers || 90, p.numFeatures);
-        break;
-      }
-
-      // --- Pont Épigénome & Ordre Séquentiel ADN ---
-      case 'EPIGENOME_MATRIX_HPC': {
-        result = computeEpigenomeMatrixHpc(p);
-        break;
-      }
-
-      case 'SEQUENCE_ORDER_METRICS_HPC': {
-        result = computeSequenceOrderMetricsHpc(p.seqA || [], p.seqB || []);
-        break;
-      }
-
-      case 'EPIGENOME_WALK_FORWARD_STEP_HPC': {
-        result = scoreEpigenomeWalkForwardStepHpc(p);
-        break;
-      }
-
-      case 'HEDGE_FIXED_SHARE_STEP_HPC': {
-        result = computeHedgeFixedShareStepHpc(p);
-        break;
-      }
-
-      // --- Pont Simulation What-If, Finance & Autopsie ---
-      case 'MONTE_CARLO_WHATIF_HPC': {
-        result = runMonteCarloWhatIfHpc(p);
-        break;
-      }
-
-      case 'KL_DIVERGENCE_HPC': {
-        result = computeKlDivergenceHpc(p.pBase || [], p.pSim || []);
-        break;
-      }
-
-      case 'FINANCIAL_SIMULATION_HPC': {
-        result = runFinancialSimulationHpc(p);
-        break;
-      }
-
-      case 'CLOSED_LOOP_AUTOPSY_HPC': {
-        result = computeClosedLoopAutopsyHpc(p);
-        break;
-      }
-
-      case 'NEURAL_BCE_OPT_HPC': {
-        result = optimizeNeuralWeightsBceHpc(p);
-        break;
-      }
-
-      // --- Pont Séquences d'Écarts & Extraction Combinatoire ---
-      case 'GAP_RANGE_ANALYSIS_HPC': {
-        const flat = p.chronoDrawsFlat instanceof Int32Array ? p.chronoDrawsFlat : new Int32Array(p.chronoDrawsFlat || []);
-        result = computeGapRangeAnalysisHpc(flat, p.numDraws || 0, p.winCols || 5);
-        break;
-      }
-
-      case 'GAP_RANGE_WALK_FORWARD_HPC': {
-        const flat = p.chronoDrawsFlat instanceof Int32Array ? p.chronoDrawsFlat : new Int32Array(p.chronoDrawsFlat || []);
-        result = computeGapRangeWalkForwardHpc(flat, p.numDraws || 0, p.winCols || 5, p.windowSize || 30);
-        break;
-      }
-
-      case 'MINE_CYCLE_PATTERNS_HPC': {
-        const flat = p.chronoDrawsFlat instanceof Int32Array ? p.chronoDrawsFlat : new Int32Array(p.chronoDrawsFlat || []);
-        result = mineCyclePatternsHpc(
-          flat,
-          p.numDraws || 0,
-          p.winCols || 5,
-          p.cycleLengthRaw || 10,
-          p.minSupportOverride ?? 0,
-          p.includeTransitions !== false
-        );
         break;
       }
 

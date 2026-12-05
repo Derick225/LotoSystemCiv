@@ -21,19 +21,14 @@ import {
   Tooltip,
 } from "recharts";
 import { AnimatePresence, motion } from "framer-motion";
-import type { DrawResult, PlatinumResult, PlatinumScenario, Prediction } from "../../../types";
-import type { ActiveGenomicProfile } from "../../../shared/genomic.types";
-import { ACTIVE_ALGO_COUNT, type AlgoKey, type ScoreBreakdown } from "../../../shared/prediction.types";
+import type { PlatinumResult, PlatinumScenario } from "../../../types";
 import { PlatinumStochasticModelCard } from "../../analysis/PlatinumStochasticModelCard";
 import { TicketXRay } from "../../TicketXRay";
-import { BallGeneTraceabilityDeck } from "../../prediction/BallGeneTraceabilityDeck";
 import { ScenarioCard } from "./ScenarioCard";
 import { metricHue, regimeTint } from "./metaAnalystHelpers";
 
 interface ScenariosOverviewSectionProps {
   drawName: string;
-  history: DrawResult[];
-  activeGenomicProfile?: ActiveGenomicProfile | null;
   result: PlatinumResult | null;
   isInferring: boolean;
   selectedScenarioId: string | null;
@@ -52,8 +47,6 @@ interface ScenariosOverviewSectionProps {
 
 export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> = ({
   drawName,
-  history,
-  activeGenomicProfile,
   result,
   isInferring,
   selectedScenarioId,
@@ -69,34 +62,6 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
   onExportScenario,
   onSwitchToGenome,
 }) => {
-  const scenarioPredictionProxy = React.useMemo<Prediction | null>(() => {
-    if (!result || !selectedScenario) return null;
-    const breakdown: Record<number, ScoreBreakdown> = {};
-    const channels = Object.entries(result.channelScores ?? {}) as [AlgoKey, number[]][];
-    if (channels.length > 0) {
-      (selectedScenario.numbers || []).forEach((num) => {
-        const entry: ScoreBreakdown = {};
-        channels.forEach(([key, values]) => {
-          const v = values?.[num];
-          if (typeof v === "number" && Number.isFinite(v)) {
-            entry[key] = Number(v.toFixed(2));
-          }
-        });
-        breakdown[num] = entry;
-      });
-    }
-    return {
-      drawName,
-      suggestedNumbers: selectedScenario.numbers,
-      candidates: [],
-      confidence: result.confidence,
-      analysis: selectedScenario.description,
-      breakdown,
-      genomicProfileSignature: activeGenomicProfile?.sequenceSignature,
-      scenarioName: selectedScenario.name,
-      timestamp: result.timestamp || Date.now(),
-    };
-  }, [result, selectedScenario, drawName, activeGenomicProfile]);
   return (
     <>
       {!result && !isInferring && (
@@ -112,13 +77,13 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
             unifié à partir de tous les modèles disponibles.
           </p>
           <p className="text-slate-500 max-w-md text-xs leading-relaxed mb-8">
-            Astuce : Vous pouvez explorer l'autopsie génomique et le radar des {ACTIVE_ALGO_COUNT} gènes
+            Astuce : Vous pouvez explorer l'autopsie génomique et le tamisage fréquentiel
             dès maintenant dans l'onglet{" "}
             <button
               onClick={onSwitchToGenome}
               className="text-violet-400 font-bold underline hover:text-violet-300"
             >
-              Génome &amp; Radar ADN
+              Génome &amp; Tamis ADN
             </button>
             , sans attendre l'inférence.
           </p>
@@ -157,7 +122,7 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
 
             <div className="bg-slate-900 p-4 rounded-3xl border border-white/5 flex flex-col justify-between">
               <span className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center justify-between">
-                <span>ADN Algorithmique Actif</span>
+                <span>Tamis ADN Actif</span>
                 <Dna size={14} className="text-violet-400" />
               </span>
               <div className="mt-2 text-2xl font-black text-violet-400 flex items-baseline gap-1">
@@ -171,10 +136,10 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                 )}
               </div>
               <span className="text-[9px] font-mono text-slate-400 mt-1 truncate">
-                Dominants :{" "}
-                {result.dnaSieveInfo?.dominantAlgos?.length
-                  ? result.dnaSieveInfo.dominantAlgos.slice(0, 2).join(" • ")
-                  : `${ACTIVE_ALGO_COUNT} gènes actifs`}
+                Intensité :{" "}
+                {typeof result.dnaSieveInfo?.sieveIntensityPercent === "number"
+                  ? `${result.dnaSieveInfo.sieveIntensityPercent}%`
+                  : "n/d"}
               </span>
             </div>
 
@@ -396,19 +361,6 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                     score={selectedScenario.relativeIndex}
                     showTitle={false}
                   />
-
-                  {scenarioPredictionProxy && (
-                    <div className="mt-6">
-                      <BallGeneTraceabilityDeck
-                        prediction={scenarioPredictionProxy}
-                        drawName={drawName}
-                        history={history}
-                        numbersOverride={selectedScenario.numbers}
-                        title={`Traçabilité Génique · ${selectedScenario.name}`}
-                        compact
-                      />
-                    </div>
-                  )}
 
                   <div className="mt-6 flex items-start gap-3 p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
                     <AlertCircle

@@ -1,29 +1,36 @@
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { AlgoWeights, DrawResult } from "../../types";
 import { useNexusStore } from "../../store/useNexusStore";
 import {
   Activity,
+  AlertTriangle,
   ArrowDownRight,
   ArrowUpRight,
+  CheckCircle2,
   Cpu,
   Dna,
+  Download,
+  Fingerprint,
   Layers,
   RefreshCw,
   Scale,
   Sparkles,
   TrendingDown,
+  TrendingUp,
+  Zap,
   ShieldCheck,
   Sliders,
 } from "lucide-react";
 import {
   calculateDnaPerformanceDrift,
   type DnaPerformanceDriftReport,
+  type NumberDnaAttribution,
 } from "../../services/prediction/dnaAuditLogService";
-import { CATEGORY_META, DRIFT_STATUS_META } from "../prediction/dnaHistory/dnaHistoryUtils";
 import { NumberBall } from "../NumberBall";
 import { audioEngine } from "../../utils/audioEngine";
 import { useToast } from "../ui/Toast";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
+import { saveAlgoWeights } from "../../services/prediction/weightsManager";
 
 interface DnaPerformanceDriftPanelProps {
   drawName: string;
@@ -40,38 +47,28 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
 }) => {
   const { showToast } = useToast();
   const updateGlobalWeights = useNexusStore((state) => state.updateGlobalWeights);
-  const refreshGenomicProfile = useNexusStore((state) => state.refreshGenomicProfile);
 
   const [loading, setLoading] = useState(false);
   const [report, setReport] = useState<DnaPerformanceDriftReport | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [applyingFix, setApplyingFix] = useState(false);
-  const evalSeqRef = useRef(0);
 
   const runDriftEvaluation = useCallback(async () => {
-    const seq = ++evalSeqRef.current;
     setLoading(true);
     try {
       const cleanHistory = purifyHistoryForDraw(drawName, history);
       const res = await calculateDnaPerformanceDrift(drawName, cleanHistory, activeWeights);
-      if (seq !== evalSeqRef.current) return;
       setReport(res);
     } catch (err) {
-      if (seq !== evalSeqRef.current) return;
       console.error("[DnaDriftPanel] Erreur d'évaluation:", err);
       showToast("Erreur lors du calcul de la dérive ADN", "error");
     } finally {
-      if (seq === evalSeqRef.current) {
-        setLoading(false);
-      }
+      setLoading(false);
     }
   }, [drawName, history, activeWeights, showToast]);
 
   useEffect(() => {
     runDriftEvaluation();
-    return () => {
-      evalSeqRef.current += 1;
-    };
   }, [runDriftEvaluation]);
 
   const handleApplyAdjustments = async () => {
@@ -94,26 +91,23 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
         drawName,
         weights: updatedWeights,
         origin: "HYPERPARAM_TUNER",
-        useKalmanSmoothing: true,
         causalAuditTrail: [
-          `Compensation de dérive ADN avec lissage de Kalman appliquée sur ${drawName}`,
+          `Compensation de dérive ADN appliquée sur ${drawName}`,
           `Dérive globale mesurée: ${(report.overallDriftPercentage || 0).toFixed(1)}%`,
           `Erreur quadratique de dérive: ${(report.brierScore || 0).toFixed(4)} | Divergence KL: ${(report.klDivergence || 0).toFixed(2)} nats`,
           `Recalibration continue: ${report.recommendedDnaAdjustments.length} algorithmes évalués, ${(report.algorithmDriftBreakdown || []).filter((a) => a.status !== "OPTIMAL").length} hors bande typique`,
         ],
-        reason: `Régulation Dérive ADN + Kalman (${(report.overallDriftPercentage || 0).toFixed(1)}%)`,
+        reason: `Régulation Dérive ADN (${(report.overallDriftPercentage || 0).toFixed(1)}%)`,
         history,
       });
 
-      await updateGlobalWeights(optResult.appliedWeights, drawName);
-      await refreshGenomicProfile(drawName, { force: true });
       if (onWeightsUpdated) {
         onWeightsUpdated(optResult.appliedWeights);
       }
       showToast(
         optResult.wasDamped
-          ? `Calibration ADN avec lissage de Kalman appliquée (amortissement Δ=${(optResult.driftDelta * 100).toFixed(1)}%).`
-          : `Calibration ADN avec lissage de Kalman appliquée (${optResult.fingerprint}).`,
+          ? `Ajustements ADN appliqués avec amortissement continu de sécurité (Δ=${(optResult.driftDelta * 100).toFixed(1)}%).`
+          : "Ajustements de calibration ADN appliqués avec succès !",
         optResult.wasDamped ? "warning" : "success"
       );
       runDriftEvaluation();
@@ -134,19 +128,18 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
     <div className="space-y-6 text-slate-100 font-sans">
       {/* 1. Header & Quick Actions */}
       <div className="bg-slate-900 border border-slate-800 p-6 rounded-3xl flex flex-col lg:flex-row justify-between items-start lg:items-center gap-6 shadow-xl relative overflow-hidden">
-        <div className="space-y-1.5 z-10">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-400">
-              <Activity size={13} />
+        <div className="space-y-1 z-10">
+          <div className="flex items-center gap-2">
+            <span className="px-3 py-1 bg-amber-500/20 text-amber-400 border border-amber-500/30 text-[10px] font-black uppercase tracking-widest rounded-full flex items-center gap-1.5">
+              <Activity size={12} className="animate-pulse" />
               Surveillance Post-Tirage
             </span>
-            <span className="text-slate-700">•</span>
-            <span className="text-[11px] font-mono text-slate-400">
-              Tirage actif : <strong className="text-slate-200">{drawName}</strong>
+            <span className="text-[10px] font-mono text-slate-500 uppercase">
+              Tirage Actif : {drawName}
             </span>
           </div>
           <h3 className="text-xl md:text-3xl font-black uppercase tracking-tight text-white flex items-center gap-3">
-            Dérive de Performance ADN
+            Dérive de Performance ADN (Neural Drift)
           </h3>
           <p className="text-xs text-slate-400 max-w-2xl">
             Mesure différentiable de l'écart entre le profil ADN injecté par le moteur neural et la
@@ -164,17 +157,17 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
             className="flex items-center gap-2 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-xl text-xs font-bold text-slate-200 transition-all cursor-pointer disabled:opacity-50"
           >
             <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
-            <span>Recalculer la Dérive</span>
+            <span>Recalculer le Drift</span>
           </button>
 
           {report && report.recommendedDnaAdjustments.length > 0 && (
             <button
               onClick={handleApplyAdjustments}
               disabled={applyingFix}
-              className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-emerald-950/40 transition-all cursor-pointer disabled:opacity-50"
+              className="flex items-center gap-2 px-5 py-2.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-lg shadow-emerald-900/30 transition-all cursor-pointer disabled:opacity-50"
             >
               <Sparkles size={14} />
-              <span>{applyingFix ? "Calibration Kalman…" : "Calibrer (Kalman)"}</span>
+              <span>{applyingFix ? "Calibration..." : "Calibrer les Poids"}</span>
             </button>
           )}
         </div>
@@ -186,10 +179,10 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
           {/* Métrique 1: Dérive Globale */}
           <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl space-y-1">
             <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-400">
-              <span>Dérive Globale</span>
+              <span>Drift Global Neural</span>
               <TrendingDown size={14} className="text-amber-400" />
             </div>
-            <div className="flex items-baseline gap-2 tabular-nums">
+            <div className="flex items-baseline gap-2">
               <span
                 className={`text-2xl md:text-3xl font-black font-mono ${
                   report.overallDriftPercentage < 20
@@ -223,7 +216,7 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
               <span>Divergence de Kullback</span>
               <Cpu size={14} className="text-purple-400" />
             </div>
-            <div className="flex items-baseline gap-2 tabular-nums">
+            <div className="flex items-baseline gap-2">
               <span className="text-2xl md:text-3xl font-black font-mono text-purple-400">
                 {report.klDivergence}
               </span>
@@ -237,27 +230,27 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
           {/* Métrique 3: Brier Quadratic Score */}
           <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl space-y-1">
             <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-400">
-              <span>Score de Brier (Erreur)</span>
+              <span>Brier Score (Erreur)</span>
               <Scale size={14} className="text-sky-400" />
             </div>
-            <div className="flex items-baseline gap-2 tabular-nums">
+            <div className="flex items-baseline gap-2">
               <span className="text-2xl md:text-3xl font-black font-mono text-sky-400">
                 {report.brierScore}
               </span>
-              <span className="text-xs text-slate-500">EQM</span>
+              <span className="text-xs text-slate-500">MSE</span>
             </div>
             <p className="text-[10px] text-slate-500 truncate">
               Mesure d'erreur continue objective
             </p>
           </div>
 
-          {/* Métrique 4: Échantillon Évalué */}
+          {/* Métrique 4: Taux d'Attribution Utile */}
           <div className="bg-slate-900 border border-slate-800 p-5 rounded-2xl space-y-1">
             <div className="flex items-center justify-between text-[10px] font-black uppercase tracking-wider text-slate-400">
               <span>Échantillon Évalué</span>
               <Layers size={14} className="text-emerald-400" />
             </div>
-            <div className="flex items-baseline gap-2 tabular-nums">
+            <div className="flex items-baseline gap-2">
               <span className="text-2xl md:text-3xl font-black font-mono text-emerald-400">
                 {report.evaluatedDrawsCount}
               </span>
@@ -273,7 +266,7 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
       {/* 3. Attribution ADN des Numéros du Dernier Tirage */}
       {report && report.winningNumbersAttribution.length > 0 && (
         <div className="bg-slate-900 border border-slate-800 rounded-3xl p-6 space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Dna size={16} className="text-purple-400" />
               <h4 className="text-sm font-black uppercase tracking-wider text-white">
@@ -285,72 +278,28 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
             </span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {report.winningNumbersAttribution.map((attr) => {
-              const catMeta = CATEGORY_META[attr.causalCategory] || CATEGORY_META.NOISE_ATTRIBUTED;
-              const CatIcon = catMeta.icon;
-              const domDelta = attr.algoDeltas?.[attr.dominantAlgo];
-              const hasDelta = typeof domDelta === "number" && Number.isFinite(domDelta);
-              const preDrawRank =
-                typeof attr.preDrawRank === "number" && Number.isFinite(attr.preDrawRank)
-                  ? `#${attr.preDrawRank} / 90`
-                  : "#— / 90";
-
-              return (
-                <div
-                  key={attr.number}
-                  className="bg-slate-950 border border-slate-800 p-3.5 rounded-2xl flex flex-col justify-between gap-2.5 hover:border-slate-700 transition-colors"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <NumberBall number={attr.number} size="md" />
-                    <div className="text-right font-mono tabular-nums space-y-0.5">
-                      <div className="text-[11px] font-bold text-slate-200" title="Rang pré-tirage anté-résultat">
-                        Rang {preDrawRank}
-                      </div>
-                      <div className="text-[10px] text-purple-300 font-semibold">
-                        Part {attr.dominantWeight.toFixed(1)}%
-                      </div>
-                      {hasDelta && (
-                        <div
-                          className={`text-[10px] font-bold ${
-                            domDelta > 0.05
-                              ? "text-emerald-400"
-                              : domDelta < -0.05
-                              ? "text-rose-400"
-                              : "text-slate-400"
-                          }`}
-                          title="Écart entre activation pré-tirage et poids actif du canal dominant"
-                        >
-                          Δ {domDelta >= 0 ? "+" : ""}
-                          {domDelta.toFixed(1)}%
-                        </div>
-                      )}
-                    </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-3">
+            {report.winningNumbersAttribution.map((attr) => (
+              <div
+                key={attr.number}
+                className="bg-slate-950 border border-slate-800 p-3.5 rounded-2xl space-y-2 hover:border-slate-700 transition-all"
+              >
+                <div className="flex items-center justify-between">
+                  <NumberBall number={attr.number} size="md" />
+                  <span className="text-[9px] font-mono text-purple-400 font-bold bg-purple-950/60 px-2 py-0.5 rounded-full border border-purple-800/40">
+                    Poids {attr.dominantWeight.toFixed(1)}%
+                  </span>
+                </div>
+                <div>
+                  <div className="text-xs font-bold text-white truncate">
+                    {attr.dominantAlgoLabel}
                   </div>
-
-                  <div className="space-y-1">
-                    <div className="text-xs font-bold text-white truncate" title={attr.dominantAlgoLabel}>
-                      {attr.dominantAlgoLabel}
-                    </div>
-                    <div className={`flex items-center gap-1.5 text-[11px] font-medium ${catMeta.accent}`}>
-                      <CatIcon size={12} className="shrink-0" />
-                      <span className="truncate">{catMeta.label}</span>
-                    </div>
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-400">
-                    <span>Spectre {attr.spectralPower.toFixed(1)}%</span>
-                    {attr.fromPrevMachine ? (
-                      <span className="text-amber-300 font-semibold">Report machine n-1</span>
-                    ) : attr.inMachineTray ? (
-                      <span className="text-cyan-300 font-semibold">En machine</span>
-                    ) : (
-                      <span className="text-slate-500">Tirage pur</span>
-                    )}
+                  <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                    {attr.causalCategory}
                   </div>
                 </div>
-              );
-            })}
+              </div>
+            ))}
           </div>
         </div>
       )}
@@ -365,7 +314,7 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
                 Matrice de Dérive par Moteur Algorithmique
               </h4>
               <p className="text-xs text-slate-400 mt-0.5">
-                Comparaison du poids injecté (wᵢ) et de l'utilité empirique réelle (uᵢ).
+                Comparaison du poids injecté ($w_i$) et de l'utilité empirique réelle ($u_i$).
               </p>
             </div>
 
@@ -373,10 +322,10 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
             <div className="flex flex-wrap items-center gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
               {[
                 { id: "all", label: "Tous" },
-                { id: "DIVERGENT", label: "Divergents" },
-                { id: "OVER_WEIGHTED", label: "Surpondérés" },
-                { id: "UNDER_WEIGHTED", label: "Sous-pondérés" },
-                { id: "OPTIMAL", label: "Équilibrés" },
+                { id: "DIVERGENT", label: "Divergents", color: "text-rose-400" },
+                { id: "OVER_WEIGHTED", label: "Surpondérés", color: "text-amber-400" },
+                { id: "UNDER_WEIGHTED", label: "Sous-pondérés", color: "text-sky-400" },
+                { id: "OPTIMAL", label: "Optimaux", color: "text-emerald-400" },
               ].map((f) => (
                 <button
                   key={f.id}
@@ -398,24 +347,29 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
               <thead>
                 <tr className="border-b border-slate-800 text-slate-400 font-mono text-[10px] uppercase">
                   <th className="py-3 px-3">Algorithme</th>
-                  <th className="py-3 px-3 text-right">Poids Injecté (w)</th>
-                  <th className="py-3 px-3 text-right">Utilité Réelle (u)</th>
-                  <th className="py-3 px-3 text-right">Écart (Δ)</th>
-                  <th className="py-3 px-3 text-center">Statut</th>
-                  <th className="py-3 px-3 text-right">Dominances</th>
+                  <th className="py-3 px-3 text-right">Poids Injecté ($w$)</th>
+                  <th className="py-3 px-3 text-right">Utilité Réelle ($u$)</th>
+                  <th className="py-3 px-3 text-right">Écart ($\Delta$)</th>
+                  <th className="py-3 px-3 text-center">Statut Dérive</th>
+                  <th className="py-3 px-3 text-right">Hits Observés</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-800/60 font-mono tabular-nums">
+              <tbody className="divide-y divide-slate-800/60 font-mono">
                 {filteredAlgorithms.map((algo) => {
-                  const statusMeta = DRIFT_STATUS_META[algo.status] || DRIFT_STATUS_META.OPTIMAL;
+                  const isDivergent = algo.status === "DIVERGENT";
+                  const isOver = algo.status === "OVER_WEIGHTED";
+                  const isUnder = algo.status === "UNDER_WEIGHTED";
 
                   return (
                     <tr
                       key={algo.algoKey}
                       className="hover:bg-slate-800/40 transition-colors duration-150"
                     >
-                      <td className="py-3 px-3 font-sans font-semibold text-white">
-                        {algo.label}
+                      <td className="py-3 px-3 font-sans font-bold text-white flex items-center gap-2">
+                        <span>{algo.label}</span>
+                        <span className="text-[10px] text-slate-500 font-mono">
+                          ({algo.algoKey})
+                        </span>
                       </td>
                       <td className="py-3 px-3 text-right text-slate-300">
                         {(algo.injectedWeight * 100).toFixed(1)}%
@@ -425,7 +379,7 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
                       </td>
                       <td className="py-3 px-3 text-right">
                         <span
-                          className={`inline-flex items-center justify-end gap-1 font-bold ${
+                          className={`flex items-center justify-end gap-1 font-bold ${
                             algo.driftDelta > 0
                               ? "text-amber-400"
                               : algo.driftDelta < 0
@@ -441,11 +395,19 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
                           {Math.abs(algo.driftDelta * 100).toFixed(1)}%
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-center font-sans">
+                      <td className="py-3 px-3 text-center">
                         <span
-                          className={`inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold border ${statusMeta.badgeClass}`}
+                          className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider border ${
+                            isDivergent
+                              ? "bg-rose-500/20 text-rose-400 border-rose-500/30"
+                              : isOver
+                              ? "bg-amber-500/20 text-amber-400 border-amber-500/30"
+                              : isUnder
+                              ? "bg-sky-500/20 text-sky-400 border-sky-500/30"
+                              : "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
+                          }`}
                         >
-                          {statusMeta.label}
+                          {algo.status}
                         </span>
                       </td>
                       <td className="py-3 px-3 text-right text-slate-300 font-bold">
@@ -474,7 +436,7 @@ export const DnaPerformanceDriftPanel: React.FC<DnaPerformanceDriftPanelProps> =
             {report.causalSummary.map((text, idx) => (
               <div
                 key={idx}
-                className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-300 flex items-start gap-2.5"
+                className="p-3 bg-slate-950 rounded-xl border border-slate-850 text-xs text-slate-300 flex items-start gap-2.5"
               >
                 <span className="text-indigo-400 font-bold mt-0.5">•</span>
                 <span>{text}</span>

@@ -9,21 +9,10 @@ export interface NumberBallProps {
   confidence?: number;
   isAttractor?: boolean;
   selected?: boolean;
-  preDrawRank?: number;
-  isPromotedByInoculation?: boolean;
 }
 
 export const NumberBall: React.FC<NumberBallProps> = React.memo(
-  ({
-    number,
-    size = "md",
-    glow,
-    confidence,
-    isAttractor,
-    selected,
-    preDrawRank,
-    isPromotedByInoculation,
-  }) => {
+  ({ number, size = "md", glow, confidence, isAttractor, selected }) => {
     const sizes = {
       xs: "w-6 h-6 text-[10px]",
       sm: "w-8 h-8 text-xs",
@@ -37,9 +26,8 @@ export const NumberBall: React.FC<NumberBallProps> = React.memo(
         className={`
         relative ${sizes[size]} ${getNumberColor(number)}
         rounded-full flex items-center justify-center font-black text-white
-        border-2 shadow-xl transition-transform hover:scale-105 active:scale-95 cursor-pointer select-none touch-manipulation tabular-nums
-        ${glow || isAttractor ? "ring-4 ring-indigo-500/45" : ""}
-        ${isPromotedByInoculation ? "ring-2 ring-cyan-400" : ""}
+        border-2 shadow-2xl transition-all hover:scale-110 active:scale-90 cursor-pointer select-none touch-manipulation
+        ${glow || isAttractor ? "animate-glow ring-4 ring-indigo-500/50" : ""}
         ${selected ? "ring-4 ring-white border-white" : ""}
         ${confidence && confidence > 80 ? "shadow-indigo-500/40" : ""}
       `}
@@ -51,21 +39,11 @@ export const NumberBall: React.FC<NumberBallProps> = React.memo(
         }}
       >
         {number}
-        {confidence !== undefined && size !== "sm" && size !== "xs" && (
-          <div className="absolute -top-1 -right-1 bg-white text-indigo-900 text-[10px] px-1 rounded-md font-bold shadow-sm font-mono tabular-nums">
+        {confidence !== undefined && size !== "sm" && (
+          <div className="absolute -top-1 -right-1 bg-white text-indigo-900 text-[10px] px-1 rounded-md font-bold shadow-sm">
             {Math.round(confidence)}%
           </div>
         )}
-        {typeof preDrawRank === "number" &&
-          Number.isFinite(preDrawRank) &&
-          size !== "xs" && (
-            <div
-              className="absolute -bottom-1.5 -right-1.5 bg-slate-950/90 text-cyan-300 border border-cyan-500/40 text-[9px] px-1 rounded font-mono font-bold shadow-sm tabular-nums leading-tight"
-              title={`Rang pré-tirage #${preDrawRank} / 90`}
-            >
-              #{preDrawRank}
-            </div>
-          )}
       </div>
     );
   },

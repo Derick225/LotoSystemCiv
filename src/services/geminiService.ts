@@ -1,6 +1,4 @@
 import { DrawResult, GeminiReasoning, ForensicReport, SpectralDeviation } from '../types';
-import { apiClient } from '../core/api/apiClient';
-import { isSupabaseConfigured } from './supabaseClient';
 
 // Bornes structurelles du domaine de température et point fixe de la marche aléatoire.
 // Aucun de ces paramètres n'est ajusté sur des données : ce sont des définitions de domaine.
@@ -688,79 +686,10 @@ export const generateGlobalForensicSynthesis = async (
 };
 
 /**
- * Lecture optique de ticket via la fonction Edge `ask-oracle` (`task: 'scanTicket'`).
- * Sans backend cloud configuré ou si l'image est illisible/invalide, retourne null afin de ne
- * jamais présenter de numéros synthétiques comme une lecture réelle.
+ * Lecture optique de ticket : aucune capacité d'OCR n'existe dans le client. L'OCR réel est
+ * assuré par la fonction Edge (Gemini Vision), qui dispose du modèle multimodal. Fabriquer des
+ * numéros localement reviendrait à présenter des données synthétiques comme une lecture réelle.
  */
-const sanitizeLotoNumbers = (values: unknown): number[] | undefined => {
-    if (!Array.isArray(values)) return undefined;
-    const unique: number[] = [];
-    for (const item of values) {
-        const parsed = toFiniteNumber(item);
-        if (parsed !== null && Number.isInteger(parsed) && parsed >= 1 && parsed <= 90 && !unique.includes(parsed)) {
-            unique.push(parsed);
-            if (unique.length === 5) break;
-        }
-    }
-    return unique.length > 0 ? unique : undefined;
-};
-
 export const scanTicket = async (
-    imageBase64: string,
-    mimeType = 'image/jpeg',
-): Promise<{ gagnants?: number[]; date?: string; machine?: number[] } | null> => {
-    const trimmed = typeof imageBase64 === 'string' ? imageBase64.trim() : '';
-    if (!trimmed || !isSupabaseConfigured()) {
-        return null;
-    }
-
-    let resolvedMimeType = mimeType;
-    let cleanedBase64 = trimmed;
-    const dataUriMatch = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/i.exec(trimmed);
-    if (dataUriMatch) {
-        resolvedMimeType = dataUriMatch[1].toLowerCase();
-        cleanedBase64 = dataUriMatch[2].trim();
-    }
-
-    if (!cleanedBase64) {
-        return null;
-    }
-
-    try {
-        const response = await apiClient.post<{ success?: boolean; result?: unknown }>(
-            'ask-oracle',
-            {
-                task: 'scanTicket',
-                payload: {
-                    imageBase64: cleanedBase64,
-                    mimeType: resolvedMimeType,
-                },
-            },
-            { suppressErrorLogging: true },
-        );
-
-        const raw = response?.result;
-        if (!raw || typeof raw !== 'object') {
-            return null;
-        }
-
-        const record = raw as Record<string, unknown>;
-        const rawDate = typeof record.date === 'string' ? record.date.trim() : '';
-        const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : undefined;
-        const gagnants = sanitizeLotoNumbers(record.gagnants);
-        const machine = sanitizeLotoNumbers(record.machine);
-
-        if (!date && !gagnants && !machine) {
-            return null;
-        }
-
-        return {
-            ...(date ? { date } : {}),
-            ...(gagnants ? { gagnants } : {}),
-            ...(machine ? { machine } : {}),
-        };
-    } catch (error) {
-        console.warn("Échec lecture optique OCR ticket :", error);
-        return null;
-    }
-};
+    _imageBase64: string,
+): Promise<{ gagnants?: number[]; date?: string; machine?: number[] } | null> => null;

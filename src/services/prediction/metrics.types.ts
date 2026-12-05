@@ -1,21 +1,4 @@
 import { SpectralMetric, FractalMetric, VolatilityMetric, SymbioticContext, NumberRegularity } from '../../types';
-import type { AlgoKey, AlgoWeights } from '../../shared/prediction.types';
-import type { GenomicInoculationMode, GenomicPresetId, ProofGuardVerdictStatus } from '../../shared/genomic.types';
-import type { AlgoProofMetric } from './weightsManager';
-import type { DnaGeneCodon, EpistaticCoupling } from './dnaGeneSequenceService';
-
-export interface GenomicRuntimeContext {
-  inoculationMode: GenomicInoculationMode;
-  activePresetId?: GenomicPresetId;
-  selectedGeneKeys?: AlgoKey[];
-  selectedCodonIds?: string[];
-  inoculatedWeights?: AlgoWeights;
-  codons?: DnaGeneCodon[];
-  epistaticCouplings?: EpistaticCoupling[];
-  sequenceSignature?: string;
-  proofGuardVerdict?: ProofGuardVerdictStatus;
-  retentionLambda?: number;
-}
 
 export interface StatisticalBounds {
   median: number;
@@ -66,10 +49,6 @@ export interface EnhancedMetrics {
   // NOUVEAU : Bornes statistiques dynamiques pour remplacer les nombres magiques
   statisticalBounds?: StatisticalBounds;
   
-  // Preuve empirique OOS & Contexte génomique d'inoculation
-  proofMap?: Partial<Record<AlgoKey | string, AlgoProofMetric>>;
-  genomicContext?: GenomicRuntimeContext;
-
   // Couplage Déterministe ADN & Tamisage (DnaSieve)
   dnaSieve?: {
     multipliers: Record<number, number>;

@@ -62,76 +62,43 @@ export const runBayesianOptimization = async (
             return;
         }
 
-        let worker: Worker;
-        try {
-            worker = new Worker(new URL('./workers/bayesian.worker.ts?worker', import.meta.url), { type: 'module' });
-        } catch (initErr) {
-            reject(new Error(`Échec initialisation Worker Bayésien: ${initErr}`));
-            return;
-        }
+        const worker = new Worker(new URL('./workers/bayesian.worker.ts?worker', import.meta.url), { type: 'module' });
 
         const timeoutMs = 45000;
-        let settled = false;
-        let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
-
-        const cleanup = () => {
-            if (timeoutTimer) {
-                clearTimeout(timeoutTimer);
-                timeoutTimer = null;
-            }
-            try {
-                worker.terminate();
-            } catch {
-                // Ignorer erreur terminaison
-            }
-        };
-
-        const settleResolve = (val: { bestWeights: AlgoWeights; improvement: number; finalScore: number; iterations: number }) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            resolve(val);
-        };
-
-        const settleReject = (err: Error) => {
-            if (settled) return;
-            settled = true;
-            cleanup();
-            reject(err);
-        };
-
-        timeoutTimer = setTimeout(() => {
-            settleReject(new Error(`Bayesian Optimizer Timeout (${timeoutMs}ms)`));
+        const timeoutTimer = setTimeout(() => {
+            worker.terminate();
+            reject(new Error(`Bayesian Optimizer Timeout (${timeoutMs}ms)`));
         }, timeoutMs);
 
         worker.onmessage = (e) => {
-            if (settled) return;
-            const { type, data, message } = e.data || {};
+            const { type, data, message } = e.data;
 
             if (type === 'progress') {
                 if (onProgress) onProgress(data.progress, data.bestScore);
             } else if (type === 'result') {
+                clearTimeout(timeoutTimer);
+                worker.terminate();
                 if (data.observations) {
                     saveBayesianMemoryAsync(drawName, data.observations).then(() => {
-                        settleResolve(data);
+                        resolve(data);
                     }).catch((err) => {
                         console.error("Failed to save bayesian memory:", err);
-                        settleResolve(data);
+                        resolve(data);
                     });
                 } else {
-                    settleResolve(data);
+                    resolve(data);
                 }
             } else if (type === 'error') {
-                settleReject(new Error(message || "Erreur inconnue dans l'optimiseur Bayésien"));
+                clearTimeout(timeoutTimer);
+                worker.terminate();
+                reject(new Error(message));
             }
         };
 
         worker.onerror = (err: any) => {
-            settleReject(new Error(err?.message || "Échec de l'optimiseur Bayésien"));
-        };
-
-        worker.onmessageerror = () => {
-            settleReject(new Error("Erreur de désérialisation du Worker Bayésien"));
+            clearTimeout(timeoutTimer);
+            worker.terminate();
+            reject(new Error(err?.message || "Échec de l'optimiseur Bayésien"));
         };
 
         const historyLite = fullHistory.map(h => ({
@@ -141,7 +108,6 @@ export const runBayesianOptimization = async (
         }));
 
         getBayesianMemoryAsync(drawName).then((memoryObservations) => {
-            if (settled) return;
             const packed = packHistory(historyLite);
             const transferList: Transferable[] = [];
             if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
@@ -163,7 +129,9 @@ export const runBayesianOptimization = async (
                 }
             }, transferList);
         }).catch((err) => {
-            settleReject(new Error(`Failed to dispatch bayesian worker: ${err?.message || String(err)}`));
+            clearTimeout(timeoutTimer);
+            worker.terminate();
+            reject(new Error(`Failed to load bayesian memory: ${err.message}`));
         });
     });
 };

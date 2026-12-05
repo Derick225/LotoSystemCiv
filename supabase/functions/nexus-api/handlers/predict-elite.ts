@@ -1,10 +1,6 @@
 import { z } from "zod";
+import { createClient } from 'supabase';
 import { corsHeaders } from "../../_shared/cors.ts";
-import { requireEdgeSession } from "../../_shared/auth.ts";
-import {
-  CANONICAL_ALGO_METADATA,
-  normalizeCanonicalWeights,
-} from "../../_shared/algo-keys.ts";
 import { isOfficialDrawWithoutMachine } from "../../_shared/lotobonheur-parser.ts";
 
 // --- STRUCTURES & SCHÉMAS STRICTS DE SÉCURITÉ ---
@@ -542,14 +538,6 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
     return new Response('ok', { headers: corsHeaders });
   }
 
-  const auth = await requireEdgeSession(req, corsHeaders, {
-    allowServiceRole: true,
-    allowCronSecret: true,
-  });
-  if (!auth.ok) {
-    return auth.response;
-  }
-
   try {
     const body = reqBody || await req.json();
     const validation = PredictionRequestSchema.safeParse(body);
@@ -608,11 +596,16 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
     const machineCoverage = hasMachine ? (drawsWithMachine / cleanedHistory.length) : 0;
 
     // --- BASE DE DONNÉES / FEEDBACK COGNITIF ---
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY');
     let perfStats = null;
-    try {
-      perfStats = await getPerformanceMemoryByRegime(auth.supabase, drawName);
-    } catch (err) {
-      console.warn("[EDGE] Échec d'accès à la table de performance, continuation en mode autonome:", err);
+    if (supabaseUrl && supabaseKey) {
+      try {
+        const supabase = createClient(supabaseUrl, supabaseKey);
+        perfStats = await getPerformanceMemoryByRegime(supabase, drawName);
+      } catch (err) {
+        console.warn("[EDGE] Échec d'accès à la table de performance, continuation en mode autonome:", err);
+      }
     }
 
     // --- ÉTAPE 3 : SCORING ENGINE ---
@@ -624,40 +617,16 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       }
     }
 
-    // Mapping continu des 25 canaux canoniques AlgoKey vers les axes structurels
-    const canonicalWeights = normalizeCanonicalWeights(weights, { includeMachine: hasMachine });
-    const axisBoosts: Record<string, number> = {
-      repeatShort: 0,
-      machineTransfer: 0,
-      neighbor: 0,
-      mirror: 0,
-      markov: 0,
-      trend: 0,
-      seasonal: 0,
-      structuralCoherence: 0,
-    };
-    const axisCounts: Record<string, number> = {};
-    for (const meta of CANONICAL_ALGO_METADATA) {
-      axisBoosts[meta.axis] += canonicalWeights[meta.key] || 0;
-      axisCounts[meta.axis] = (axisCounts[meta.axis] || 0) + 1;
-    }
-
-    // Pondérations initiales adaptées via la distribution canonique des 25 canaux
+    // Pondérations initiales adaptées
     const baseW = 1.0;
-    const axisGain = (axis: string) => {
-      const n = Math.max(1, axisCounts[axis] || 1);
-      return CANONICAL_ALGO_METADATA.length * (axisBoosts[axis] / n);
-    };
-    const rawW_repeat = baseW * (1.0 + axisGain('repeatShort'));
-    const rawW_machine = hasMachine
-      ? baseW * (machineCoverage > 0.5 ? 1.2 : 0.8) * (1.0 + axisGain('machineTransfer'))
-      : 0.0;
-    const rawW_neighbor = baseW * (1.0 + axisGain('neighbor'));
-    const rawW_mirror = baseW * (1.0 + axisGain('mirror'));
-    const rawW_markov = baseW * (1.0 + axisGain('markov'));
-    const rawW_trend = baseW * (1.0 + axisGain('trend'));
-    const rawW_seasonal = baseW * (1.0 + axisGain('seasonal'));
-    const rawW_structuralCoherence = baseW * (1.0 + axisGain('structuralCoherence'));
+    const rawW_repeat = baseW * (1.0 + (weights?.temporal || 0.0));
+    const rawW_machine = hasMachine ? baseW * (machineCoverage > 0.5 ? 1.2 : 0.8) : 0.0;
+    const rawW_neighbor = baseW;
+    const rawW_mirror = baseW;
+    const rawW_markov = baseW + (weights?.markov || 0.0);
+    const rawW_trend = baseW + (((weights?.gap || 0.0) + (weights?.frequency || 0.0)) / 2.0);
+    const rawW_seasonal = baseW + (weights?.temporal || 0.0);
+    const rawW_structuralCoherence = baseW + (weights?.derived_neighbor || 0.0);
 
     // Modulation selon le régime détecté
     const cryoMod = thermoState.cryo;
@@ -1008,7 +977,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
     }
 
     const predictionResponse = {
-      drawName,
+      drawName: validatedData.drawName,
       suggestedNumbers: selected,
       candidates: candidates,
       confidenceBand,

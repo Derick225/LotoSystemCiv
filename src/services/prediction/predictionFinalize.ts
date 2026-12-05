@@ -21,8 +21,6 @@ import {
   summarizePredictionEdge,
 } from "./empiricalSkillCalibration";
 import { EXACT_SUM_MOMENTS } from "../../shared/drawTheory";
-import { buildBallTraceabilityMap } from "./ballTraceabilityService";
-import { computeModelDnaFingerprint } from "./modelDnaKnowledgeBase";
 
 const TICKET_SIZE = 5;
 
@@ -267,8 +265,6 @@ export const finalizePredictionPayload = async (
         shapValues: curr.explainability.shapValues || {},
         topologicalTension: curr.explainability.topologicalTension ?? 0,
         dnaOrbitingIndex: curr.explainability.dnaOrbitingIndex ?? 0,
-        epistaticBoost: curr.explainability.epistaticBoost ?? 0,
-        promoterCodons: curr.explainability.promoterCodons,
         narrativeInterpretation: curr.explainability.narrativeInterpretation
       };
     }
@@ -461,38 +457,6 @@ export const finalizePredictionPayload = async (
 
   walkForwardCalibration.channelWeights = { ...weights };
 
-  const traceabilityNumbers = Array.from(
-    new Set([
-      ...selection,
-      ...(candidates || []).slice(0, 10),
-      ...simulationScenarios.flatMap((s) => s.ticket),
-    ])
-  );
-  const workerGenomicContext = enhancedMetrics?.genomicContext;
-  const lightweightGenomicProfile = workerGenomicContext
-    ? ({
-        codons: workerGenomicContext.codons || [],
-        epistaticCouplings: workerGenomicContext.epistaticCouplings || [],
-        appliedWeights: weights,
-        geneNodes: [],
-      } as any)
-    : undefined;
-  const ballTraceability = buildBallTraceabilityMap({
-    drawName: context.drawName,
-    history: context.history,
-    weights,
-    numbersToTrace: traceabilityNumbers,
-    selectedNumbers: selection,
-    prediction: {
-      numberProbabilities,
-      breakdown: breakdownRecord,
-      explainabilityData: explainabilityRecord,
-    },
-    genomicProfile: lightweightGenomicProfile,
-  });
-  const genomicProfileSignature =
-    workerGenomicContext?.sequenceSignature || computeModelDnaFingerprint(context.drawName, weights);
-
   return {
     drawName: context.drawName,
     pipeline: context.pipelineMode || 'full',
@@ -500,8 +464,6 @@ export const finalizePredictionPayload = async (
     expectedLift,
     suggestedNumbers: selection,
     candidates,
-    ballTraceability,
-    genomicProfileSignature,
     marginalRuptureVectors,
     conformalMeta,
     confidence: finalConfidence,
