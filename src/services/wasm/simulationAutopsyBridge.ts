@@ -554,7 +554,7 @@ export async function runMonteCarloWhatIfAsync(params: {
   seed?: number | bigint;
 }): Promise<MonteCarloBallStatHpc[]> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.runMonteCarloWhatIfAsync(params);
+  return wasmHpcWorkerPool.runMonteCarloWhatIfHpcAsync(params);
 }
 
 export async function computeKlDivergenceAsync(
@@ -562,7 +562,7 @@ export async function computeKlDivergenceAsync(
   pSim: Float64Array | number[]
 ): Promise<number> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeKlDivergenceAsync(pBase, pSim);
+  return wasmHpcWorkerPool.computeKlDivergenceHpcAsync(pBase, pSim);
 }
 
 export async function runFinancialSimulationAsync(params: {
@@ -574,7 +574,7 @@ export async function runFinancialSimulationAsync(params: {
   unitBet: number;
 }): Promise<FinancialSimulationHpcResult> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.runFinancialSimulationAsync(params);
+  return wasmHpcWorkerPool.runFinancialSimulationHpcAsync(params);
 }
 
 export async function computeClosedLoopAutopsyAsync(params: {
@@ -586,7 +586,7 @@ export async function computeClosedLoopAutopsyAsync(params: {
   historyDepth: number;
 }): Promise<ClosedLoopAutopsyHpcResult> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeClosedLoopAutopsyAsync(params);
+  return wasmHpcWorkerPool.computeClosedLoopAutopsyHpcAsync(params);
 }
 
 export async function optimizeNeuralWeightsBceAsync(params: {
@@ -606,5 +606,5 @@ export async function optimizeNeuralWeightsBceAsync(params: {
   l2Reg: number;
 }): Promise<NeuralBceOptimizationHpcResult | null> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.optimizeNeuralWeightsBceAsync(params);
+  return wasmHpcWorkerPool.optimizeNeuralWeightsBceHpcAsync(params);
 }

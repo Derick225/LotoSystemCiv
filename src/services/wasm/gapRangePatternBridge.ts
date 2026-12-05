@@ -1513,7 +1513,7 @@ export async function computeGapRangeAnalysisAsync(
   winCols: number = 5
 ): Promise<GapRangeAnalysisHpcResult> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeGapRangeAnalysisAsync(chronoDrawsFlat, numDraws, winCols);
+  return wasmHpcWorkerPool.computeGapRangeAnalysisHpcAsync(chronoDrawsFlat, numDraws, winCols);
 }
 
 export async function computeGapRangeWalkForwardAsync(
@@ -1523,7 +1523,7 @@ export async function computeGapRangeWalkForwardAsync(
   windowSize: number = 30
 ): Promise<GapRangeWalkForwardHpcResult> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeGapRangeWalkForwardAsync(
+  return wasmHpcWorkerPool.computeGapRangeWalkForwardHpcAsync(
     chronoDrawsFlat,
     numDraws,
     winCols,
@@ -1540,7 +1540,7 @@ export async function mineCyclePatternsAsync(
   includeTransitions: boolean = true
 ): Promise<PatternMiningHpcResult> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.mineCyclePatternsAsync(
+  return wasmHpcWorkerPool.mineCyclePatternsHpcAsync(
     chronoDrawsFlat,
     numDraws,
     winCols,

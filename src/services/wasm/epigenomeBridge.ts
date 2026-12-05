@@ -898,7 +898,7 @@ export async function computeEpigenomeMatrixAsync(
   input: EpigenomeMatrixHpcInput
 ): Promise<EpigenomeMatrixHpcOutput> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeEpigenomeMatrixAsync(input);
+  return wasmHpcWorkerPool.computeEpigenomeMatrixHpcAsync(input);
 }
 
 export async function computeSequenceOrderMetricsAsync(
@@ -906,19 +906,19 @@ export async function computeSequenceOrderMetricsAsync(
   seqB: Uint32Array | number[]
 ): Promise<SequenceOrderMetricsHpcResult> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeSequenceOrderMetricsAsync(seqA, seqB);
+  return wasmHpcWorkerPool.computeSequenceOrderMetricsHpcAsync(seqA, seqB);
 }
 
 export async function scoreEpigenomeWalkForwardStepAsync(
   input: EpigenomeWalkForwardStepHpcInput
 ): Promise<EpigenomeWalkForwardStepHpcOutput> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.scoreEpigenomeWalkForwardStepAsync(input);
+  return wasmHpcWorkerPool.scoreEpigenomeWalkForwardStepHpcAsync(input);
 }
 
 export async function computeHedgeFixedShareStepAsync(
   input: HedgeFixedShareStepHpcInput
 ): Promise<HedgeFixedShareStepHpcOutput> {
   const { wasmHpcWorkerPool } = await import('./wasmHpcWorkerPool');
-  return wasmHpcWorkerPool.computeHedgeFixedShareStepAsync(input);
+  return wasmHpcWorkerPool.computeHedgeFixedShareStepHpcAsync(input);
 }

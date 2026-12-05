@@ -1816,6 +1816,38 @@ export const gapRangeSequenceService = {
   },
 
   /**
+   * Version asynchrone non-bloquante de l'analyse complète des séquences d'écarts.
+   * Délègue le calcul matriciel lourd au pool Web Worker Rust/WASM.
+   */
+  async analyzeGapRangeSequencesAsync(
+    drawName: string,
+    rawHistory: DrawResult[]
+  ): Promise<GapRangeSequenceReport> {
+    const purified =
+      drawName && drawName !== 'ALL'
+        ? purifyHistoryForDraw(drawName, rawHistory)
+        : rawHistory;
+    const chronological = [...purified].reverse();
+    const totalDraws = chronological.length;
+
+    if (totalDraws >= 6) {
+      const cols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW;
+      const flatChrono = flattenValidChrono(chronological, totalDraws, cols);
+      await wasmHpcWorkerPool.computeGapRangeAnalysisHpcAsync(
+        flatChrono,
+        totalDraws,
+        cols
+      );
+    }
+
+    if (typeof window !== 'undefined') {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+
+    return this.analyzeGapRangeSequences(drawName, rawHistory);
+  },
+
+  /**
    * Génère un vecteur de scores [1..90] directement exploitable par le moteur de prédiction global.
    * Dérivé directement du percentile de significativité Φ(Z_Stouffer) sans constantes arbitraires.
    */

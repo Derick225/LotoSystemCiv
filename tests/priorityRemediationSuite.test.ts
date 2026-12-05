@@ -340,7 +340,7 @@ describe('Priority Remediation Suite (Rust Isolation + Edge Auth/25-Algo + Worke
       expect(Array.from(mineAsync.pairCycleSupports)).toEqual(Array.from(mineSync.pairCycleSupports));
 
       // Verify pool exposes all async methods cleanly
-      expect(typeof wasmHpcWorkerPool.computeGapRangeAnalysisAsync).toBe('function');
+      expect(typeof wasmHpcWorkerPool.computeGapRangeAnalysisHpcAsync).toBe('function');
     });
 
     it('matches synchronous results across async service wrappers (whatIfEngine, gapRangeSequence, patternDiscovery, dnaGeneSequence)', async () => {
