@@ -15,15 +15,48 @@ export async function evaluateDnaGeneSequencerWalkForwardAsync(
     try {
       return await new Promise<DnaGeneWalkForwardResult>((resolve, reject) => {
         let worker: Worker | null = null;
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | null = null;
+
+        const cleanup = () => {
+          if (timer) {
+            clearTimeout(timer);
+            timer = null;
+          }
+          try {
+            worker?.terminate();
+          } catch {
+            // Ignorer erreur terminaison
+          }
+        };
+
+        const settleResolve = (val: DnaGeneWalkForwardResult) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(val);
+        };
+
+        const settleReject = (err: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          reject(err);
+        };
+
         try {
           worker = new Worker(
             new URL('../workers/epigenomeWalkForward.worker.ts', import.meta.url),
             { type: 'module' }
           );
         } catch (err) {
-          reject(err);
+          settleReject(err);
           return;
         }
+
+        timer = setTimeout(() => {
+          settleReject(new Error('Timeout Walk-Forward EpiGenome-SQ'));
+        }, 45000);
 
         worker.onmessage = (
           event: MessageEvent<
@@ -31,31 +64,37 @@ export async function evaluateDnaGeneSequencerWalkForwardAsync(
             | { type: 'ERROR'; error: string }
           >
         ) => {
-          worker?.terminate();
-          if (event.data.type === 'COMPLETE') {
-            resolve(event.data.result);
+          if (event.data?.type === 'COMPLETE') {
+            settleResolve(event.data.result);
           } else {
-            reject(new Error(event.data.error));
+            settleReject(new Error(event.data?.error || 'Erreur Walk-Forward Worker'));
           }
         };
 
         worker.onerror = (err) => {
-          worker?.terminate();
-          reject(err);
+          settleReject(err);
         };
 
-        worker.postMessage({
-          drawName: input.drawName,
-          history: input.history,
-          currentWeights: input.currentWeights,
-          forensicReports: input.forensicReports,
-          autopsyReports: input.autopsyReports,
-          dnaLineage: input.dnaLineage,
-          maxSteps: input.maxSteps,
-        });
+        worker.onmessageerror = () => {
+          settleReject(new Error('Erreur de désérialisation Walk-Forward Worker'));
+        };
+
+        try {
+          worker.postMessage({
+            drawName: input.drawName,
+            history: input.history,
+            currentWeights: input.currentWeights,
+            forensicReports: input.forensicReports,
+            autopsyReports: input.autopsyReports,
+            dnaLineage: input.dnaLineage,
+            maxSteps: input.maxSteps,
+          });
+        } catch (postErr) {
+          settleReject(postErr);
+        }
       });
     } catch {
-      // Repli déterministe transparent si Worker indisponible
+      // Repli déterministe transparent si Worker indisponible ou bloqué
     }
   }
 

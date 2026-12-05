@@ -3,6 +3,7 @@ import { AlgoKey } from '../../shared/prediction.types';
 import { LCG } from '../../utils/mathUtils';
 import { normalizeWeights } from '../prediction/weightsManager';
 import { computeKlDivergenceHpc, runMonteCarloWhatIfHpc } from '../wasm/lotoEngineBridge';
+import { wasmHpcWorkerPool } from '../wasm/wasmHpcWorkerPool';
 
 export interface InverseWhatIfResult {
   targetBall: number;
@@ -50,6 +51,10 @@ export const normalizeGridToSimplex = (rawScores: number[]): number[] => {
  */
 export const computeKLDivergence = (pBase: number[], pSim: number[]): number => {
   return computeKlDivergenceHpc(pBase, pSim);
+};
+
+export const computeKLDivergenceAsync = (pBase: number[], pSim: number[]): Promise<number> => {
+  return wasmHpcWorkerPool.computeKlDivergenceHpcAsync(pBase, pSim);
 };
 
 /**
@@ -255,6 +260,36 @@ export const detectBifurcationPoints = (
   return bifurcations;
 };
 
+function prepareMonteCarloWhatIfPayload(
+  baseWeights: AlgoWeights,
+  evalGridScores: (w: AlgoWeights) => number[],
+  algoKeys: AlgoKey[]
+): { baseMatrix: Float64Array; baseWeightsArr: Float64Array; seedVal: bigint } {
+  const kAlgos = algoKeys.length;
+  let seedVal = 0x811c9dc5n;
+  for (const k of algoKeys) {
+    const str = `${k}:${(baseWeights[k] || 0).toFixed(4)}`;
+    for (let c = 0; c < str.length; c++) {
+      seedVal = (seedVal ^ BigInt(str.charCodeAt(c))) * 0x1000193n;
+    }
+  }
+
+  const baseMatrix = new Float64Array(90 * kAlgos);
+  const baseWeightsArr = new Float64Array(kAlgos);
+
+  for (let j = 0; j < kAlgos; j++) {
+    const k = algoKeys[j];
+    baseWeightsArr[j] = baseWeights[k] || 0;
+    const unitW: Record<string, number> = { [k]: 1.0 };
+    const colScores = evalGridScores(unitW as AlgoWeights);
+    for (let b = 0; b < 90; b++) {
+      baseMatrix[b * kAlgos + j] = colScores[b] || 0;
+    }
+  }
+
+  return { baseMatrix, baseWeightsArr, seedVal };
+}
+
 /**
  * Test de Stress Monte Carlo Multi-Scénarios avec Moteur Rust/WASM HPC & Mémoire Linéaire
  * Zéro overhead d'allocation d'objets, optimisé pour haute densité d'itérations (N >= 10^5).
@@ -269,29 +304,12 @@ export const runMonteCarloStressTest = (
   const kAlgos = algoKeys.length;
   if (kAlgos === 0) return [];
 
-  // Seed déterministe canonique FNV-1a dérivé de l'empreinte vectorielle
-  let seedVal = 0x811c9dc5n;
-  for (const k of algoKeys) {
-    const str = `${k}:${(baseWeights[k] || 0).toFixed(4)}`;
-    for (let c = 0; c < str.length; c++) {
-      seedVal = (seedVal ^ BigInt(str.charCodeAt(c))) * 0x1000193n;
-    }
-  }
-
   try {
-    // Évaluation en 1 passe des K colonnes pour former la matrice 90 x K
-    const baseMatrix = new Float64Array(90 * kAlgos);
-    const baseWeightsArr = new Float64Array(kAlgos);
-
-    for (let j = 0; j < kAlgos; j++) {
-      const k = algoKeys[j];
-      baseWeightsArr[j] = baseWeights[k] || 0;
-      const unitW: Record<string, number> = { [k]: 1.0 };
-      const colScores = evalGridScores(unitW as AlgoWeights);
-      for (let b = 0; b < 90; b++) {
-        baseMatrix[b * kAlgos + j] = colScores[b] || 0;
-      }
-    }
+    const { baseMatrix, baseWeightsArr, seedVal } = prepareMonteCarloWhatIfPayload(
+      baseWeights,
+      evalGridScores,
+      algoKeys
+    );
 
     const hpcStats = runMonteCarloWhatIfHpc({
       baseMatrix,
@@ -315,6 +333,64 @@ export const runMonteCarloStressTest = (
   } catch (err) {
     console.warn('[whatIfEngine] Échec runMonteCarloWhatIfHpc, exécution du fallback synchrone :', err);
   }
+
+  return runMonteCarloSyncFallback(baseWeights, evalGridScores, algoKeys, iterations, noiseStdDev);
+};
+
+/**
+ * Version asynchrone non-bloquante exécutant le kernel Monte Carlo What-If Rust/WASM
+ * dans `wasmHpcWorkerPool`.
+ */
+export const runMonteCarloStressTestAsync = async (
+  baseWeights: AlgoWeights,
+  evalGridScores: (w: AlgoWeights) => number[],
+  iterations: number = 100,
+  noiseStdDev: number = 0.05
+): Promise<MonteCarloStressResult[]> => {
+  const algoKeys = Object.keys(baseWeights) as AlgoKey[];
+  const kAlgos = algoKeys.length;
+  if (kAlgos === 0) return [];
+
+  try {
+    const { baseMatrix, baseWeightsArr, seedVal } = prepareMonteCarloWhatIfPayload(
+      baseWeights,
+      evalGridScores,
+      algoKeys
+    );
+
+    const hpcStats = await wasmHpcWorkerPool.runMonteCarloWhatIfHpcAsync({
+      baseMatrix,
+      kAlgos,
+      baseWeights: baseWeightsArr,
+      iterations,
+      noiseStdDev,
+      seed: seedVal,
+    });
+
+    if (hpcStats && hpcStats.length > 0) {
+      return hpcStats.slice(0, 10).map((s) => ({
+        ball: s.ball,
+        meanScore: s.meanScore,
+        stdDev: s.stdDev,
+        p5: s.p5,
+        p95: s.p95,
+        stabilityIndex: s.stabilityIndex,
+      }));
+    }
+  } catch (err) {
+    console.warn('[whatIfEngine] Échec runMonteCarloWhatIfHpcAsync, fallback synchrone :', err);
+  }
+
+  return runMonteCarloSyncFallback(baseWeights, evalGridScores, algoKeys, iterations, noiseStdDev);
+};
+
+function runMonteCarloSyncFallback(
+  baseWeights: AlgoWeights,
+  evalGridScores: (w: AlgoWeights) => number[],
+  algoKeys: AlgoKey[],
+  iterations: number,
+  noiseStdDev: number
+): MonteCarloStressResult[] {
 
   // Fallback linéaire contigu Float32Array (zéro fragmentation)
   const linearScores = new Float32Array(iterations * 90);

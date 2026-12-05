@@ -1,6 +1,11 @@
 import React, { useEffect, useState, useMemo } from "react";
-import { useNexusStore } from "../store/useNexusStore";
+import { useNexusStore, useNexusActiveGenomicProfile } from "../store/useNexusStore";
 import { getNumberDetailedMetrics } from "../services/mathService";
+import { buildBallTraceabilityMap } from "../services/prediction/ballTraceabilityService";
+import {
+  CHROMOSOMAL_ARM_SHORT_LABELS,
+  ChromosomalArm,
+} from "../shared/algorithmRegistry";
 import type { DetailedNumberMetrics } from "../types";
 import { NumberBall } from "./NumberBall";
 import { SpectralWaveform } from "./SpectralWaveform";
@@ -18,6 +23,8 @@ import {
   Crosshair,
   ShieldAlert,
   GitMerge,
+  Dna,
+  Layers,
 } from "lucide-react";
 import {
   ResponsiveContainer,
@@ -34,29 +41,61 @@ export const QuantumInspector: React.FC = () => {
   const setInspectingNumber = useNexusStore(
     (state) => state.setInspectingNumber,
   );
+  const drawName = useNexusStore((state) => state.drawName);
   const history = useNexusStore((state) => state.history);
   const spectral = useNexusStore((state) => state.spectral);
   const fractal = useNexusStore((state) => state.fractal);
+  const lastPrediction = useNexusStore((state) => state.lastPrediction);
+  const globalWeights = useNexusStore((state) => state.globalWeights);
+  const activeGenomicProfile = useNexusActiveGenomicProfile(drawName);
+
   const [metrics, setMetrics] = useState<DetailedNumberMetrics | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    let cancelled = false;
     if (inspectingNumber !== null && history.length > 0) {
       setLoading(true);
       getNumberDetailedMetrics(inspectingNumber, history, spectral, fractal)
-        .then(setMetrics)
-        .finally(() => setLoading(false));
+        .then((res) => {
+          if (!cancelled) setMetrics(res);
+        })
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    } else if (inspectingNumber !== null && history.length === 0) {
+      setLoading(false);
+      setMetrics(null);
     }
+    return () => {
+      cancelled = true;
+    };
   }, [inspectingNumber, history, spectral, fractal]);
 
   const chartData = useMemo(() => {
     if (!metrics) return [];
     return metrics.historyGraph.map((val, idx) => ({
       idx,
-      value: val, // 1 ou 0
-      // On peut lisser pour l'affichage si besoin, ou garder binaire
+      value: val,
     }));
   }, [metrics]);
+
+  const ballTrace = useMemo(() => {
+    if (inspectingNumber === null) return null;
+    const stored = lastPrediction?.ballTraceability?.[inspectingNumber];
+    if (stored) return stored;
+    if (!drawName || history.length === 0) return null;
+    const built = buildBallTraceabilityMap({
+      drawName,
+      history,
+      weights: activeGenomicProfile?.appliedWeights || globalWeights,
+      numbersToTrace: [inspectingNumber],
+      selectedNumbers: lastPrediction?.suggestedNumbers || [],
+      prediction: lastPrediction,
+      genomicProfile: activeGenomicProfile,
+    });
+    return built[inspectingNumber] || null;
+  }, [inspectingNumber, lastPrediction, drawName, history, activeGenomicProfile, globalWeights]);
 
   if (inspectingNumber === null) return null;
 
@@ -76,34 +115,42 @@ export const QuantumInspector: React.FC = () => {
         <div className="w-12 h-1 bg-white/20 rounded-full mx-auto mt-2.5 mb-1 sm:hidden shrink-0" />
 
         {/* --- HEADER --- */}
-        <div className="p-3.5 sm:p-8 bg-slate-950 border-b border-slate-800 flex justify-between items-center gap-3 relative overflow-hidden">
+        <div className="p-3.5 sm:p-7 bg-slate-950 border-b border-slate-800 flex justify-between items-center gap-3 relative overflow-hidden">
           <div className="absolute top-0 right-0 p-8 opacity-5 pointer-events-none">
             <Atom size={180} />
           </div>
 
-          <div className="flex items-center gap-3 sm:gap-8 relative z-10">
+          <div className="flex items-center gap-3 sm:gap-6 relative z-10">
             <div className="relative group shrink-0">
               <div className="absolute -inset-4 bg-indigo-500/20 rounded-full blur-xl group-hover:bg-indigo-500/30 transition-all"></div>
-              <NumberBall number={inspectingNumber} size="md" glow />
-              <div className="absolute -bottom-1 -right-1 bg-indigo-600 text-white text-[8px] sm:text-[9px] font-black px-1.5 py-0.2 rounded-full border border-indigo-400 shadow-lg tracking-widest">
-                TARGET
-              </div>
+              <NumberBall
+                number={inspectingNumber}
+                size="md"
+                glow
+                preDrawRank={ballTrace?.preDrawRank}
+              />
             </div>
             <div>
-              <div className="flex items-center gap-1.5 mb-0.5 sm:mb-1">
-                <ScanBarcode
-                  size={11}
-                  className="text-emerald-400 animate-pulse"
-                />
-                <span className="text-[8px] sm:text-[10px] font-black text-emerald-400 uppercase tracking-[0.2em] sm:tracking-[0.3em]">
-                  Signature Vectorielle
-                </span>
+              <div className="flex items-center gap-2 mb-0.5 sm:mb-1 text-[10px] font-bold text-cyan-400 uppercase tracking-wider">
+                <ScanBarcode size={12} />
+                <span>Signature Génique &amp; Vectorielle</span>
+                {ballTrace && (
+                  <>
+                    <span className="text-slate-600">·</span>
+                    <span className="font-mono text-slate-300 tabular-nums">
+                      Rang #{ballTrace.preDrawRank}/90
+                    </span>
+                  </>
+                )}
               </div>
-              <h3 className="text-xl sm:text-4xl md:text-5xl font-black text-white tracking-tighter leading-none">
-                Vecteur {inspectingNumber}
+              <h3 className="text-xl sm:text-3xl md:text-4xl font-black text-white tracking-tight leading-none tabular-nums">
+                Boule {inspectingNumber}
               </h3>
-              <p className="text-[9px] sm:text-xs text-slate-500 font-mono mt-0.5 sm:mt-2">
-                UUID: {((inspectingNumber * 0x1f3d) % 0xffff).toString(16).toUpperCase()}
+              <p className="text-[11px] text-slate-400 font-mono mt-1 tabular-nums">
+                {drawName || "Tirage Actif"}
+                {ballTrace
+                  ? ` · Proba ${(ballTrace.calibratedProbability * 100).toFixed(2)}% (×${ballTrace.liftVsUniform.toFixed(2)} vs 5/90)`
+                  : ""}
               </p>
             </div>
           </div>
@@ -113,7 +160,7 @@ export const QuantumInspector: React.FC = () => {
               audioEngine.play("click");
               setInspectingNumber(null);
             }}
-            className="p-2 sm:p-4 bg-white/5 hover:bg-white/10 active:scale-90 rounded-full transition-all z-10 border border-white/5 group touch-manipulation"
+            className="p-2 sm:p-3 bg-white/5 hover:bg-white/10 active:scale-95 rounded-full transition-all z-10 border border-white/10 group touch-manipulation cursor-pointer"
             title="Fermer l'inspecteur"
           >
             <X size={18} className="text-slate-400 group-hover:text-white" />
@@ -121,18 +168,18 @@ export const QuantumInspector: React.FC = () => {
         </div>
 
         {/* --- BODY --- */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-8 space-y-4 sm:space-y-10 custom-scrollbar bg-gradient-to-b from-slate-900 to-slate-950">
+        <div className="flex-1 overflow-y-auto p-3 sm:p-7 space-y-5 sm:space-y-8 custom-scrollbar bg-gradient-to-b from-slate-900 to-slate-950">
           {loading ? (
-            <div className="h-96 flex flex-col items-center justify-center gap-6 animate-pulse">
+            <div className="h-80 flex flex-col items-center justify-center gap-5">
               <div className="relative">
-                <div className="w-24 h-24 border-4 border-slate-800 border-t-indigo-500 rounded-full animate-spin"></div>
+                <div className="w-16 h-16 border-4 border-slate-800 border-t-cyan-500 rounded-full animate-spin"></div>
                 <Zap
-                  className="absolute inset-0 m-auto text-indigo-500"
-                  size={32}
+                  className="absolute inset-0 m-auto text-cyan-400"
+                  size={22}
                 />
               </div>
-              <span className="text-xs font-black text-slate-500 uppercase tracking-[0.4em]">
-                Décodage ADN...
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-widest">
+                Décodage ADN en cours...
               </span>
             </div>
           ) : (
@@ -311,6 +358,132 @@ export const QuantumInspector: React.FC = () => {
                     </div>
                   </div>
                 </div>
+
+                {/* TRAÇABILITÉ GÉNIQUE COMPLÈTE (25 GÈNES) */}
+                {ballTrace && (
+                  <div className="bg-slate-950/90 p-5 sm:p-7 rounded-2xl border border-indigo-500/25 space-y-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+                      <div className="flex items-center gap-2.5">
+                        <div className="p-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-400">
+                          <Dna size={16} />
+                        </div>
+                        <div>
+                          <h4 className="text-xs font-black text-white uppercase tracking-wider">
+                            Traçabilité Génique Complète (25 Gènes)
+                          </h4>
+                          <p className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
+                            Rang pré-tirage #{ballTrace.preDrawRank}/90 · Proba {(ballTrace.calibratedProbability * 100).toFixed(2)}% · Lift ×{ballTrace.liftVsUniform.toFixed(2)} · Hits historiques {ballTrace.historicalWinCount}
+                            {ballTrace.fromMachineTransfer ? " · Transfert Machine récent" : ""}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="text-[10px] font-mono text-cyan-300 tabular-nums">
+                        Rétention λ {((activeGenomicProfile?.proofGuard?.retentionLambda ?? 0) * 100).toFixed(0)}%
+                      </span>
+                    </div>
+
+                    {/* 4 Bras Chromosomiques */}
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        <Layers size={12} className="text-cyan-400" />
+                        <span>Répartition par Bras Chromosomique</span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {(Object.keys(CHROMOSOMAL_ARM_SHORT_LABELS) as ChromosomalArm[]).map((arm) => {
+                          const sharePct = Math.max(0, Math.min(100, ballTrace.armContributions[arm] || 0));
+                          return (
+                            <div
+                              key={arm}
+                              className="bg-slate-900 border border-slate-800 rounded-xl p-2.5 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="font-semibold text-slate-300 truncate">
+                                  {CHROMOSOMAL_ARM_SHORT_LABELS[arm]}
+                                </span>
+                                <span className="font-mono font-bold text-indigo-300 tabular-nums">
+                                  {sharePct.toFixed(1)}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-indigo-500"
+                                  style={{ width: `${sharePct}%` }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Gènes Promoteurs & Freinateurs */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="bg-slate-900/90 border border-emerald-500/20 rounded-xl p-4 space-y-2.5">
+                        <h5 className="text-[10px] font-black uppercase tracking-wider text-emerald-400">
+                          Top Gènes Promoteurs
+                        </h5>
+                        <div className="space-y-2">
+                          {ballTrace.promotingGenes.map((gene) => (
+                            <div
+                              key={gene.algoKey}
+                              className="flex items-center justify-between gap-2 text-xs border-b border-slate-800/70 pb-1.5 last:border-b-0 last:pb-0"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-200 truncate">
+                                  {gene.shortLabel}
+                                </div>
+                                <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                                  Poids {gene.activeWeightPct.toFixed(1)}% · Δ neutre {gene.deltaVsNeutralPct >= 0 ? "+" : ""}
+                                  {gene.deltaVsNeutralPct.toFixed(1)}%
+                                </div>
+                              </div>
+                              <span className="font-mono font-bold text-emerald-400 tabular-nums shrink-0">
+                                {gene.shapSharePct.toFixed(1)}%
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-900/90 border border-rose-500/20 rounded-xl p-4 space-y-2.5">
+                        <h5 className="text-[10px] font-black uppercase tracking-wider text-rose-400">
+                          Gènes Freinateurs &amp; Codons
+                        </h5>
+                        <div className="space-y-2">
+                          {ballTrace.repressingGenes.map((gene) => (
+                            <div
+                              key={gene.algoKey}
+                              className="flex items-center justify-between gap-2 text-xs border-b border-slate-800/70 pb-1.5 last:border-b-0 last:pb-0"
+                            >
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-200 truncate">
+                                  {gene.shortLabel}
+                                </div>
+                                <div className="text-[10px] text-slate-400 font-mono tabular-nums">
+                                  Poids {gene.activeWeightPct.toFixed(1)}% · Score {gene.channelScore.toFixed(1)}
+                                </div>
+                              </div>
+                              <span className="font-mono font-bold text-rose-400 tabular-nums shrink-0">
+                                {gene.deltaVsNeutralPct >= 0 ? "+" : ""}
+                                {gene.deltaVsNeutralPct.toFixed(1)}%
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                        {ballTrace.epistaticCodonMatches.length > 0 && (
+                          <div className="pt-2 border-t border-slate-800 space-y-1">
+                            <div className="text-[10px] font-bold uppercase tracking-wider text-violet-300 flex items-center gap-1">
+                              <GitMerge size={11} /> Codons Épistatiques Actifs
+                            </div>
+                            <p className="text-[11px] text-slate-300 font-mono">
+                              {ballTrace.epistaticCodonMatches.join(" · ")}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
               </>
             )
           )}
@@ -319,8 +492,8 @@ export const QuantumInspector: React.FC = () => {
         {/* --- FOOTER --- */}
         <div className="p-6 border-t border-slate-800 bg-slate-900 flex justify-center">
           <p className="text-[10px] text-slate-500 font-mono text-center max-w-lg">
-            ANALYSE GÉNÉRÉE PAR NEXUS KERNEL V11.5. LES PROBABILITÉS SONT DES
-            ESTIMATIONS STOCHASTIQUES ET NE GARANTISSENT PAS LE RÉSULTAT FUTUR.
+            LES PROBABILITÉS ET SCORES GÉNIQUES SONT DES ESTIMATIONS STOCHASTIQUES
+            CONTINUES ET NE GARANTISSENT PAS LE RÉSULTAT FUTUR.
           </p>
         </div>
       </div>

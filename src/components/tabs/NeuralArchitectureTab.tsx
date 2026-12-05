@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import { useNexusStore } from "../../store/useNexusStore";
 import {
   Network,
@@ -60,6 +60,16 @@ export const NeuralArchitectureTab: React.FC = () => {
   const [minStrength, setMinStrength] = useState(15);
   const [isWalking, setIsWalking] = useState(false);
   const [isAuditOpen, setIsAuditOpen] = useState(false);
+  const mountedRef = useRef(true);
+  const walkSeqRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      walkSeqRef.current++;
+    };
+  }, []);
 
 
   // --- ANALYSE DES DONNÉES (Construction du Graphe) ---
@@ -107,6 +117,8 @@ export const NeuralArchitectureTab: React.FC = () => {
   const generateNeuralPath = async () => {
     audioEngine.play("click");
     if (!selectedNodeData) return;
+    const walkSeq = ++walkSeqRef.current;
+    const isAborted = () => !mountedRef.current || walkSeq !== walkSeqRef.current;
     setIsWalking(true);
     setGeneratedPath([]);
 
@@ -121,11 +133,11 @@ export const NeuralArchitectureTab: React.FC = () => {
 
     let currentNode = selectedNodeData;
     let steps = 0;
-    const MAX_STEPS = 4; // On veut 5 numéros au total (1 + 4)
 
     while (path.size < 5 && steps < 20) {
-      // Safety break
+      if (isAborted()) return;
       await delay(300); // Délai pour l'effet visuel
+      if (isAborted()) return;
 
       // 2. Identifier les voisins valides (pas encore dans le path)
       const neighbors = currentNode.links
@@ -159,10 +171,20 @@ export const NeuralArchitectureTab: React.FC = () => {
               Math.floor(prng.next() * availableHighEnergy.length)
             ].number;
         } else {
-          // Fallback ultime : aléatoire
+          // Fallback ultime borné : tirage déterministe + scan séquentiel garanti
+          let attempts = 0;
           do {
             nextId = Math.floor(prng.next() * 90) + 1;
-          } while (path.has(nextId));
+            attempts++;
+          } while (path.has(nextId) && attempts < 200);
+          if (path.has(nextId)) {
+            for (let cand = 1; cand <= 90; cand++) {
+              if (!path.has(cand)) {
+                nextId = cand;
+                break;
+              }
+            }
+          }
         }
       }
 
@@ -174,6 +196,7 @@ export const NeuralArchitectureTab: React.FC = () => {
       steps++;
     }
 
+    if (isAborted()) return;
     setIsWalking(false);
     audioEngine.play("success");
     showToast("Chemin neuronal tracé.", "success");

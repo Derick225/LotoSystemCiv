@@ -4,6 +4,7 @@ import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { AlgoWeights, AlgoKey, DEFAULT_ALGO_WEIGHTS } from '../shared/prediction.types';
 import { calculateInterDrawVector } from './interDrawService';
 import { drawHasMachineNumbers } from '../constants';
+import { computeCausalChannelMatrixFromPast } from './workers/sharedOptimizerCore';
 
 // --- HELPERS STATISTIQUES ---
 
@@ -563,50 +564,41 @@ export const calculateDnaSieveWeights = (
 
     const dominantAlgos = activeGenesBreakdown.slice(0, 3).map(g => g.label);
 
-    // 10. Calcul du vecteur d'affinité inter-tirages déterministe (Familles étanches)
+    // 10. Extraction causale 90 x 25 alignée sur l'ensemble des 25 AlgoKey canoniques
+    const causalMatrix = computeCausalChannelMatrixFromPast(history, hasMachineDataInHistory);
+
+    // Vecteur d'affinité inter-tirages déterministe (Familles étanches)
     // Isolation stricte : seul le gène INTER_DRAW_RESONANCE actif a le droit de lire le réseau.
-    const interDrawVec = (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] ?? 0) > 0
+    const hasInterDrawActive = (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] ?? 0) > 0;
+    const interDrawVec = hasInterDrawActive
         ? calculateInterDrawVector(history, drawName)
         : new Float32Array(91).fill(5.0 / 90.0);
 
-    // 11. Matrice de composition génomique différentiable continue
+    // 11. Matrice de composition génomique différentiable continue sur les 25 gènes canoniques
     const compositeDna = new Float32Array(91);
     let sumDna = 0;
 
     for (let n = 1; n <= N; n++) {
-        const sFreq = freq[n] / maxFreq;
-        const sMarkov = markov[n] / maxMarkov;
-        const sGap = Math.exp(-currentGaps[n] / Math.max(1.0, avgGaps[n]));
-        const sMom = 1.0 / (1.0 + Math.exp(-momentum[n] * 4.0));
-        const sMachine = machineTransfer[n] / maxMachine;
-        const sAff = affinity[n] / maxAffinity;
-        const sHawkes = hawkes[n] / maxHawkes;
-        const sSpectral = spectral[n] / maxSpectral;
-        const sBayes = (sFreq * 0.6 + sMarkov * 0.4);
-        // Prior spatial neutre 5/90 (aucun biais de bord |n - 45.5| sur un tirage échangeable)
-        const sSpatial = 5.0 / 90.0;
-        const sFractal = 0.5 + 0.5 * Math.tanh((sFreq - 0.5) * 2.0);
-        const sInterDraw = interDrawVec[n] || (5 / 90);
-        const sMonthly = (sSpectral * 0.5 + sHawkes * 0.5);
-
+        const row = causalMatrix[n];
         let geneSum = 0;
-        geneSum += (activeWeightsMap[AlgoKey.FREQUENCY] ?? 1.0) * sFreq;
-        geneSum += (activeWeightsMap[AlgoKey.MARKOV] ?? 1.0) * sMarkov;
-        geneSum += (activeWeightsMap[AlgoKey.GAPS] ?? 1.0) * sGap;
-        geneSum += (activeWeightsMap[AlgoKey.MOMENTUM] ?? 1.0) * sMom;
-        geneSum += (activeWeightsMap[AlgoKey.MACHINE_TRANSFER] ?? 1.0) * sMachine;
-        geneSum += (activeWeightsMap[AlgoKey.AFFINITY] ?? 1.0) * sAff;
-        geneSum += (activeWeightsMap[AlgoKey.TEMPORAL] ?? 1.0) * sHawkes;
-        geneSum += (activeWeightsMap[AlgoKey.SPECTRAL] ?? 1.0) * sSpectral;
-        geneSum += (activeWeightsMap[AlgoKey.BAYES] ?? 1.0) * sBayes;
-        geneSum += (activeWeightsMap[AlgoKey.SPATIAL] ?? 1.0) * sSpatial;
-        geneSum += (activeWeightsMap[AlgoKey.FRACTAL] ?? 1.0) * sFractal;
-        geneSum += (activeWeightsMap[AlgoKey.GAP_SEQUENCE] ?? 1.0) * sGap;
-        geneSum += (activeWeightsMap[AlgoKey.GAP_CADENCE] ?? 1.0) * sGap;
-        geneSum += (activeWeightsMap[AlgoKey.GAP_TREND] ?? 1.0) * sMom;
-        geneSum += (activeWeightsMap[AlgoKey.SHADOW_PROBABILITY] ?? 1.0) * (1.0 - sFreq);
-        geneSum += (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] ?? 1.0) * sInterDraw;
-        geneSum += (activeWeightsMap[AlgoKey.INTER_MONTHLY_RESONANCE] ?? 1.0) * sMonthly;
+        for (const k of geneKeys) {
+            const w = activeWeightsMap[k] ?? 0.0;
+            if (w <= 0) continue;
+            if (k === AlgoKey.INTER_DRAW_RESONANCE) {
+                const sInter = hasInterDrawActive
+                    ? Math.min(1.0, (interDrawVec[n] || (5.0 / 90.0)) * 9.0)
+                    : 5.0 / 90.0;
+                const sIntra = (row?.[k] ?? 50.0) / 100.0;
+                geneSum += w * (0.5 * sInter + 0.5 * sIntra);
+            } else if (k === AlgoKey.SPATIAL) {
+                // Prior spatial neutre si historique trop court, sinon signal spatial causal normalisé
+                const sSpatial = history.length >= 2 ? (row?.[k] ?? 50.0) / 100.0 : 5.0 / 90.0;
+                geneSum += w * sSpatial;
+            } else {
+                const channelVal = (row?.[k] ?? 50.0) / 100.0;
+                geneSum += w * channelVal;
+            }
+        }
 
         const val = geneSum / totalWeight;
         compositeDna[n] = val;

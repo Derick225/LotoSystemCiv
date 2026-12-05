@@ -5,6 +5,10 @@ import {
   DEFAULT_ALGO_WEIGHTS,
   RETIRED_ALGO_WEIGHT_KEYS,
 } from "../../shared/prediction.types";
+import {
+  CANONICAL_ALGO_DEFINITIONS,
+  type AuditLayerCategory,
+} from "../../shared/algorithmRegistry";
 import { LABELS_MAP } from "../../hooks/useAlgorithmSync";
 import {
   evaluateAlgoEmpiricalProof,
@@ -39,227 +43,22 @@ interface NeuralWeightsAuditDashboardProps {
 export interface AuditLayerMeta {
   key: AlgoKey;
   label: string;
-  category: "temp_freq" | "gaps_cadence" | "markov_point" | "chaos_bayes" | "transient_machine";
+  category: AuditLayerCategory;
   categoryLabel: string;
   description: string;
   formula: string;
 }
 
-const RAW_ALGO_REGISTRY: AuditLayerMeta[] = [
-  // 1. Temporelle & Fréquence
-  {
-    key: AlgoKey.FREQUENCY,
-    label: LABELS_MAP[AlgoKey.FREQUENCY],
-    category: "temp_freq",
-    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
-    description: "Distribution de fréquence historique régularisée par lissage bayésien de Laplace (a priori 5/90).",
-    formula: "P(n) = (Count(n) + 1) / (N + 90)",
-  },
-  {
-    key: AlgoKey.TEMPORAL,
-    label: LABELS_MAP[AlgoKey.TEMPORAL],
-    category: "temp_freq",
-    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
-    description: "Dynamique court/moyen terme par décroissance exponentielle calibrée sur la demi-vie empirique.",
-    formula: "M_t = lambda * M_{t-1} + (1 - lambda) * X_t",
-  },
-  {
-    key: AlgoKey.SPECTRAL,
-    label: LABELS_MAP[AlgoKey.SPECTRAL],
-    category: "temp_freq",
-    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
-    description: "Détection des périodicités latentes et résonances cycliques via transformée spectrale discrète.",
-    formula: "X(k) = sum(x_n * exp(-i 2pi k n / N))",
-  },
-  {
-    key: AlgoKey.INTER_MONTHLY_RESONANCE,
-    label: LABELS_MAP[AlgoKey.INTER_MONTHLY_RESONANCE],
-    category: "temp_freq",
-    categoryLabel: "Couche 1 : Temporelle & Fréquentielle",
-    description: "Transformée en ondelettes continues de Ricker calée sur les harmoniques physiques du boulier 5/90 (T₀ = 18 tirages).",
-    formula: "W_i(s) = sum_t x_i(t) * psi_Ricker(t / s), s ∈ {9, 18, 36, 54, 72}",
-  },
-
-  // 2. Écarts & Cadences
-  {
-    key: AlgoKey.GAPS,
-    label: LABELS_MAP[AlgoKey.GAPS],
-    category: "gaps_cadence",
-    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
-    description: "Tension stochastique accumulée par l'absence temporelle et réversion continue vers l'écart attendu.",
-    formula: "Ecart_t(n) = t - last_seen(n)",
-  },
-  {
-    key: AlgoKey.GAP_CADENCE,
-    label: LABELS_MAP[AlgoKey.GAP_CADENCE],
-    category: "gaps_cadence",
-    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
-    description: "Régularité de cadence cyclique mesurée par le rapport moyenne/dispersion des écarts observés.",
-    formula: "Cadence(n) = mean(Delta Gap_n) / std(Delta Gap_n)",
-  },
-  {
-    key: AlgoKey.GAP_BAND_SEQUENCE,
-    label: LABELS_MAP[AlgoKey.GAP_BAND_SEQUENCE],
-    category: "gaps_cadence",
-    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
-    description: "Transitions markoviennes entre bandes quantiles d'écarts (court, médian, étendu).",
-    formula: "P(Bande_t = b | Bande_{t-1} = b')",
-  },
-  {
-    key: AlgoKey.GAP_TREND,
-    label: LABELS_MAP[AlgoKey.GAP_TREND],
-    category: "gaps_cadence",
-    categoryLabel: "Couche 2 : Dynamique d'Écarts & Cadences",
-    description: "Lissage exponentiel double (Holt) mesurant la dérive et l'accélération de la série d'écarts.",
-    formula: "Grad(Gap) = alpha * d(Gap)/dt + (1 - alpha) * b_{t-1}",
-  },
-
-  // 3. Markov, Hawkes & Transitions
-  {
-    key: AlgoKey.GAP_PATTERN,
-    label: LABELS_MAP[AlgoKey.GAP_PATTERN],
-    category: "markov_point",
-    categoryLabel: "Couche 3 : Transitions & Processus de Hawkes",
-    description: "Processus ponctuel discret multivarié : auto-excitation alpha_ii et contagion croisée alpha_ij avec décroissance calibrée sur la médiane d'écart.",
-    formula: "lambda_i(t) = 5/90 + sum_{j,s<t} alpha_ij * exp(-beta * (t - s))",
-  },
-  {
-    key: AlgoKey.MARKOV,
-    label: LABELS_MAP[AlgoKey.MARKOV],
-    category: "markov_point",
-    categoryLabel: "Couche 3 : Transitions & Processus de Hawkes",
-    description: "Matrices de transition stochastique conditionnelle lissées entre tirages successifs.",
-    formula: "P(X_t = j | X_{t-1} = i) = N_{ij} / sum(N_{ik})",
-  },
-  {
-    key: AlgoKey.MOMENTUM,
-    label: LABELS_MAP[AlgoKey.MOMENTUM],
-    category: "markov_point",
-    categoryLabel: "Couche 3 : Transitions & Processus de Hawkes",
-    description: "Différentiel continu de vélocité d'apparition entre fenêtres courte et longue.",
-    formula: "Mom(n) = Freq_courte(n) - Freq_longue(n)",
-  },
-  {
-    key: AlgoKey.AFFINITY,
-    label: LABELS_MAP[AlgoKey.AFFINITY],
-    category: "markov_point",
-    categoryLabel: "Couche 3 : Transitions & Processus de Hawkes",
-    description: "Taux d'apparition conjointe et élévation mutuelle (Lift bivarié normalisé).",
-    formula: "Aff(i, j) = P(i ∩ j) / (P(i) * P(j))",
-  },
-  {
-    key: AlgoKey.INTER_DRAW_RESONANCE,
-    label: LABELS_MAP[AlgoKey.INTER_DRAW_RESONANCE],
-    category: "markov_point",
-    categoryLabel: "Couche 3 : Transitions & Processus de Hawkes",
-    description: "Transitions de Markov et corrélations continues intra-réseau (strictement cloisonnées entre Hebdomadaire et Quotidien).",
-    formula: "Res(A, B) = Cov(D_A, D_B) / (sigma_A * sigma_B)",
-  },
-  {
-    key: AlgoKey.JACCARD,
-    label: LABELS_MAP[AlgoKey.JACCARD],
-    category: "markov_point",
-    categoryLabel: "Couche 3 : Transitions & Processus de Hawkes",
-    description: "Coefficient de similitude d'ensembles mesurant la récurrence structurelle des états de tirage.",
-    formula: "J(A, B) = |A ∩ B| / |A ∪ B|",
-  },
-
-  // 4. Chaos, Entropie, Ising & Topologie
-  {
-    key: AlgoKey.GAP_SEQUENCE,
-    label: LABELS_MAP[AlgoKey.GAP_SEQUENCE],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Hamiltonien de spin sur graphe de corrélation mutuelle : estime l'aimantation locale sous l'effet du champ moyen du réseau.",
-    formula: "m_i = tanh((h_i + sum_j J_ij * m_j) / T)",
-  },
-  {
-    key: AlgoKey.SEQUENCE_PATTERN,
-    label: LABELS_MAP[AlgoKey.SEQUENCE_PATTERN],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Entropie de permutation ordinale de Bandt-Pompe (ordre d=3) sur les écarts et divergence KL par rapport au bruit blanc.",
-    formula: "H_p = -sum P(pi) ln P(pi) / ln(6), D_KL(P || U)",
-  },
-  {
-    key: AlgoKey.BAYES,
-    label: LABELS_MAP[AlgoKey.BAYES],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Actualisation continue de la densité a posteriori à partir du prior combinatoire exact 5/90.",
-    formula: "P(theta | D) = P(D | theta) * P(theta) / P(D)",
-  },
-  {
-    key: AlgoKey.FRACTAL,
-    label: LABELS_MAP[AlgoKey.FRACTAL],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Auto-similarité multi-échelles et estimation de persistance par l'exposant de Hurst (H).",
-    formula: "H = log(R / S) / log(N)",
-  },
-  {
-    key: AlgoKey.ECHO_STATE,
-    label: LABELS_MAP[AlgoKey.ECHO_STATE],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Réservoir récurrent déterministe capturant les dynamiques non-linéaires de trajectoire.",
-    formula: "h_t = tanh(W_in * u_t + W_res * h_{t-1})",
-  },
-  {
-    key: AlgoKey.DERIVED_NEIGHBOR,
-    label: LABELS_MAP[AlgoKey.DERIVED_NEIGHBOR],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Symétries modulaires et harmoniques immédiates (voisins n±1, miroirs décimaux, compléments à 91).",
-    formula: "Vois(n) = {n-1, n+1, 91-n, Miroir(n)}",
-  },
-  {
-    key: AlgoKey.SPATIAL,
-    label: LABELS_MAP[AlgoKey.SPATIAL],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Répartition géométrique sur la matrice 10x9 et équilibre barycentrique des dizaines et terminaisons.",
-    formula: "Dist_Euclidienne(Pos_i, Pos_j)",
-  },
-  {
-    key: AlgoKey.SHADOW_PROBABILITY,
-    label: LABELS_MAP[AlgoKey.SHADOW_PROBABILITY],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Potentiel résiduel d'attraction sur les zones de sous-densité relative du boulier.",
-    formula: "Shadow(n) = 1.0 - Densite_voisinage(n)",
-  },
-  {
-    key: AlgoKey.NETWORK_CORRELATION,
-    label: LABELS_MAP[AlgoKey.NETWORK_CORRELATION],
-    category: "chaos_bayes",
-    categoryLabel: "Couche 4 : Chaos, Entropie & Physique Statistique",
-    description: "Centralité spectrale et vecteurs propres du Laplacien sur le graphe de co-occurrences.",
-    formula: "L = D - A, L * v = lambda * v",
-  },
-
-  // 5. Transitoires & Machine Transfer
-  {
-    key: AlgoKey.MACHINE_TRANSFER,
-    label: LABELS_MAP[AlgoKey.MACHINE_TRANSFER],
-    category: "transient_machine",
-    categoryLabel: "Couche 5 : Transitoires & Machine Transfer",
-    description: "Transition cinématique entre numéros machine précédents et gagnants actuels (strictement annulé si aucun plateau machine n'existe).",
-    formula: "P(Gagnant_t = n | Machine_{t-1} = n) * 1_{hasMachine}",
-  },
-  {
-    key: AlgoKey.ISOLATION_ANOMALY,
-    label: LABELS_MAP[AlgoKey.ISOLATION_ANOMALY],
-    category: "transient_machine",
-    categoryLabel: "Couche 5 : Transitoires & Machine Transfer",
-    description: "Fusion optimale de Gauss-Markov par pondération inverse de la variance entre score d'anomalie et écart.",
-    formula: "F(n) = (A(n)/var_A + G(n)/var_G) / (1/var_A + 1/var_G)",
-  },
-];
-
-export const ALGO_REGISTRY: AuditLayerMeta[] = RAW_ALGO_REGISTRY.filter(
-  (meta) => !RETIRED_ALGO_WEIGHT_KEYS.has(meta.key)
-);
+export const ALGO_REGISTRY: AuditLayerMeta[] = CANONICAL_ALGO_DEFINITIONS
+  .filter((def) => !RETIRED_ALGO_WEIGHT_KEYS.has(def.key))
+  .map((def) => ({
+    key: def.key,
+    label: def.label,
+    category: def.auditLayer,
+    categoryLabel: def.auditLayerLabel,
+    description: def.description,
+    formula: def.formula,
+  }));
 
 // Comptages dérivés du registre actif (jamais codés en dur : ils suivent le registre).
 const CATEGORY_COUNTS: Record<AuditLayerMeta["category"], number> = ALGO_REGISTRY.reduce(

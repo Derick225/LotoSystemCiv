@@ -69,10 +69,12 @@ class WorkerService {
             
             this.localWorker.onerror = (e) => {
                 console.error("Local Worker interne error:", e);
+                const deadWorker = this.localWorker;
                 this.workerReady = false;
                 this.localWorker = null;
+                try { deadWorker?.terminate(); } catch {}
                 // Reject all pending tasks because the worker is dead
-                for (const [taskId, callback] of Array.from(this.callbacks.entries())) {
+                for (const [, callback] of Array.from(this.callbacks.entries())) {
                     callback.reject(new Error("Local Worker a crashé ou n'a pas pu se charger."));
                 }
                 this.callbacks.clear();
@@ -105,76 +107,20 @@ class WorkerService {
             this.internalWorkerCounter++;
             const taskId = `${task}_${Date.now()}_${this.internalWorkerCounter}`;
 
-            let timer: ReturnType<typeof setTimeout>;
+            let timer: ReturnType<typeof setTimeout> | null = null;
 
             const wrappedResolve = (val: unknown) => {
-                clearTimeout(timer);
+                if (timer) clearTimeout(timer);
                 resolve(val);
             };
 
             const wrappedReject = (err: unknown) => {
-                clearTimeout(timer);
+                if (timer) clearTimeout(timer);
                 reject(err);
             };
 
             this.callbacks.set(taskId, { resolve: wrappedResolve, reject: wrappedReject });
-            
-            const transferables: Transferable[] = [];
-            let msgPayload: any = payload;
-            let historyBuffer: ArrayBuffer | SharedArrayBuffer | undefined;
-            let drawCount: number | undefined;
-            let winningCount: number | undefined;
-            let totalCols: number | undefined;
 
-            if (Array.isArray(history) && history.length > 0) {
-                const packed = packHistory(history as any);
-                historyBuffer = packed.historyBuffer;
-                drawCount = packed.drawCount;
-                winningCount = packed.winningCount;
-                totalCols = packed.totalCols;
-                if (historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(historyBuffer instanceof SharedArrayBuffer))) {
-                    transferables.push(historyBuffer as any);
-                }
-            }
-
-            if (payload && typeof payload === 'object') {
-                const p = { ...(payload as Record<string, any>) };
-                if (Array.isArray(p.matrix)) {
-                    const packed = packMatrix(p.matrix);
-                    p.matrixBuffer = packed.matrixBuffer;
-                    p.rows = packed.rows;
-                    p.cols = packed.cols;
-                    delete p.matrix;
-                }
-                if (Array.isArray(p.features)) {
-                    const packed = packMatrix(p.features);
-                    p.featuresBuffer = packed.matrixBuffer;
-                    p.featRows = packed.rows;
-                    p.featCols = packed.cols;
-                    delete p.features;
-                }
-                if (Array.isArray(p.labels)) {
-                    const packed = packArray(p.labels);
-                    p.labelsBuffer = packed.arrayBuffer;
-                    delete p.labels;
-                }
-                msgPayload = p;
-            }
-
-            // Collect all ArrayBuffers / TypedArray buffers for zero-copy Transferable transfer
-            collectTransferables(msgPayload, transferables);
-            if (historyBuffer) collectTransferables(historyBuffer, transferables);
-
-            this.localWorker.postMessage({
-                taskId,
-                task,
-                payload: msgPayload,
-                historyBuffer,
-                drawCount,
-                winningCount,
-                totalCols
-            }, transferables);
-            
             // Timeout de sécurité pour le worker local (10 secondes maximum)
             timer = setTimeout(() => {
                 if (this.callbacks.has(taskId)) {
@@ -182,11 +128,76 @@ class WorkerService {
                     reject(new Error(`Timeout du Worker Local pour la tâche ${task}`));
                 }
             }, 10000);
+
+            try {
+                const transferables: Transferable[] = [];
+                let msgPayload: any = payload;
+                let historyBuffer: ArrayBuffer | SharedArrayBuffer | undefined;
+                let drawCount: number | undefined;
+                let winningCount: number | undefined;
+                let totalCols: number | undefined;
+
+                if (Array.isArray(history) && history.length > 0) {
+                    const packed = packHistory(history as any);
+                    historyBuffer = packed.historyBuffer;
+                    drawCount = packed.drawCount;
+                    winningCount = packed.winningCount;
+                    totalCols = packed.totalCols;
+                    if (historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(historyBuffer instanceof SharedArrayBuffer))) {
+                        transferables.push(historyBuffer as any);
+                    }
+                }
+
+                if (payload && typeof payload === 'object') {
+                    const p = { ...(payload as Record<string, any>) };
+                    if (Array.isArray(p.matrix)) {
+                        const packed = packMatrix(p.matrix);
+                        p.matrixBuffer = packed.matrixBuffer;
+                        p.rows = packed.rows;
+                        p.cols = packed.cols;
+                        delete p.matrix;
+                    }
+                    if (Array.isArray(p.features)) {
+                        const packed = packMatrix(p.features);
+                        p.featuresBuffer = packed.matrixBuffer;
+                        p.featRows = packed.rows;
+                        p.featCols = packed.cols;
+                        delete p.features;
+                    }
+                    if (Array.isArray(p.labels)) {
+                        const packed = packArray(p.labels);
+                        p.labelsBuffer = packed.arrayBuffer;
+                        delete p.labels;
+                    }
+                    msgPayload = p;
+                }
+
+                // Collect all ArrayBuffers / TypedArray buffers for zero-copy Transferable transfer
+                collectTransferables(msgPayload, transferables);
+                if (historyBuffer) collectTransferables(historyBuffer, transferables);
+
+                this.localWorker.postMessage({
+                    taskId,
+                    task,
+                    payload: msgPayload,
+                    historyBuffer,
+                    drawCount,
+                    winningCount,
+                    totalCols
+                }, transferables);
+            } catch (postErr) {
+                if (this.callbacks.has(taskId)) {
+                    this.callbacks.delete(taskId);
+                }
+                wrappedReject(postErr);
+            }
         });
     }
 
     private async runInMainThreadFallback<T>(task: string, payload: unknown, history: unknown[]): Promise<T> {
         console.warn(`[Nexus Worker] Échec du Local Worker. Repli sur le thread principal (synchrone) pour la tâche ${task}...`);
+        // Céder un tick d'événement avant le repli synchrone pour laisser l'UI rafraîchir l'état
+        await new Promise((r) => setTimeout(r, 0));
         try {
             const mathCore = await import('./mathCore');
             let result: unknown;

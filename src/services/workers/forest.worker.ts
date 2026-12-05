@@ -106,6 +106,7 @@ function getSplit(prng: LCG, dataset: Example[], nFeatures: number): { featureId
       valSet.add(dataset[k].features[index]);
     }
     const uniqueValues = Array.from(valSet);
+    if (uniqueValues.length <= 1) continue;
 
     for (let i = 0; i < uniqueValues.length; i++) {
       const val = uniqueValues[i];

@@ -26,6 +26,7 @@ import {
   GAP_RANGE_BINS,
   GapBinId,
   GapRangeSequenceReport,
+  GapRangeWalkForwardReport,
   GapBallCandidate,
 } from '../../services/prediction/gapRangeSequenceService';
 import { saveTicket } from '../../services/userPreferencesService';
@@ -363,15 +364,31 @@ export const GapRangeSequenceWidget: React.FC<GapRangeSequenceWidgetProps> = ({
     };
   }, [report, simPrevBin, simCurrBin]);
 
-  // 3. Évaluation Walk-Forward Strictement Hors-Échantillon (0 Fuite Future)
-  const backtestMetrics = useMemo(() => {
-    if (!globalHistory || globalHistory.length < 14) return null;
-    const wf = gapRangeSequenceService.evaluateGapRangeWalkForward(
-      drawName,
-      globalHistory,
-      backtestWindow
-    );
-    return wf.evalCount > 0 ? wf : null;
+  // 3. Évaluation Walk-Forward Strictement Hors-Échantillon (0 Fuite Future) via Worker HPC
+  const [backtestMetrics, setBacktestMetrics] =
+    useState<GapRangeWalkForwardReport | null>(null);
+
+  useEffect(() => {
+    if (!globalHistory || globalHistory.length < 14) {
+      setBacktestMetrics(null);
+      return;
+    }
+    let cancelled = false;
+    gapRangeSequenceService
+      .evaluateGapRangeWalkForwardAsync(drawName, globalHistory, backtestWindow)
+      .then((wf) => {
+        if (!cancelled) {
+          setBacktestMetrics(wf.evalCount > 0 ? wf : null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setBacktestMetrics(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [drawName, globalHistory, backtestWindow]);
 
   if (!report || report.totalAnalyzedDraws < 5) {

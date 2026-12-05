@@ -86,13 +86,11 @@ export const adminService = {
             return await fetchLocalUsers();
         }
 
-        try {
-            const data = await apiClient.post<{ users: AdminUser[] }>('admin-users', { action: 'list' });
-            return data.users;
-        } catch (error) {
-            console.warn("Using local database due to network, API or permission error:", error);
-            return await fetchLocalUsers();
+        const data = await apiClient.post<{ users: AdminUser[] }>('admin-users', { action: 'list' });
+        if (!data || !Array.isArray(data.users)) {
+            throw new Error("Réponse invalide lors de la récupération des utilisateurs.");
         }
+        return data.users;
     },
 
     createUser: async (params: {
@@ -101,81 +99,60 @@ export const adminService = {
         plan?: string;
         durationDays?: number;
     }): Promise<AdminUser> => {
-        let seedHash = 0;
-        const seedStr = `${params.email}::${params.role}::${Date.now()}`;
-        for (let i = 0; i < seedStr.length; i++) {
-            seedHash = (seedHash << 5) - seedHash + seedStr.charCodeAt(i);
-            seedHash |= 0;
-        }
-        const newId = `user_${Date.now()}_${Math.abs(seedHash).toString(16).padStart(8, '0')}`;
+        const normalizedEmail = params.email.trim().toLowerCase();
         const plan = params.plan || 'basic';
         const duration = params.durationDays && params.durationDays > 0 ? params.durationDays : 30;
         const expiresAt = new Date(Date.now() + duration * 24 * 60 * 60 * 1000).toISOString();
-
-        const newUser: AdminUser = {
-            id: newId,
-            email: params.email.trim().toLowerCase(),
-            last_sign_in: new Date().toISOString(),
-            created_at: new Date().toISOString(),
-            role: params.role,
-            subscription: {
-                status: 'active',
-                plan,
-                expires_at: expiresAt
-            }
+        const subscriptionPayload = {
+            status: 'active',
+            plan,
+            expires_at: expiresAt
         };
 
         if (!isSupabaseConfigured()) {
+            let seedHash = 0;
+            const seedStr = `${normalizedEmail}::${params.role}::${Date.now()}`;
+            for (let i = 0; i < seedStr.length; i++) {
+                seedHash = (seedHash << 5) - seedHash + seedStr.charCodeAt(i);
+                seedHash |= 0;
+            }
+            const newId = `user_${Date.now()}_${Math.abs(seedHash).toString(16).padStart(8, '0')}`;
+            const newUser: AdminUser = {
+                id: newId,
+                email: normalizedEmail,
+                last_sign_in: new Date().toISOString(),
+                created_at: new Date().toISOString(),
+                role: params.role,
+                subscription: subscriptionPayload
+            };
             const users = await fetchLocalUsers();
             const updated = [newUser, ...users];
             await saveLocalUsers(updated);
             return newUser;
         }
 
-        try {
-            const data = await apiClient.post<{ success: boolean; user?: AdminUser }>('admin-users', {
-                action: 'create',
-                email: newUser.email,
-                role: newUser.role,
-                subscription: newUser.subscription
-            });
-            if (data.user) return data.user;
-            return newUser;
-        } catch (error) {
-            console.warn("Falling back to local user creation:", error);
-            const users = await fetchLocalUsers();
-            const updated = [newUser, ...users];
-            await saveLocalUsers(updated);
-            return newUser;
+        const data = await apiClient.post<{ success: boolean; user?: AdminUser }>('admin-users', {
+            action: 'create',
+            email: normalizedEmail,
+            role: params.role,
+            subscription: subscriptionPayload
+        });
+        if (!data?.user) {
+            throw new Error("Le serveur n'a pas renvoyé l'utilisateur créé.");
         }
+        return data.user;
     },
 
     updateUserRole: async (userId: string, role: 'admin' | 'user'): Promise<boolean> => {
         if (!isSupabaseConfigured()) {
-            try {
-                const users = await fetchLocalUsers();
-                const updated = users.map(u => u.id === userId ? { ...u, role } : u);
-                await saveLocalUsers(updated);
-                return true;
-            } catch {
-                return false;
-            }
+            const users = await fetchLocalUsers();
+            const updated = users.map(u => u.id === userId ? { ...u, role } : u);
+            await saveLocalUsers(updated);
+            return true;
         }
 
-        try {
-            const data = await apiClient.post<{ success: boolean }>('admin-users', { action: 'updateRole', userId, role });
-            return data.success;
-        } catch (error) {
-            console.warn("Simulating role update offline/bypass:", error);
-            try {
-                const users = await fetchLocalUsers();
-                const updated = users.map(u => u.id === userId ? { ...u, role } : u);
-                await saveLocalUsers(updated);
-                return true;
-            } catch {
-                return false;
-            }
-        }
+        const data = await apiClient.post<{ success: boolean }>('admin-users', { action: 'updateRole', userId, role });
+        return Boolean(data?.success);
     },
 
     updateUserSubscription: async (
@@ -183,62 +160,30 @@ export const adminService = {
         subscription: { status: string; plan: string; expires_at: string }
     ): Promise<boolean> => {
         if (!isSupabaseConfigured()) {
-            try {
-                const users = await fetchLocalUsers();
-                const updated = users.map(u => u.id === userId ? { ...u, subscription } : u);
-                await saveLocalUsers(updated);
-                return true;
-            } catch {
-                return false;
-            }
+            const users = await fetchLocalUsers();
+            const updated = users.map(u => u.id === userId ? { ...u, subscription } : u);
+            await saveLocalUsers(updated);
+            return true;
         }
 
-        try {
-            const data = await apiClient.post<{ success: boolean }>('admin-users', {
-                action: 'updateSubscription',
-                userId,
-                subscription
-            });
-            return data.success;
-        } catch (error) {
-            console.warn("Falling back to local subscription update:", error);
-            try {
-                const users = await fetchLocalUsers();
-                const updated = users.map(u => u.id === userId ? { ...u, subscription } : u);
-                await saveLocalUsers(updated);
-                return true;
-            } catch {
-                return false;
-            }
-        }
+        const data = await apiClient.post<{ success: boolean }>('admin-users', {
+            action: 'updateSubscription',
+            userId,
+            subscription
+        });
+        return Boolean(data?.success);
     },
 
     deleteUser: async (userId: string): Promise<boolean> => {
         if (!isSupabaseConfigured()) {
-            try {
-                const users = await fetchLocalUsers();
-                const updated = users.filter(u => u.id !== userId);
-                await saveLocalUsers(updated);
-                return true;
-            } catch {
-                return false;
-            }
+            const users = await fetchLocalUsers();
+            const updated = users.filter(u => u.id !== userId);
+            await saveLocalUsers(updated);
+            return true;
         }
 
-        try {
-            const data = await apiClient.post<{ success: boolean }>('admin-users', { action: 'delete', userId });
-            return data.success;
-        } catch (error) {
-            console.warn("Simulating deleteUser offline/bypass:", error);
-            try {
-                const users = await fetchLocalUsers();
-                const updated = users.filter(u => u.id !== userId);
-                await saveLocalUsers(updated);
-                return true;
-            } catch {
-                return false;
-            }
-        }
+        const data = await apiClient.post<{ success: boolean }>('admin-users', { action: 'delete', userId });
+        return Boolean(data?.success);
     },
 
     getUserMetrics: (users: AdminUser[]): UserMetrics => {

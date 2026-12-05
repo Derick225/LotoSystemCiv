@@ -186,9 +186,8 @@ export const GapPatternTab: React.FC<{ drawName: string }> = ({ drawName }) => {
           } else {
             const r = calculateCorrelation(algoScores[k1], algoScores[k2]);
             matrix[k1][k2] = r === null ? null : parseFloat(r.toFixed(4));
-            // La moyenne affichée ne porte que sur les canaux qui contribuent réellement à
-            // l'ensemble : les canaux retirés (colinéaires par construction) restent mesurés
-            // dans la matrice pour l'audit, mais ne faussent plus l'indicateur de tête.
+            // Tous les 25 canaux canoniques sont désormais actifs dans l'ensemble ;
+            // le filtrage RETIRED_ALGO_WEIGHT_KEYS reste appliqué par sécurité de schéma.
             const bothActive =
               !RETIRED_ALGO_WEIGHT_KEYS.has(k1 as AlgoKey) &&
               !RETIRED_ALGO_WEIGHT_KEYS.has(k2 as AlgoKey);

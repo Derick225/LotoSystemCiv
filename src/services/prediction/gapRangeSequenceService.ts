@@ -1,7 +1,8 @@
 import { DrawResult } from '../../types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { LOTTERY_CONSTANTS } from '../lotteryService';
-import { computeGapRangeWalkForwardHpc } from '../wasm/lotoEngineBridge';
+import { computeGapRangeWalkForwardHpc, type GapRangeWalkForwardHpcResult } from '../wasm/lotoEngineBridge';
+import { wasmHpcWorkerPool } from '../wasm/wasmHpcWorkerPool';
 
 export type GapBinId =
   | 'G0'
@@ -1845,6 +1846,47 @@ export const gapRangeSequenceService = {
   },
 
   /**
+   * Version asynchrone non-bloquante de scoring Stouffer 90D via le pool Worker Rust/WASM.
+   */
+  async getBallScoresFromGapSequencesAsync(
+    drawName: string,
+    rawHistory: DrawResult[]
+  ): Promise<Record<number, number>> {
+    const purified =
+      drawName && drawName !== 'ALL'
+        ? purifyHistoryForDraw(drawName, rawHistory)
+        : rawHistory;
+    const chronological = [...purified].reverse();
+    const totalDraws = chronological.length;
+    if (totalDraws < 6) {
+      return this.getBallScoresFromGapSequences(drawName, rawHistory);
+    }
+
+    const cols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW;
+    const flatChrono = new Int32Array(totalDraws * cols);
+    for (let t = 0; t < totalDraws; t++) {
+      const g = (chronological[t].gagnants || []).filter((n) => n >= 1 && n <= 90);
+      for (let c = 0; c < Math.min(cols, g.length); c++) {
+        flatChrono[t * cols + c] = g[c];
+      }
+    }
+
+    const hpc = await wasmHpcWorkerPool.computeGapRangeAnalysisHpcAsync(
+      flatChrono,
+      totalDraws,
+      cols
+    );
+    const scores: Record<number, number> = {};
+    for (let num = 1; num <= 90; num++) {
+      const z = hpc.ballStoufferZ[num - 1];
+      scores[num] = Number.isFinite(z)
+        ? Math.min(1.0, Math.max(0.05, normalCdf(z)))
+        : 0.5;
+    }
+    return scores;
+  },
+
+  /**
    * Évaluation Walk-Forward strictement hors-échantillon (0 fuite future).
    * Pour chaque pas t, entraîne le pipeline complet uniquement sur [0 .. t-1]
    * et évalue la prédiction contre le tirage réel t jamais vu (Routage Rust/WASM HPC).
@@ -1854,121 +1896,201 @@ export const gapRangeSequenceService = {
     rawHistory: DrawResult[],
     windowSize: number = 30
   ): GapRangeWalkForwardReport {
-    const binIds: GapBinId[] = GAP_RANGE_BINS.map((b) => b.id);
-    const purified =
-      drawName && drawName !== 'ALL'
-        ? purifyHistoryForDraw(drawName, rawHistory)
-        : rawHistory;
-
-    const validChrono = [...purified]
-      .reverse()
-      .filter((d) => (d.gagnants || []).some((n) => n >= 1 && n <= 90));
-
-    const totalDraws = validChrono.length;
-    const minTrainDraws = Math.max(12, Math.min(25, Math.floor(totalDraws / 3)));
-
-    const emptyReport: GapRangeWalkForwardReport = {
-      drawName,
-      isOutOfSample: true,
-      evalCount: 0,
+    const {
+      binIds,
+      validChrono,
+      totalDraws,
       minTrainDraws,
-      top1SuccessRate: 0,
-      top1H0ChanceRate: 0,
-      top3BallCoverageRate: 0,
-      top3H0ChanceRate: 0,
-      avgBallsCoveredPerDraw: 0,
-      avgSelectionHitsPerDraw: 0,
-      expectedH0SelectionHitsPerDraw:
-        (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
-        LOTTERY_CONSTANTS.TOTAL_NUMBERS,
-      selectionAtLeastOneHitRate: 0,
-      expectedH0AtLeastOneHitRate: 25.4,
-      meanBrierScore: 0,
-      h0BrierScore: 0,
-      brierSkillScore: 0,
-      evaluations: [],
-      recentEvaluations: [],
-    };
+      cols,
+      emptyReport,
+    } = prepareGapRangeWalkForwardInput(drawName, rawHistory);
 
     if (totalDraws <= minTrainDraws) {
       return emptyReport;
     }
 
-    const cols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW; // 5
-    const flatChrono = new Int32Array(totalDraws * cols);
-    for (let t = 0; t < totalDraws; t++) {
-      const g = (validChrono[t].gagnants || []).filter((n) => n >= 1 && n <= 90);
-      for (let c = 0; c < Math.min(cols, g.length); c++) {
-        flatChrono[t * cols + c] = g[c];
-      }
-    }
-
+    const flatChrono = flattenValidChrono(validChrono, totalDraws, cols);
     const hpc = computeGapRangeWalkForwardHpc(flatChrono, totalDraws, cols, windowSize);
-    if (hpc.evalCount <= 0) {
+    return finalizeGapRangeWalkForwardReport(
+      drawName,
+      binIds,
+      validChrono,
+      totalDraws,
+      emptyReport,
+      hpc
+    );
+  },
+
+  /**
+   * Version asynchrone non-bloquante du Walk-Forward GapRange exécutée via `wasmHpcWorkerPool`.
+   */
+  async evaluateGapRangeWalkForwardAsync(
+    drawName: string,
+    rawHistory: DrawResult[],
+    windowSize: number = 30
+  ): Promise<GapRangeWalkForwardReport> {
+    const {
+      binIds,
+      validChrono,
+      totalDraws,
+      minTrainDraws,
+      cols,
+      emptyReport,
+    } = prepareGapRangeWalkForwardInput(drawName, rawHistory);
+
+    if (totalDraws <= minTrainDraws) {
       return emptyReport;
     }
 
-    const evaluationsChrono: GapRangeWalkForwardEvaluation[] = [];
-    const numBins = binIds.length;
-    for (let s = 0; s < hpc.evalCount; s++) {
-      const drawIdxFromNewest = hpc.stepDrawIndices[s];
-      const chronoPos = totalDraws - 1 - drawIdxFromNewest;
-      const draw = validChrono[chronoPos];
-
-      const predictedTopBins: GapBinId[] = [
-        binIds[hpc.stepPredictedTop3[s * 3]] || 'G1_3',
-        binIds[hpc.stepPredictedTop3[s * 3 + 1]] || 'G4_7',
-        binIds[hpc.stepPredictedTop3[s * 3 + 2]] || 'G8_14',
-      ];
-
-      const actualCounts = createEmptyBinCounts();
-      for (let b = 0; b < numBins; b++) {
-        actualCounts[binIds[b]] = hpc.stepActualCounts[s * numBins + b] || 0;
-      }
-
-      const coveredBalls =
-        actualCounts[predictedTopBins[0]] +
-        actualCounts[predictedTopBins[1]] +
-        actualCounts[predictedTopBins[2]];
-
-      evaluationsChrono.push({
-        drawIndex: drawIdxFromNewest,
-        date: draw?.date || `T-${drawIdxFromNewest}`,
-        predictedTopBins,
-        actualCounts,
-        coveredBalls,
-        top1Hit: actualCounts[predictedTopBins[0]] > 0,
-        optimalFiveHitCount: hpc.stepOptimalFiveHits[s] || 0,
-        brierScore: hpc.stepBrierScores[s] || 0,
-      });
-    }
-
-    const evaluations = [...evaluationsChrono].reverse();
-
-    return {
+    const flatChrono = flattenValidChrono(validChrono, totalDraws, cols);
+    const hpc = await wasmHpcWorkerPool.computeGapRangeWalkForwardHpcAsync(
+      flatChrono,
+      totalDraws,
+      cols,
+      windowSize
+    );
+    return finalizeGapRangeWalkForwardReport(
       drawName,
-      isOutOfSample: true,
-      evalCount: hpc.evalCount,
-      minTrainDraws: hpc.minTrainDraws,
-      top1SuccessRate: hpc.top1SuccessRate,
-      top1H0ChanceRate: hpc.top1H0ChanceRate,
-      top3BallCoverageRate: hpc.top3BallCoverageRate,
-      top3H0ChanceRate: hpc.top3H0ChanceRate,
-      avgBallsCoveredPerDraw: hpc.avgBallsCoveredPerDraw,
-      avgSelectionHitsPerDraw: hpc.avgSelectionHitsPerDraw,
-      expectedH0SelectionHitsPerDraw: Number(
-        (
-          (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
-          LOTTERY_CONSTANTS.TOTAL_NUMBERS
-        ).toFixed(4)
-      ),
-      selectionAtLeastOneHitRate: hpc.selectionAtLeastOneHitRate,
-      expectedH0AtLeastOneHitRate: 25.4,
-      meanBrierScore: hpc.meanBrierScore,
-      h0BrierScore: hpc.h0BrierScore,
-      brierSkillScore: hpc.brierSkillScore,
-      evaluations,
-      recentEvaluations: evaluations.slice(0, 12),
-    };
+      binIds,
+      validChrono,
+      totalDraws,
+      emptyReport,
+      hpc
+    );
   },
 };
+
+function prepareGapRangeWalkForwardInput(
+  drawName: string,
+  rawHistory: DrawResult[]
+) {
+  const binIds: GapBinId[] = GAP_RANGE_BINS.map((b) => b.id);
+  const purified =
+    drawName && drawName !== 'ALL'
+      ? purifyHistoryForDraw(drawName, rawHistory)
+      : rawHistory;
+
+  const validChrono = [...purified]
+    .reverse()
+    .filter((d) => (d.gagnants || []).some((n) => n >= 1 && n <= 90));
+
+  const totalDraws = validChrono.length;
+  const minTrainDraws = Math.max(12, Math.min(25, Math.floor(totalDraws / 3)));
+  const cols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW;
+
+  const emptyReport: GapRangeWalkForwardReport = {
+    drawName,
+    isOutOfSample: true,
+    evalCount: 0,
+    minTrainDraws,
+    top1SuccessRate: 0,
+    top1H0ChanceRate: 0,
+    top3BallCoverageRate: 0,
+    top3H0ChanceRate: 0,
+    avgBallsCoveredPerDraw: 0,
+    avgSelectionHitsPerDraw: 0,
+    expectedH0SelectionHitsPerDraw:
+      (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
+      LOTTERY_CONSTANTS.TOTAL_NUMBERS,
+    selectionAtLeastOneHitRate: 0,
+    expectedH0AtLeastOneHitRate: 25.4,
+    meanBrierScore: 0,
+    h0BrierScore: 0,
+    brierSkillScore: 0,
+    evaluations: [],
+    recentEvaluations: [],
+  };
+
+  return { binIds, validChrono, totalDraws, minTrainDraws, cols, emptyReport };
+}
+
+function flattenValidChrono(
+  validChrono: DrawResult[],
+  totalDraws: number,
+  cols: number
+): Int32Array {
+  const flatChrono = new Int32Array(totalDraws * cols);
+  for (let t = 0; t < totalDraws; t++) {
+    const g = (validChrono[t].gagnants || []).filter((n) => n >= 1 && n <= 90);
+    for (let c = 0; c < Math.min(cols, g.length); c++) {
+      flatChrono[t * cols + c] = g[c];
+    }
+  }
+  return flatChrono;
+}
+
+function finalizeGapRangeWalkForwardReport(
+  drawName: string,
+  binIds: GapBinId[],
+  validChrono: DrawResult[],
+  totalDraws: number,
+  emptyReport: GapRangeWalkForwardReport,
+  hpc: GapRangeWalkForwardHpcResult
+): GapRangeWalkForwardReport {
+  if (hpc.evalCount <= 0) {
+    return emptyReport;
+  }
+
+  const evaluationsChrono: GapRangeWalkForwardEvaluation[] = [];
+  const numBins = binIds.length;
+  for (let s = 0; s < hpc.evalCount; s++) {
+    const drawIdxFromNewest = hpc.stepDrawIndices[s];
+    const chronoPos = totalDraws - 1 - drawIdxFromNewest;
+    const draw = validChrono[chronoPos];
+
+    const predictedTopBins: GapBinId[] = [
+      binIds[hpc.stepPredictedTop3[s * 3]] || 'G1_3',
+      binIds[hpc.stepPredictedTop3[s * 3 + 1]] || 'G4_7',
+      binIds[hpc.stepPredictedTop3[s * 3 + 2]] || 'G8_14',
+    ];
+
+    const actualCounts = createEmptyBinCounts();
+    for (let b = 0; b < numBins; b++) {
+      actualCounts[binIds[b]] = hpc.stepActualCounts[s * numBins + b] || 0;
+    }
+
+    const coveredBalls =
+      actualCounts[predictedTopBins[0]] +
+      actualCounts[predictedTopBins[1]] +
+      actualCounts[predictedTopBins[2]];
+
+    evaluationsChrono.push({
+      drawIndex: drawIdxFromNewest,
+      date: draw?.date || `T-${drawIdxFromNewest}`,
+      predictedTopBins,
+      actualCounts,
+      coveredBalls,
+      top1Hit: actualCounts[predictedTopBins[0]] > 0,
+      optimalFiveHitCount: hpc.stepOptimalFiveHits[s] || 0,
+      brierScore: hpc.stepBrierScores[s] || 0,
+    });
+  }
+
+  const evaluations = [...evaluationsChrono].reverse();
+
+  return {
+    drawName,
+    isOutOfSample: true,
+    evalCount: hpc.evalCount,
+    minTrainDraws: hpc.minTrainDraws,
+    top1SuccessRate: hpc.top1SuccessRate,
+    top1H0ChanceRate: hpc.top1H0ChanceRate,
+    top3BallCoverageRate: hpc.top3BallCoverageRate,
+    top3H0ChanceRate: hpc.top3H0ChanceRate,
+    avgBallsCoveredPerDraw: hpc.avgBallsCoveredPerDraw,
+    avgSelectionHitsPerDraw: hpc.avgSelectionHitsPerDraw,
+    expectedH0SelectionHitsPerDraw: Number(
+      (
+        (LOTTERY_CONSTANTS.NUMBERS_PER_DRAW * LOTTERY_CONSTANTS.NUMBERS_PER_DRAW) /
+        LOTTERY_CONSTANTS.TOTAL_NUMBERS
+      ).toFixed(4)
+    ),
+    selectionAtLeastOneHitRate: hpc.selectionAtLeastOneHitRate,
+    expectedH0AtLeastOneHitRate: 25.4,
+    meanBrierScore: hpc.meanBrierScore,
+    h0BrierScore: hpc.h0BrierScore,
+    brierSkillScore: hpc.brierSkillScore,
+    evaluations,
+    recentEvaluations: evaluations.slice(0, 12),
+  };
+}

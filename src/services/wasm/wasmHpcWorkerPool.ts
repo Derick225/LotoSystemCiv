@@ -30,6 +30,38 @@ import {
   computeTopologicalProximityVectorHpc,
   WasmLyapunovResult,
 } from './lotoEngineBridge';
+import {
+  computeEpigenomeMatrixHpc,
+  computeSequenceOrderMetricsHpc,
+  scoreEpigenomeWalkForwardStepHpc,
+  computeHedgeFixedShareStepHpc,
+  type EpigenomeMatrixHpcInput,
+  type EpigenomeMatrixHpcOutput,
+  type SequenceOrderMetricsHpcResult,
+  type EpigenomeWalkForwardStepHpcInput,
+  type EpigenomeWalkForwardStepHpcOutput,
+  type HedgeFixedShareStepHpcInput,
+  type HedgeFixedShareStepHpcOutput,
+} from './epigenomeBridge';
+import {
+  runMonteCarloWhatIfHpc,
+  computeKlDivergenceHpc,
+  runFinancialSimulationHpc,
+  computeClosedLoopAutopsyHpc,
+  optimizeNeuralWeightsBceHpc,
+  type MonteCarloBallStatHpc,
+  type FinancialSimulationHpcResult,
+  type ClosedLoopAutopsyHpcResult,
+  type NeuralBceOptimizationHpcResult,
+} from './simulationAutopsyBridge';
+import {
+  computeGapRangeAnalysisHpc,
+  computeGapRangeWalkForwardHpc,
+  mineCyclePatternsHpc,
+  type GapRangeAnalysisHpcResult,
+  type GapRangeWalkForwardHpcResult,
+  type PatternMiningHpcResult,
+} from './gapRangePatternBridge';
 import { collectTransferables } from '../workers/zeroCopy';
 import { logger } from '../../utils/logger';
 
@@ -340,6 +372,72 @@ class WasmHpcWorkerPool {
           return computeTensorScoreHpc(feat, w, p.numNumbers || 90, p.numFeatures || 1);
         }
 
+        case 'EPIGENOME_MATRIX_HPC':
+          return computeEpigenomeMatrixHpc(p as unknown as EpigenomeMatrixHpcInput);
+
+        case 'SEQUENCE_ORDER_METRICS_HPC':
+          return computeSequenceOrderMetricsHpc(
+            (p.seqA as Uint32Array | number[]) || [],
+            (p.seqB as Uint32Array | number[]) || []
+          );
+
+        case 'EPIGENOME_WALK_FORWARD_STEP_HPC':
+          return scoreEpigenomeWalkForwardStepHpc(p as unknown as EpigenomeWalkForwardStepHpcInput);
+
+        case 'HEDGE_FIXED_SHARE_STEP_HPC':
+          return computeHedgeFixedShareStepHpc(p as unknown as HedgeFixedShareStepHpcInput);
+
+        case 'MONTE_CARLO_WHATIF_HPC':
+          return runMonteCarloWhatIfHpc(p as unknown as Parameters<typeof runMonteCarloWhatIfHpc>[0]);
+
+        case 'KL_DIVERGENCE_HPC':
+          return computeKlDivergenceHpc(
+            (p.pBase as Float64Array | number[]) || [],
+            (p.pSim as Float64Array | number[]) || []
+          );
+
+        case 'FINANCIAL_SIMULATION_HPC':
+          return runFinancialSimulationHpc(p as unknown as Parameters<typeof runFinancialSimulationHpc>[0]);
+
+        case 'CLOSED_LOOP_AUTOPSY_HPC':
+          return computeClosedLoopAutopsyHpc(p as unknown as Parameters<typeof computeClosedLoopAutopsyHpc>[0]);
+
+        case 'NEURAL_BCE_OPT_HPC':
+          return optimizeNeuralWeightsBceHpc(p as unknown as Parameters<typeof optimizeNeuralWeightsBceHpc>[0]);
+
+        case 'GAP_RANGE_ANALYSIS_HPC': {
+          const flat = p.chronoDrawsFlat instanceof Int32Array
+            ? p.chronoDrawsFlat
+            : new Int32Array((p.chronoDrawsFlat as number[]) || []);
+          return computeGapRangeAnalysisHpc(flat, p.numDraws || 0, p.winCols || 5);
+        }
+
+        case 'GAP_RANGE_WALK_FORWARD_HPC': {
+          const flat = p.chronoDrawsFlat instanceof Int32Array
+            ? p.chronoDrawsFlat
+            : new Int32Array((p.chronoDrawsFlat as number[]) || []);
+          return computeGapRangeWalkForwardHpc(
+            flat,
+            p.numDraws || 0,
+            p.winCols || 5,
+            (p.windowSize as number) || 30
+          );
+        }
+
+        case 'MINE_CYCLE_PATTERNS_HPC': {
+          const flat = p.chronoDrawsFlat instanceof Int32Array
+            ? p.chronoDrawsFlat
+            : new Int32Array((p.chronoDrawsFlat as number[]) || []);
+          return mineCyclePatternsHpc(
+            flat,
+            p.numDraws || 0,
+            p.winCols || 5,
+            (p.cycleLengthRaw as number) || 10,
+            (p.minSupportOverride as number) ?? 0,
+            p.includeTransitions !== false
+          );
+        }
+
         default:
           throw new Error(`Fallback inconnu pour la tâche: ${task}`);
       }
@@ -442,6 +540,212 @@ class WasmHpcWorkerPool {
       weights: w,
       numNumbers,
       numFeatures,
+    });
+  }
+
+  // --- 8–11. PONT ÉPIGÉNOME & ORDRE SÉQUENTIEL ADN (HORS THREAD UI) ---
+
+  public async computeEpigenomeMatrixHpcAsync(
+    input: EpigenomeMatrixHpcInput
+  ): Promise<EpigenomeMatrixHpcOutput> {
+    return this.executeTask<EpigenomeMatrixHpcOutput>('EPIGENOME_MATRIX_HPC', {
+      rawEpistasisFlat: input.rawEpistasisFlat.slice(),
+      epistasisSamplesFlat: input.epistasisSamplesFlat.slice(),
+      lineageWeightsFlat: input.lineageWeightsFlat.slice(),
+      numLineage: input.numLineage,
+      initialWeights: input.initialWeights.slice(),
+      armIds: input.armIds.slice(),
+      proofFlags: input.proofFlags ? input.proofFlags.slice() : undefined,
+      proofCredibilities: input.proofCredibilities ? input.proofCredibilities.slice() : undefined,
+      proofScores: input.proofScores.slice(),
+      baseAnalysisSignals: input.baseAnalysisSignals.slice(),
+      forcedZeroFlags: input.forcedZeroFlags.slice(),
+      numGenes: input.numGenes,
+      hurst: input.hurst,
+      entropyNorm: input.entropyNorm,
+      totalEvidenceUnits: input.totalEvidenceUnits,
+    });
+  }
+
+  public async computeSequenceOrderMetricsHpcAsync(
+    seqA: Uint32Array | number[],
+    seqB: Uint32Array | number[]
+  ): Promise<SequenceOrderMetricsHpcResult> {
+    return this.executeTask<SequenceOrderMetricsHpcResult>('SEQUENCE_ORDER_METRICS_HPC', {
+      seqA: Uint32Array.from(seqA),
+      seqB: Uint32Array.from(seqB),
+    });
+  }
+
+  public async scoreEpigenomeWalkForwardStepHpcAsync(
+    input: EpigenomeWalkForwardStepHpcInput
+  ): Promise<EpigenomeWalkForwardStepHpcOutput> {
+    return this.executeTask<EpigenomeWalkForwardStepHpcOutput>('EPIGENOME_WALK_FORWARD_STEP_HPC', {
+      pluginScoresFlat: input.pluginScoresFlat.slice(),
+      epiWeights: input.epiWeights.slice(),
+      baseWeights: input.baseWeights.slice(),
+      numGenes: input.numGenes,
+      actualWinners: input.actualWinners.slice(),
+      tauEpi: input.tauEpi,
+      tauBase: input.tauBase,
+    });
+  }
+
+  public async computeHedgeFixedShareStepHpcAsync(
+    input: HedgeFixedShareStepHpcInput
+  ): Promise<HedgeFixedShareStepHpcOutput> {
+    return this.executeTask<HedgeFixedShareStepHpcOutput>('HEDGE_FIXED_SHARE_STEP_HPC', {
+      currentWeights: input.currentWeights.slice(),
+      channelLosses: input.channelLosses.slice(),
+      priorWeights: input.priorWeights.slice(),
+      forcedZeroFlags: input.forcedZeroFlags.slice(),
+      horizonT: input.horizonT,
+    });
+  }
+
+  // --- 12–16. PONT SIMULATION WHAT-IF, FINANCE & AUTOPSIE (HORS THREAD UI) ---
+
+  public async runMonteCarloWhatIfHpcAsync(params: {
+    baseMatrix: Float64Array | number[];
+    kAlgos: number;
+    baseWeights: Float64Array | number[];
+    iterations?: number;
+    noiseStdDev?: number;
+    seed?: number | bigint;
+  }): Promise<MonteCarloBallStatHpc[]> {
+    return this.executeTask<MonteCarloBallStatHpc[]>('MONTE_CARLO_WHATIF_HPC', {
+      baseMatrix: new Float64Array(params.baseMatrix),
+      kAlgos: params.kAlgos,
+      baseWeights: new Float64Array(params.baseWeights),
+      iterations: params.iterations,
+      noiseStdDev: params.noiseStdDev,
+      seed: params.seed,
+    });
+  }
+
+  public async computeKlDivergenceHpcAsync(
+    pBase: Float64Array | number[],
+    pSim: Float64Array | number[]
+  ): Promise<number> {
+    return this.executeTask<number>('KL_DIVERGENCE_HPC', {
+      pBase: new Float64Array(pBase),
+      pSim: new Float64Array(pSim),
+    });
+  }
+
+  public async runFinancialSimulationHpcAsync(params: {
+    hitsHistory: Int32Array | number[];
+    confidences: Float64Array | number[];
+    multipliers: Float64Array | number[];
+    strategyCode: number;
+    initialBankroll: number;
+    unitBet: number;
+  }): Promise<FinancialSimulationHpcResult> {
+    return this.executeTask<FinancialSimulationHpcResult>('FINANCIAL_SIMULATION_HPC', {
+      hitsHistory: new Int32Array(params.hitsHistory),
+      confidences: new Float64Array(params.confidences),
+      multipliers: new Float64Array(params.multipliers),
+      strategyCode: params.strategyCode,
+      initialBankroll: params.initialBankroll,
+      unitBet: params.unitBet,
+    });
+  }
+
+  public async computeClosedLoopAutopsyHpcAsync(params: {
+    predictedNumbers: Int32Array | number[];
+    actualWinners: Int32Array | number[];
+    currentWeights: Float64Array | number[];
+    algoContributionsFlat: Float64Array | number[];
+    numAlgos: number;
+    historyDepth: number;
+  }): Promise<ClosedLoopAutopsyHpcResult> {
+    return this.executeTask<ClosedLoopAutopsyHpcResult>('CLOSED_LOOP_AUTOPSY_HPC', {
+      predictedNumbers: new Int32Array(params.predictedNumbers),
+      actualWinners: new Int32Array(params.actualWinners),
+      currentWeights: new Float64Array(params.currentWeights),
+      algoContributionsFlat: new Float64Array(params.algoContributionsFlat),
+      numAlgos: params.numAlgos,
+      historyDepth: params.historyDepth,
+    });
+  }
+
+  public async optimizeNeuralWeightsBceHpcAsync(params: {
+    trainFeaturesFlat: Float64Array;
+    trainTargetsFlat: Float64Array;
+    valFeaturesFlat: Float64Array;
+    valTargetsFlat: Float64Array;
+    initWeights: Float64Array;
+    credibility: Float64Array;
+    lockedZero: Uint8Array;
+    numTrain: number;
+    numVal: number;
+    kAlgos: number;
+    epochs: number;
+    learningRate: number;
+    momentum: number;
+    l2Reg: number;
+  }): Promise<NeuralBceOptimizationHpcResult | null> {
+    return this.executeTask<NeuralBceOptimizationHpcResult | null>('NEURAL_BCE_OPT_HPC', {
+      trainFeaturesFlat: params.trainFeaturesFlat.slice(),
+      trainTargetsFlat: params.trainTargetsFlat.slice(),
+      valFeaturesFlat: params.valFeaturesFlat.slice(),
+      valTargetsFlat: params.valTargetsFlat.slice(),
+      initWeights: params.initWeights.slice(),
+      credibility: params.credibility.slice(),
+      lockedZero: params.lockedZero.slice(),
+      numTrain: params.numTrain,
+      numVal: params.numVal,
+      kAlgos: params.kAlgos,
+      epochs: params.epochs,
+      learningRate: params.learningRate,
+      momentum: params.momentum,
+      l2Reg: params.l2Reg,
+    });
+  }
+
+  // --- 17–19. PONT SÉQUENCES D'ÉCARTS & EXTRACTION COMBINATOIRE (HORS THREAD UI) ---
+
+  public async computeGapRangeAnalysisHpcAsync(
+    chronoDrawsFlat: Int32Array | number[],
+    numDraws: number,
+    winCols: number = 5
+  ): Promise<GapRangeAnalysisHpcResult> {
+    return this.executeTask<GapRangeAnalysisHpcResult>('GAP_RANGE_ANALYSIS_HPC', {
+      chronoDrawsFlat: new Int32Array(chronoDrawsFlat),
+      numDraws,
+      winCols,
+    });
+  }
+
+  public async computeGapRangeWalkForwardHpcAsync(
+    chronoDrawsFlat: Int32Array | number[],
+    numDraws: number,
+    winCols: number = 5,
+    windowSize: number = 30
+  ): Promise<GapRangeWalkForwardHpcResult> {
+    return this.executeTask<GapRangeWalkForwardHpcResult>('GAP_RANGE_WALK_FORWARD_HPC', {
+      chronoDrawsFlat: new Int32Array(chronoDrawsFlat),
+      numDraws,
+      winCols,
+      windowSize,
+    });
+  }
+
+  public async mineCyclePatternsHpcAsync(
+    chronoDrawsFlat: Int32Array | number[],
+    numDraws: number,
+    winCols: number,
+    cycleLengthRaw: number,
+    minSupportOverride: number = 0,
+    includeTransitions: boolean = true
+  ): Promise<PatternMiningHpcResult> {
+    return this.executeTask<PatternMiningHpcResult>('MINE_CYCLE_PATTERNS_HPC', {
+      chronoDrawsFlat: new Int32Array(chronoDrawsFlat),
+      numDraws,
+      winCols,
+      cycleLengthRaw,
+      minSupportOverride,
+      includeTransitions,
     });
   }
 }

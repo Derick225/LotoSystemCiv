@@ -13,7 +13,9 @@
     "supabase:login": "supabase login",
     "supabase:link": "supabase link",
     "deploy:nexus": "bash ./scripts/deploy-nexus.sh",
+    "supabase:migrate:deploy": "bash ./scripts/supabase-deploy-migrations.sh",
     "build:wasm": "wasm-pack build crates/loto-engine --target web --release && tsx scripts/copy-wasm.ts",
+    "build:vercel": "sh ./scripts/vercel-build.sh",
     "verify:wasm": "tsx scripts/verify-wasm-abi.ts"
   },
   "dependencies": {

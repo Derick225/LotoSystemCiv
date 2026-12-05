@@ -2,9 +2,10 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useNexusStore } from '../../store/useNexusStore';
 import {
   patternDiscoveryService,
-  RecurringSequencePattern,
-  CyclePhase,
-  PatternCandidateSelection,
+  type CycleAnalysisSummary,
+  type RecurringSequencePattern,
+  type CyclePhase,
+  type PatternCandidateSelection,
 } from '../../services/prediction/patternDiscoveryService';
 import { saveTicket } from '../../services/userPreferencesService';
 import { NumberBall } from '../NumberBall';
@@ -66,12 +67,37 @@ export const PatternDiscoveryTab: React.FC<PatternDiscoveryTabProps> = ({ drawNa
   const [customSelection, setCustomSelection] = useState<number[]>([]);
   const [isSavingTicket, setIsSavingTicket] = useState<boolean>(false);
 
-  // Compute pattern discovery, reasoning & synthesized selection metrics
-  const analysis = useMemo(() => {
-    return patternDiscoveryService.discoverPatterns(drawName, history, {
-      cycleLength,
+  const [analysis, setAnalysis] = useState<CycleAnalysisSummary>(() =>
+    patternDiscoveryService.discoverPatterns(drawName, [], {
+      cycleLength: 10,
       maxPatternsPerCategory: 40,
-    });
+    })
+  );
+  const [isDiscovering, setIsDiscovering] = useState<boolean>(false);
+
+  // Offload pattern mining & convergence synthesis to WASM Worker Pool
+  useEffect(() => {
+    let cancelled = false;
+    setIsDiscovering(true);
+    patternDiscoveryService
+      .discoverPatternsAsync(drawName, history, {
+        cycleLength,
+        maxPatternsPerCategory: 40,
+      })
+      .then((res) => {
+        if (!cancelled) {
+          setAnalysis(res);
+          setIsDiscovering(false);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsDiscovering(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [drawName, history, cycleLength]);
 
   // Initialize tactical selection with the engine's optimal 5-ball convergence synthesis
@@ -310,8 +336,11 @@ export const PatternDiscoveryTab: React.FC<PatternDiscoveryTabProps> = ({ drawNa
               <span className="p-2 rounded-xl bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
                 <Workflow size={20} />
               </span>
-              <span className="text-[10px] font-black uppercase tracking-[0.25em] text-indigo-400">
+              <span className="text-[10px] font-black uppercase tracking-[0.25em] text-indigo-400 flex items-center gap-2">
                 Inférence Séquentielle • Inclusion-Exclusion Exacte & Apriori PMI
+                {isDiscovering && (
+                  <span className="text-cyan-400 animate-pulse">(Calcul Worker HPC…)</span>
+                )}
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black text-white uppercase tracking-tight">

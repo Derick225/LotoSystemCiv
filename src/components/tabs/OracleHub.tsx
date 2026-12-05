@@ -8,6 +8,7 @@ import {
   AlertTriangle,
   Hexagon,
   Gauge,
+  Dna,
 } from "lucide-react";
 import { audioEngine } from "../../utils/audioEngine";
 import {
@@ -52,8 +53,10 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
   const activeSubTab = useNexusStore((state) => state.activeSubTab);
   const history = useNexusStore((state) => state.history);
 
-  const [pillar, setPillar] = useState<MainPillar>("strategic");
-  const [inferenceMode, setInferenceMode] = useState<InferenceMode>("platinum");
+  const navigateToModule = useNexusStore((state) => state.navigateToModule);
+
+  const [pillar, setPillar] = useState<MainPillar>("inference");
+  const [inferenceMode, setInferenceMode] = useState<InferenceMode>("oracle");
   const [orchestrationMode, setOrchestrationMode] = useState<OrchestrationMode>("models");
 
   // Rétrocompatibilité et navigation croisée
@@ -65,7 +68,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
       mapSubTabToState(sub);
       const contentElement = document.getElementById("oracle-content");
       if (contentElement) {
-        contentElement.scrollIntoView({ behavior: "smooth", block: "start" });
+        contentElement.scrollIntoView({ behavior: "auto", block: "nearest" });
       }
     };
 
@@ -193,7 +196,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
   // ce qui détruirait leur état local et relancerait leurs calculs pour rien.
   if (nexusLoading && history.length === 0) {
     return (
-      <div className="p-20 text-center animate-pulse text-indigo-500">
+      <div className="p-20 text-center text-indigo-500 text-xs font-semibold uppercase tracking-widest">
         Connexion Oracle...
       </div>
     );
@@ -202,7 +205,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
   return (
     <div className="space-y-6 md:space-y-8 animate-fade-in relative">
       {/* Barre de navigation principale Oracle à 3 piliers consolidés */}
-      <div className="flex flex-col lg:flex-row justify-between items-center gap-4 relative z-20 bg-nexus-950 py-2 -mx-4 px-4 md:mx-0 md:px-0 md:bg-transparent">
+      <div className="flex flex-col lg:flex-row justify-between items-center gap-4 relative z-20 py-2">
         <div className="w-full lg:w-auto">
           <div className="overflow-x-auto scrollbar-hide pb-1">
             <div className="flex bg-slate-100 dark:bg-slate-900/80 p-1.5 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-inner gap-1">
@@ -375,7 +378,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
       >
         <Suspense
           fallback={
-            <div className="p-20 text-center animate-pulse text-indigo-500">
+            <div className="p-20 text-center text-indigo-500 text-xs font-semibold uppercase tracking-widest">
               Chargement du Module...
             </div>
           }
@@ -389,14 +392,14 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
           {pillar === "inference" && (
             <div className="space-y-6">
               {/* Sélecteur de Moteur de Prédiction Compact */}
-              <div className="flex items-center justify-between gap-4 pb-2 border-b border-slate-800/60">
-                <div className="flex items-center gap-1.5 p-1 bg-slate-900 rounded-xl border border-slate-800">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-800/60">
+                <div className="flex items-center gap-1.5 p-1 bg-slate-900 rounded-xl border border-slate-800 overflow-x-auto">
                   <button
                     onClick={() => {
                       audioEngine.play("click");
                       setInferenceMode("platinum");
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                       inferenceMode === "platinum"
                         ? "bg-amber-600 text-white shadow-md shadow-amber-600/20"
                         : "text-slate-400 hover:text-white"
@@ -411,7 +414,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
                       audioEngine.play("click");
                       setInferenceMode("oracle");
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                       inferenceMode === "oracle"
                         ? "bg-indigo-600 text-white shadow-md shadow-indigo-600/20"
                         : "text-slate-400 hover:text-white"
@@ -426,7 +429,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
                       audioEngine.play("click");
                       setInferenceMode("ai_cloud");
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+                    className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                       inferenceMode === "ai_cloud"
                         ? "bg-fuchsia-600 text-white shadow-md shadow-fuchsia-600/20"
                         : "text-slate-400 hover:text-white"
@@ -436,6 +439,18 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
                     Inférence Neuro-Vectorielle HPC
                   </button>
                 </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioEngine.play("click");
+                    navigateToModule("Genes", "synth");
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/30 text-violet-300 text-xs font-semibold transition-colors cursor-pointer"
+                >
+                  <Dna size={13} />
+                  <span>Gènes ADN actifs →</span>
+                </button>
               </div>
 
               {inferenceMode === "platinum" && <MetaAnalystTab drawName={drawName} />}

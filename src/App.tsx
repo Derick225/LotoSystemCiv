@@ -18,7 +18,7 @@ import { getSettings, saveSettings } from './services/userPreferencesService';
 import { ShieldAlert, Lock, ArrowLeft, Loader2 } from 'lucide-react';
 import type { Draw } from './types';
 import { ALL_DRAWS } from './constants';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
 const BootSequence = lazyWithRetry(() => import('./components/intro/BootSequence'), 'BootSequence');
@@ -168,7 +168,7 @@ const AppContent: React.FC = () => {
     refreshData(draw.name, false);
     setSelectedDraw(draw);
     setViewMode('home');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo(0, 0);
 
     try {
       const url = new URL(window.location.href);
@@ -183,7 +183,7 @@ const AppContent: React.FC = () => {
     audioEngine.play('click');
     setSelectedDraw(null);
     setViewMode('home');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo(0, 0);
 
     try {
       const url = new URL(window.location.href);
@@ -276,21 +276,18 @@ const AppContent: React.FC = () => {
     }
     
     return (
-        <AnimatePresence mode="wait">
-            <motion.div
-                key={key}
-                initial={{ opacity: 0 }}
-                animate={{ opacity: 1 }}
-                exit={{ opacity: 0 }}
-                transition={{ duration: 0.12, ease: 'easeOut' }}
-            >
-                <LocalErrorBoundary key={key}>
-                    <Suspense fallback={<div className="flex items-center justify-center min-h-[50vh]"><Loader2 className="w-8 h-8 text-indigo-500 animate-spin" /></div>}>
-                        {content}
-                    </Suspense>
-                </LocalErrorBoundary>
-            </motion.div>
-        </AnimatePresence>
+        <motion.div
+            key={key}
+            initial={{ opacity: 0.92 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.1, ease: 'easeOut' }}
+        >
+            <LocalErrorBoundary key={key}>
+                <Suspense fallback={<div className="flex items-center justify-center min-h-[50vh]"><Loader2 className="w-8 h-8 text-indigo-500 animate-spin" /></div>}>
+                    {content}
+                </Suspense>
+            </LocalErrorBoundary>
+        </motion.div>
     );
   };
 

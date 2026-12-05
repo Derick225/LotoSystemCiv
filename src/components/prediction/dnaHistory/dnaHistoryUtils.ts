@@ -70,6 +70,66 @@ export const CATEGORY_META: Record<CausalDnaCategory, CategoryMeta> = {
   },
 };
 
+export type DriftStatusKey = 'OPTIMAL' | 'OVER_WEIGHTED' | 'UNDER_WEIGHTED' | 'DIVERGENT';
+
+export const DRIFT_STATUS_META: Record<
+  DriftStatusKey,
+  { label: string; badgeClass: string; textClass: string }
+> = {
+  OPTIMAL: {
+    label: 'Équilibré',
+    badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+    textClass: 'text-emerald-400',
+  },
+  OVER_WEIGHTED: {
+    label: 'Surpondéré',
+    badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+    textClass: 'text-amber-400',
+  },
+  UNDER_WEIGHTED: {
+    label: 'Sous-pondéré',
+    badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+    textClass: 'text-sky-400',
+  },
+  DIVERGENT: {
+    label: 'Divergent',
+    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    textClass: 'text-rose-400',
+  },
+};
+
+export interface DriftRegimeMeta {
+  label: string;
+  textClass: string;
+  badgeClass: string;
+  barClass: string;
+}
+
+export const getDriftRegimeMeta = (driftPct: number): DriftRegimeMeta => {
+  if (!Number.isFinite(driftPct) || driftPct < 20) {
+    return {
+      label: 'Tenseur Aligné',
+      textClass: 'text-emerald-400',
+      badgeClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
+      barClass: 'bg-emerald-500',
+    };
+  }
+  if (driftPct < 40) {
+    return {
+      label: 'Dérive Modérée',
+      textClass: 'text-amber-400',
+      badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+      barClass: 'bg-amber-500',
+    };
+  }
+  return {
+    label: 'Dérive Critique',
+    textClass: 'text-rose-400',
+    badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+    barClass: 'bg-rose-500',
+  };
+};
+
 export interface DynamicFamilyOption {
   id: 'ALL' | 0 | 1 | 2 | 3;
   label: string;

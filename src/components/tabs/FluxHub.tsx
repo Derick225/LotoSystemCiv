@@ -154,7 +154,7 @@ const DrawRowCard: React.FC<DrawRowCardProps> = React.memo(
                   onClick={(e) => {
                     e.stopPropagation();
                     audioEngine.play("click");
-                    navigateToModule("Forensic", "history_dna");
+                    navigateToModule("Genes", "history_dna");
                   }}
                   className="p-2 bg-purple-50 dark:bg-purple-900/30 text-purple-600 dark:text-purple-400 rounded-xl active:scale-95"
                   title="ADN Prédictif"
@@ -255,7 +255,7 @@ const DrawRowCard: React.FC<DrawRowCardProps> = React.memo(
                   onClick={(e) => {
                     e.stopPropagation();
                     audioEngine.play("click");
-                    navigateToModule("Forensic", "history_dna");
+                    navigateToModule("Genes", "history_dna");
                   }}
                   className="p-2.5 bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-400 rounded-xl hover:scale-110 hover:bg-purple-100 dark:hover:bg-purple-900/60 transition-all shadow-sm"
                   title="Inspecter l'ADN Prédictif"
@@ -681,7 +681,7 @@ export const FluxHub: React.FC<{ history: DrawResult[] }> = ({ history }) => {
                   </div>
                 </div>
                 {isCalculating && (
-                  <div className="flex items-center gap-2 text-[10px] font-mono text-indigo-400 animate-pulse">
+                  <div className="flex items-center gap-2 text-[10px] font-mono text-indigo-400">
                     <RefreshCw size={12} className="animate-spin" /> Calcul matriciel...
                   </div>
                 )}

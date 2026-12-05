@@ -7,11 +7,12 @@ import {
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
 import { binomialUpperTail, benjaminiHochberg } from "../../utils/mathUtils";
 import { saveTicket } from "../../services/userPreferencesService";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useNexusActiveGenomicProfile } from "../../store/useNexusStore";
 import type { PlatinumResult, PlatinumScenario, Prediction } from "../../types";
 import { AlgoKey, ScoreBreakdown } from "../../shared/prediction.types";
 import { useToast } from "../ui/Toast";
 import { PredictionComputationOverlay } from "../prediction/PredictionComputationOverlay";
+import { GenomicInoculationBar } from "../prediction/GenomicInoculationBar";
 import { UnifiedDnaSieveRadar } from "../genomic/UnifiedDnaSieveRadar";
 import { PlatinumDecisionStudio } from "../analysis/PlatinumDecisionStudio";
 import { Layers, Zap, RefreshCw, Sliders, Dna, Scale } from "lucide-react";
@@ -43,6 +44,8 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
   const regularity = useNexusStore((state) => state.regularity);
   const symbioticContext = useNexusStore((state) => state.symbioticContext);
   const globalWeights = useNexusStore((state) => state.globalWeights);
+  const activeGenomicProfile = useNexusActiveGenomicProfile(drawName);
+  const effectiveWeights = activeGenomicProfile?.appliedWeights || globalWeights;
   const temporalDepth = useNexusStore((state) => state.temporalDepth);
   const useSpatioTemporalHawkes = useNexusStore(
     (state) => state.useSpatioTemporalHawkes
@@ -125,7 +128,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
         {
           temporalDepth,
           useSpatioTemporalHawkes,
-          weights: globalWeights,
+          weights: effectiveWeights,
         }
       );
 
@@ -201,7 +204,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
           {
             temporalDepth,
             useSpatioTemporalHawkes,
-            weights: globalWeights,
+            weights: effectiveWeights,
           }
         );
 
@@ -468,7 +471,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
             }`}
           >
             <Dna size={14} />
-            <span>Génome & Tamis ADN</span>
+            <span>Génome &amp; Radar ADN</span>
             <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-violet-400/20 text-violet-200">
               Direct
             </span>
@@ -526,10 +529,19 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
         </div>
       </div>
 
+      <GenomicInoculationBar
+        drawName={drawName}
+        isComputing={isInferring}
+        onAfterInoculate={() => runAnalysis()}
+        compact
+      />
+
       {/* VIEW 1: MULTI-SCÉNARIOS & SPECTRE */}
       {activeView === "SCENARIOS" && (
         <ScenariosOverviewSection
           drawName={drawName}
+          history={history}
+          activeGenomicProfile={activeGenomicProfile}
           result={result}
           isInferring={isInferring}
           selectedScenarioId={selectedScenarioId}
@@ -547,14 +559,14 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
         />
       )}
 
-      {/* VIEW 2: GÉNOME & TAMIS ADN */}
+      {/* VIEW 2: GÉNOME & RADAR ADN */}
       {activeView === "GENOME" && (
         <div className="space-y-4">
           <div className="p-4 bg-slate-900/60 rounded-2xl border border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
                 <Dna className="text-violet-400" size={16} />
-                Autopsie Génomique & Tamisage Fréquentiel — {drawName}
+                Autopsie Génomique &amp; Radar ADN — {drawName}
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
                 Exploration déterministe autonome : accessible en continu avant ou

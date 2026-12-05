@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertCircle,
@@ -27,6 +27,26 @@ import {
 import { NumberBall } from "../../NumberBall";
 import { audioEngine } from "../../../utils/audioEngine";
 import type { NeuralPredictionPdfPayload } from "../../../services/export/pdf";
+import type { AlgoWeights, DrawResult } from "../../../types";
+import { useNexusStore } from "../../../store/useNexusStore";
+import { LABELS_MAP } from "../../../hooks/useAlgorithmSync";
+import { AlgoKey } from "../../../shared/prediction.types";
+import { purifyHistoryForDraw } from "../../../utils/arrayUtils";
+import {
+  calculateDnaPerformanceDrift,
+  getPredictionDnaLogs,
+  type DnaPerformanceDriftReport,
+  type PredictionDnaAuditLog,
+} from "../../../services/prediction/dnaAuditLogService";
+import {
+  buildForensicSnapshotsMap,
+  type ForensicEntrySnapshot,
+} from "../../../services/prediction/forensicLogDiagnostics";
+import {
+  CATEGORY_META,
+  DRIFT_STATUS_META,
+  getDriftRegimeMeta,
+} from "../../prediction/dnaHistory/dnaHistoryUtils";
 import {
   formatPercent,
   type EngineComparisonStats,
@@ -45,6 +65,8 @@ interface OldLogsStats {
 
 interface IAPredictionForensicLogPanelProps {
   drawName: string;
+  history?: DrawResult[];
+  globalWeights?: AlgoWeights;
   localHistoryCount: number;
   loadingHistory: boolean;
   forensicEntries: ForensicEntry[];
@@ -83,6 +105,8 @@ interface BreakdownMetricSnapshot {
 
 export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanelProps> = ({
   drawName,
+  history: historyProp,
+  globalWeights: globalWeightsProp,
   localHistoryCount,
   loadingHistory,
   forensicEntries,
@@ -113,10 +137,80 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
   onSetForensicFilter,
   onSetForensicSort,
 }) => {
+  const storeHistory = useNexusStore((s) => s.history);
+  const storeGlobalWeights = useNexusStore((s) => s.globalWeights);
+  const effectiveHistory = historyProp ?? storeHistory;
+  const effectiveWeights = globalWeightsProp ?? storeGlobalWeights;
+
+  const [driftReport, setDriftReport] = useState<DnaPerformanceDriftReport | null>(null);
+  const [storedDnaLogs, setStoredDnaLogs] = useState<PredictionDnaAuditLog[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    const loadDiagnostics = async () => {
+      try {
+        const pureHistory = purifyHistoryForDraw(drawName, effectiveHistory);
+        const [drift, dnaLogs] = await Promise.all([
+          calculateDnaPerformanceDrift(drawName, pureHistory, effectiveWeights),
+          getPredictionDnaLogs(drawName),
+        ]);
+        if (!active) return;
+        setDriftReport(drift);
+        setStoredDnaLogs(dnaLogs);
+      } catch {
+        // Diagnostic non bloquant si historique vide
+      }
+    };
+    loadDiagnostics();
+    return () => {
+      active = false;
+    };
+  }, [drawName, effectiveHistory, effectiveWeights]);
+
+  const snapshotsByEntryId = useMemo<Record<string, ForensicEntrySnapshot>>(() => {
+    if (filteredForensicEntries.length === 0 || effectiveHistory.length === 0) {
+      return {};
+    }
+    const queries = filteredForensicEntries.map((entry) => ({
+      entryId: entry.item.id,
+      predictedNumbers: entry.item.prediction.suggestedNumbers || [],
+      targetDraw: entry.res || null,
+      weightsOverride: entry.item.prediction.aiWeights || null,
+    }));
+    return buildForensicSnapshotsMap(
+      drawName,
+      effectiveHistory,
+      effectiveWeights,
+      queries,
+      storedDnaLogs,
+    );
+  }, [filteredForensicEntries, drawName, effectiveHistory, effectiveWeights, storedDnaLogs]);
+
   const verifiedFiltered = filteredForensicEntries.filter((e) => e.res);
 
+  const rankSummary = useMemo(() => {
+    const predRanks: number[] = [];
+    const winRanks: number[] = [];
+    filteredForensicEntries.forEach((entry) => {
+      const snap = snapshotsByEntryId[entry.item.id];
+      if (!snap) return;
+      if (typeof snap.meanPredictedRank === "number") predRanks.push(snap.meanPredictedRank);
+      if (typeof snap.meanWinnerRank === "number") winRanks.push(snap.meanWinnerRank);
+    });
+    return {
+      meanPredictedRank:
+        predRanks.length > 0
+          ? Number((predRanks.reduce((a, b) => a + b, 0) / predRanks.length).toFixed(1))
+          : null,
+      meanWinnerRank:
+        winRanks.length > 0
+          ? Number((winRanks.reduce((a, b) => a + b, 0) / winRanks.length).toFixed(1))
+          : null,
+    };
+  }, [filteredForensicEntries, snapshotsByEntryId]);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 tabular-nums">
       {/* Header & Global Actions */}
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/30 p-6 rounded-[2rem] border border-slate-800/80 shadow-xl gap-4">
         <div className="space-y-1">
@@ -457,6 +551,70 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
         </div>
       )}
 
+      {/* Diagnostics Harmonisés de Dérive ADN & Rangs Pré-Tirage */}
+      {driftReport && (
+        <div className="bg-slate-900/50 px-4 py-3.5 rounded-2xl border border-slate-800/70 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            {(() => {
+              const regimeMeta = getDriftRegimeMeta(driftReport.overallDriftPercentage);
+              return (
+                <span className={`px-2.5 py-1 rounded-md border text-[10px] font-black uppercase tracking-wider ${regimeMeta.badgeClass}`}>
+                  {regimeMeta.label} · {driftReport.overallDriftPercentage.toFixed(1)}%
+                </span>
+              );
+            })()}
+            <span className="font-mono text-[11px] text-slate-300">
+              KL <strong className="text-white">{driftReport.klDivergence.toFixed(3)}</strong> nats
+            </span>
+            <span className="text-slate-600">·</span>
+            <span className="font-mono text-[11px] text-slate-300">
+              Brier <strong className="text-cyan-300">{driftReport.brierScore.toFixed(4)}</strong>
+            </span>
+            {rankSummary.meanPredictedRank !== null && (
+              <>
+                <span className="text-slate-600">·</span>
+                <span className="font-mono text-[11px] text-slate-300">
+                  Rang prédits <strong className="text-indigo-300">#{rankSummary.meanPredictedRank}/90</strong>
+                </span>
+              </>
+            )}
+            {rankSummary.meanWinnerRank !== null && (
+              <>
+                <span className="text-slate-600">·</span>
+                <span className="font-mono text-[11px] text-slate-300">
+                  Rang gagnants{" "}
+                  <strong className={rankSummary.meanWinnerRank <= 35 ? "text-emerald-400" : "text-amber-300"}>
+                    #{rankSummary.meanWinnerRank}/90
+                  </strong>
+                  <span className="text-slate-500 ml-1">(réf. 45.5)</span>
+                </span>
+              </>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {driftReport.algorithmDriftBreakdown
+              .filter((a) => a.status !== "OPTIMAL")
+              .slice(0, 4)
+              .map((algo) => {
+                const statusMeta = DRIFT_STATUS_META[algo.status];
+                return (
+                  <span
+                    key={algo.algoKey}
+                    className={`px-2 py-0.5 rounded-md border text-[10px] font-bold flex items-center gap-1 ${statusMeta.badgeClass}`}
+                  >
+                    <span>{LABELS_MAP[algo.algoKey as AlgoKey] || algo.label}</span>
+                    <span className="opacity-75 font-mono">
+                      {statusMeta.label} {algo.driftDelta >= 0 ? "+" : ""}
+                      {(algo.driftDelta * 100).toFixed(1)}%
+                    </span>
+                  </span>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
       {/* Filtering & Sorting Controls Bar */}
       {forensicEntries.length > 0 && (
         <div className="bg-slate-900/40 p-4 rounded-2xl border border-slate-800/80 space-y-3.5 shadow-sm">
@@ -649,7 +807,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                 }`}
               >
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${autoPurgeEnabled ? "bg-indigo-400 animate-pulse" : "bg-slate-600"}`}
+                  className={`w-1.5 h-1.5 rounded-full ${autoPurgeEnabled ? "bg-indigo-400" : "bg-slate-600"}`}
                 />
                 Auto-Purge 90j {autoPurgeEnabled ? "activée" : "désactivée"}
               </span>
@@ -680,7 +838,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
 
       {/* Forensic Entries Content */}
       {loadingHistory ? (
-        <div className="flex flex-col items-center justify-center py-24 gap-4 animate-pulse">
+        <div className="flex flex-col items-center justify-center py-24 gap-4">
           <RefreshCw className="animate-spin text-fuchsia-500" />
           <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
             Reconstitution du journal médico-légal...
@@ -688,7 +846,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
         </div>
       ) : filteredForensicEntries.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 bg-slate-950/20 rounded-[2rem] border border-dashed border-slate-800 text-center p-6">
-          <div className="p-4 bg-fuchsia-500/5 rounded-full border border-fuchsia-500/10 mb-4 animate-pulse">
+          <div className="p-4 bg-fuchsia-500/5 rounded-full border border-fuchsia-500/10 mb-4">
             <ShieldCheck size={32} className="text-slate-500" />
           </div>
           <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest">
@@ -708,6 +866,11 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
             const d = new Date(item.timestamp);
             const isExpanded = expandedItem === item.id;
             const isCloud = engineType === "cloud";
+            const snap = snapshotsByEntryId[item.id];
+            const confidenceGap =
+              res && typeof item.prediction.confidence === "number"
+                ? Number((precisionPct - item.prediction.confidence).toFixed(1))
+                : null;
 
             return (
               <div
@@ -766,19 +929,19 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                     <div className="flex items-center gap-2 flex-wrap">
                       {res ? (
                         hits.length > 0 ? (
-                          <span className="text-[10px] font-black bg-emerald-500/10 text-emerald-400 px-2.5 py-0.5 rounded-full border border-emerald-500/30 uppercase tracking-wider flex items-center gap-1.5 animate-pulse">
+                          <span className="text-[10px] font-black bg-emerald-500/10 text-emerald-400 px-2.5 py-0.5 rounded-md border border-emerald-500/30 uppercase tracking-wider flex items-center gap-1.5">
                             <CheckCircle2 size={11} />
                             {hits.length} Exact Hit{hits.length > 1 ? "s" : ""}{" "}
                             ({precisionPct}% Précision)
                           </span>
                         ) : (
-                          <span className="text-[10px] font-semibold bg-slate-950 text-slate-500 px-2.5 py-0.5 rounded-full border border-slate-900 uppercase tracking-wider flex items-center gap-1">
+                          <span className="text-[10px] font-semibold bg-slate-950 text-slate-400 px-2.5 py-0.5 rounded-md border border-slate-800 uppercase tracking-wider flex items-center gap-1">
                             <AlertCircle size={11} />0 Hit (0.0% Précision)
                           </span>
                         )
                       ) : scheduleException ? (
                         <span
-                          className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full border uppercase tracking-wider flex items-center gap-1 ${
+                          className={`text-[10px] font-bold px-2.5 py-0.5 rounded-md border uppercase tracking-wider flex items-center gap-1 ${
                             scheduleException.type === "HOLIDAY"
                               ? "bg-amber-500/10 text-amber-300 border-amber-500/30"
                               : "bg-rose-500/10 text-rose-300 border-rose-500/30"
@@ -788,7 +951,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                           {scheduleException.type === "HOLIDAY" ? "Jour Férié" : "Tirage Annulé"} — {scheduleException.label}
                         </span>
                       ) : (
-                        <span className="text-[10px] font-semibold bg-amber-500/10 text-amber-400 px-2.5 py-0.5 rounded-full border border-amber-500/20 uppercase tracking-wider flex items-center gap-1 animate-pulse">
+                        <span className="text-[10px] font-semibold bg-amber-500/10 text-amber-400 px-2.5 py-0.5 rounded-md border border-amber-500/20 uppercase tracking-wider flex items-center gap-1">
                           <HelpCircle size={11} />
                           En attente du tirage officiel
                         </span>
@@ -800,13 +963,33 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                           {nearMisses.length} Voisin{nearMisses.length > 1 ? "s" : ""} (+/-1)
                         </span>
                       )}
+
+                      {snap && (snap.meanWinnerRank !== null || snap.meanPredictedRank !== null) && (
+                        <span className="text-[10px] font-mono text-slate-300 bg-slate-950/80 px-2 py-0.5 rounded border border-slate-800">
+                          {snap.meanWinnerRank !== null
+                            ? `Rang réels #${snap.meanWinnerRank}/90`
+                            : `Rang prédits #${snap.meanPredictedRank}/90`}
+                        </span>
+                      )}
+
+                      {confidenceGap !== null && (
+                        <span
+                          className={`text-[10px] font-mono px-2 py-0.5 rounded border ${
+                            Math.abs(confidenceGap) <= 20
+                              ? "text-emerald-300 bg-emerald-950/30 border-emerald-800/40"
+                              : "text-amber-300 bg-amber-950/30 border-amber-800/40"
+                          }`}
+                        >
+                          Écart cal. {confidenceGap >= 0 ? "+" : ""}{confidenceGap}%
+                        </span>
+                      )}
                     </div>
                   </div>
 
-                  {/* Middle: Predicted Selection */}
+                  {/* Middle: Predicted Selection + Rangs Pré-Tirage */}
                   <div className="space-y-1">
                     <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block">
-                      Sélection Prédite
+                      Sélection Prédite &amp; Rang Pré-Tirage
                     </span>
                     <div className="flex gap-1.5 flex-wrap">
                       {item.prediction.suggestedNumbers.map((n) => {
@@ -814,19 +997,31 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                         const isNear =
                           !isHit &&
                           res?.gagnants.some((gn) => Math.abs(gn - n) === 1);
+                        const predDetail = snap?.predictedDetails?.[n];
                         return (
-                          <div key={n} className="relative">
+                          <div key={n} className="flex flex-col items-center gap-0.5 relative">
                             {isHit && (
-                              <div className="absolute -inset-1 bg-emerald-500/30 rounded-full blur animate-pulse" />
+                              <div className="absolute -inset-1 bg-emerald-500/25 rounded-full blur pointer-events-none" />
                             )}
                             {isNear && (
-                              <div className="absolute -inset-1 bg-amber-500/20 rounded-full blur" />
+                              <div className="absolute -inset-1 bg-amber-500/20 rounded-full blur pointer-events-none" />
                             )}
                             <NumberBall
                               number={n}
                               size="sm"
                               selected={!!isHit}
                             />
+                            {predDetail && (
+                              <span
+                                className={`text-[9px] font-mono ${
+                                  predDetail.preDrawRank <= 18
+                                    ? "text-emerald-400 font-bold"
+                                    : "text-slate-400"
+                                }`}
+                              >
+                                #{predDetail.preDrawRank}
+                              </span>
+                            )}
                           </div>
                         );
                       })}
@@ -840,20 +1035,33 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                         <span className="text-[9px] font-black text-slate-500 uppercase tracking-wider block">
                           Gagnants Officiels ({res.date})
                         </span>
-                        <div className="flex gap-1 flex-wrap">
+                        <div className="flex gap-1.5 flex-wrap">
                           {res.gagnants.map((gn) => {
                             const isHit =
                               item.prediction.suggestedNumbers.includes(gn);
+                            const winDetail = snap?.winnerDetails?.[gn];
                             return (
-                              <div
-                                key={gn}
-                                className={`w-7 h-7 rounded-lg flex items-center justify-center text-[10px] font-black border transition-all ${
-                                  isHit
-                                    ? "bg-emerald-600 border-emerald-400 text-white shadow-md shadow-emerald-900/30 ring-1 ring-emerald-400"
-                                    : "bg-slate-950 border-slate-850 text-slate-500"
-                                }`}
-                              >
-                                {gn}
+                              <div key={gn} className="flex flex-col items-center gap-0.5">
+                                <div
+                                  className={`w-7 h-7 rounded-lg flex items-center justify-center text-[10px] font-black border transition-all ${
+                                    isHit
+                                      ? "bg-emerald-600 border-emerald-400 text-white shadow-md shadow-emerald-900/30 ring-1 ring-emerald-400"
+                                      : "bg-slate-950 border-slate-850 text-slate-500"
+                                  }`}
+                                >
+                                  {gn}
+                                </div>
+                                {winDetail && (
+                                  <span
+                                    className={`text-[9px] font-mono ${
+                                      winDetail.preDrawRank <= 18
+                                        ? "text-emerald-400 font-bold"
+                                        : "text-slate-500"
+                                    }`}
+                                  >
+                                    #{winDetail.preDrawRank}
+                                  </span>
+                                )}
                               </div>
                             );
                           })}
@@ -992,6 +1200,100 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                         </div>
                       </div>
                     </div>
+
+                    {snap && (
+                      <div className="space-y-2.5 bg-slate-950/80 p-3.5 rounded-xl border border-slate-850">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-[9px] font-black text-slate-400 uppercase tracking-wider">
+                            Attribution Causale &amp; Rangs Pré-Tirage (#r / 90)
+                          </span>
+                          <span className="text-[10px] font-mono text-indigo-300">
+                            {snap.traceability === "LOG_PRE_TIRAGE"
+                              ? "Log pré-tirage réconcilié"
+                              : "Reconstitution causale ante-tirage"}
+                            {snap.dominantDriverLabel ? ` · Moteur dominant : ${snap.dominantDriverLabel}` : ""}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                          {(item.prediction.suggestedNumbers || []).map((n) => {
+                            const detail = snap.predictedDetails[n];
+                            if (!detail) return null;
+                            const catMeta = CATEGORY_META[detail.attribution.causalCategory];
+                            const domDelta =
+                              detail.attribution.algoDeltas?.[detail.attribution.dominantAlgo] ?? 0;
+                            const isHit = res?.gagnants.includes(n);
+                            return (
+                              <div
+                                key={n}
+                                className={`p-2.5 rounded-lg border text-[10px] space-y-1 ${
+                                  isHit
+                                    ? "bg-emerald-950/30 border-emerald-700/50"
+                                    : "bg-slate-900/70 border-slate-800"
+                                }`}
+                              >
+                                <div className="flex items-center justify-between font-mono">
+                                  <span className="font-black text-white">Prédit #{n}</span>
+                                  <span className={detail.preDrawRank <= 18 ? "text-emerald-400 font-bold" : "text-indigo-300 font-bold"}>
+                                    #{detail.preDrawRank}/90
+                                  </span>
+                                </div>
+                                <div className="flex items-center justify-between">
+                                  <span className={catMeta.accent}>{catMeta.shortLabel}</span>
+                                  <span className={`font-mono ${domDelta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                    {domDelta >= 0 ? "+" : ""}{domDelta.toFixed(1)}%
+                                  </span>
+                                </div>
+                                <div className="text-slate-400 truncate">
+                                  {LABELS_MAP[detail.attribution.dominantAlgo as AlgoKey] ||
+                                    detail.attribution.dominantAlgoLabel}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {res && res.gagnants.length > 0 && (
+                          <div className="pt-2 border-t border-slate-800/70 space-y-1.5">
+                            <div className="text-[9px] font-black text-slate-500 uppercase tracking-wider">
+                              Gagnants Officiels ({snap.top18WinnerCount}/5 dans le Top 18 pré-tirage)
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+                              {res.gagnants.map((gn) => {
+                                const wDetail = snap.winnerDetails[gn];
+                                if (!wDetail) return null;
+                                const catMeta = CATEGORY_META[wDetail.attribution.causalCategory];
+                                const domDelta =
+                                  wDetail.attribution.algoDeltas?.[wDetail.attribution.dominantAlgo] ?? 0;
+                                return (
+                                  <div
+                                    key={gn}
+                                    className="p-2.5 rounded-lg bg-slate-900/50 border border-slate-800/80 text-[10px] space-y-1"
+                                  >
+                                    <div className="flex items-center justify-between font-mono">
+                                      <span className="font-black text-white">Gagnant #{gn}</span>
+                                      <span className={wDetail.preDrawRank <= 18 ? "text-emerald-400 font-bold" : "text-slate-300 font-bold"}>
+                                        #{wDetail.preDrawRank}/90
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between">
+                                      <span className={catMeta.accent}>{catMeta.shortLabel}</span>
+                                      <span className={`font-mono ${domDelta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                                        {domDelta >= 0 ? "+" : ""}{domDelta.toFixed(1)}%
+                                      </span>
+                                    </div>
+                                    <div className="text-slate-400 truncate">
+                                      {LABELS_MAP[wDetail.attribution.dominantAlgo as AlgoKey] ||
+                                        wDetail.attribution.dominantAlgoLabel}
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
 
                     {item.prediction.breakdown && (
                       <div className="space-y-2 bg-slate-950/80 p-3.5 rounded-xl border border-slate-850">
