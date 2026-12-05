@@ -177,7 +177,7 @@ describe("Vérification d'intégrité des gènes de l'ADN algorithmique (NexusEn
     );
   });
 
-  it("détecte toute altération des gènes ADN (dnaSieve, channelWeights) ou des prédictions générées", async () => {
+  it("détecte toute altération des poids génétiques ou des prédictions générées", async () => {
     const authentic = await generateMasterPredictionCore(
       drawName,
       history,
@@ -207,16 +207,18 @@ describe("Vérification d'intégrité des gènes de l'ADN algorithmique (NexusEn
       baselineRegistry: registry,
     });
 
-    // 1. Altération d'un gène DnaSieve (multiplicateur)
+    // 1. Altération des poids génétiques
     const tamperedGenePred: Prediction = {
       ...authentic,
-      dnaSieve: authentic.dnaSieve
+      walkForwardCalibration: authentic.walkForwardCalibration
         ? {
-            ...authentic.dnaSieve,
-            multipliers: {
-              ...(authentic.dnaSieve.multipliers || {}),
-              [authentic.suggestedNumbers[0]]:
-                ((authentic.dnaSieve.multipliers?.[authentic.suggestedNumbers[0]] ?? 1) + 0.25),
+            ...authentic.walkForwardCalibration,
+            channelWeights: {
+              ...(authentic.walkForwardCalibration.channelWeights || {}),
+              [AlgoKey.FREQUENCY]:
+                (authentic.walkForwardCalibration.channelWeights?.[AlgoKey.FREQUENCY] ?? 0) + 0.001,
+              [AlgoKey.BAYES]:
+                (authentic.walkForwardCalibration.channelWeights?.[AlgoKey.BAYES] ?? 0) - 0.001,
             },
           }
         : undefined,

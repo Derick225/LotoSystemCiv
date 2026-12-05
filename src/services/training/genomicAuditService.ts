@@ -8,6 +8,7 @@ import { algorithmRegistry, AlgorithmContext } from '../prediction/algorithmRegi
 import { calculateStatisticalBounds } from '../mathService';
 import { normalizeWeights } from '../prediction/weightsManager';
 import { deriveSeedFromHistory } from '../../utils/deterministicSeed';
+import { parseStrictTimestampMs } from '../../utils/dateUtils';
 
 export interface GeneAuditMetric {
   key: AlgoKey;
@@ -40,6 +41,7 @@ export interface GenomicAuditReport {
   currentWeights: AlgoWeights;
   categoryPerformance: Record<string, { label: string; meanEfficiency: number; weightShare: number; geneCount: number }>;
   auditTimestamp: string;
+  dataCutoff?: string;
 }
 
 /**
@@ -409,5 +411,10 @@ export const runGenomicAudit = async (
     currentWeights: normalizedCurrent,
     categoryPerformance,
     auditTimestamp: new Date().toISOString(),
+    dataCutoff: evalHistory
+      .filter((draw) => parseStrictTimestampMs(draw.date) !== null)
+      .sort((a, b) =>
+        (parseStrictTimestampMs(b.date) ?? 0) - (parseStrictTimestampMs(a.date) ?? 0)
+      )[0]?.date,
   };
 };

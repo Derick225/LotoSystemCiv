@@ -14,6 +14,7 @@ import { computeDrawCriticalThreshold } from './dnaAuditService';
 import { updateWeightsWithKalmanFilter } from './kalmanWeightsFilter';
 import { logger } from '../../utils/logger';
 import { drawHasMachineNumbers } from '../../constants';
+import { parseStrictTimestampMs } from '../../utils/dateUtils';
 
 export interface OptimizationRequest {
   drawName: string;
@@ -221,6 +222,11 @@ export async function applyOptimizedWeights(
       origin,
       weights: appliedWeights,
       timestamp: finalTimestamp,
+      dataCutoff: request.history
+        ?.filter((draw) => parseStrictTimestampMs(draw.date) !== null)
+        .sort((a, b) =>
+          (parseStrictTimestampMs(b.date) ?? 0) - (parseStrictTimestampMs(a.date) ?? 0)
+        )[0]?.date,
       sequenceProfile: effectiveSequenceProfile,
       performance: calculatedPerformance,
       regimeContext: regimeContext

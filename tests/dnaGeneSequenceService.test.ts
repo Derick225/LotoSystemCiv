@@ -23,6 +23,10 @@ import {
   evaluateAlgoEmpiricalProof,
   type AlgoProofMetric,
 } from '../src/services/prediction/weightsManager';
+import type { ClosedLoopAutopsyReport } from '../src/services/prediction/closedLoopAutopsyService';
+import type { DnaPerformanceDriftReport } from '../src/services/prediction/dnaAuditLogService';
+import type { GenomicAuditReport } from '../src/services/training/genomicAuditService';
+import type { ModelDnaRecord } from '../src/services/prediction/modelDnaKnowledgeBase';
 import { drawHasMachineNumbers } from '../src/constants';
 import { AlgoKey } from '../src/shared/prediction.types';
 import type { DrawResult, ForensicReport } from '../src/types';
@@ -268,6 +272,88 @@ describe('dnaGeneSequenceService (EpiGenome-SQ)', () => {
     });
 
     expect(res.sourcesUsed.forensicReports).toBe(1);
+  });
+
+  it('exclut toute preuve génomique future ou issue d’un autre tirage', () => {
+    const drawName = 'MIDWEEK';
+    const history = makeDeterministicHistory(drawName, 20);
+    const weights = getDefaultWeights();
+    const foreignDraw = 'ESPOIR';
+
+    const futureAutopsy = {
+      drawName,
+      targetDrawDate: '28/12/2026',
+      brierScore: 0.2,
+      algoGradients: [],
+    } as unknown as ClosedLoopAutopsyReport;
+    const foreignAutopsy = {
+      ...futureAutopsy,
+      drawName: foreignDraw,
+      targetDrawDate: '10/01/2025',
+    };
+    const futureLineage = {
+      drawName,
+      timestamp: '2026-12-28T00:00:00.000Z',
+      weights,
+    } as ModelDnaRecord;
+    const foreignLineage = {
+      ...futureLineage,
+      drawName: foreignDraw,
+      timestamp: '2025-01-10T00:00:00.000Z',
+    };
+    const futureDrift = {
+      drawName,
+      lastDrawDate: '28/12/2026',
+      algorithmDriftBreakdown: [],
+    } as unknown as DnaPerformanceDriftReport;
+    const futureGenomicAudit = {
+      drawName,
+      dataCutoff: '28/12/2026',
+      evaluatedDrawsCount: 1,
+      allGenes: [],
+    } as unknown as GenomicAuditReport;
+
+    const result = synthesizeDnaGeneSequenceAndWeights({
+      drawName,
+      history,
+      currentWeights: weights,
+      autopsyReports: [futureAutopsy, foreignAutopsy],
+      dnaLineage: [futureLineage, foreignLineage],
+      dnaDriftReport: futureDrift,
+      genomicAudit: futureGenomicAudit,
+    });
+
+    expect(result.sourcesUsed.autopsyReports).toBe(0);
+    expect(result.sourcesUsed.dnaLineageGenerations).toBe(0);
+    expect(result.sourcesUsed.hasDnaDriftReport).toBe(false);
+    expect(result.sourcesUsed.genomicGenesEvaluated).toBe(0);
+    expect(result.sourceWeightsUsed.drift).toBe(0);
+  });
+
+  it('conserve les autopsies et lignées calculées après le tirage si leur cutoff de données reste causal', () => {
+    const drawName = 'MIDWEEK';
+    const history = makeDeterministicHistory(drawName, 20);
+    const report = makePostMortemReport(drawName, history[1].date, {
+      computedAt: '2099-01-01T00:00:00.000Z',
+      dataCutoff: history[0].date,
+    });
+    const lineage = {
+      drawName,
+      timestamp: '2099-01-01T00:00:00.000Z',
+      dataCutoff: history[0].date,
+      weights: getDefaultWeights(),
+    } as ModelDnaRecord;
+
+    const result = synthesizeDnaGeneSequenceAndWeights({
+      drawName,
+      history,
+      currentWeights: getDefaultWeights(),
+      forensicReports: [report],
+      dnaLineage: [lineage],
+    });
+
+    expect(result.sourcesUsed.forensicReports).toBe(1);
+    expect(result.sourcesUsed.dnaLineageGenerations).toBe(1);
   });
 
   it('calcule correctement les métriques d ordre de séquence Kendall-Tau, Spearman et les bras chromosomiques', () => {

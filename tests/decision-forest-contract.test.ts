@@ -14,7 +14,6 @@ describe('CONTRAT DU MODULE ARBRES DE DÉCISION & FORÊTS (AGENTS.md)', () => {
     votes: ForestVote[];
     dataset: { features: number[]; class: number; weight: number }[];
     diagnostics?: any;
-    dnaSieveInfo?: any;
   };
 
   beforeAll(async () => {

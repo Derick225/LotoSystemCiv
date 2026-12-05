@@ -9,7 +9,6 @@ import {
   calculateHawkesExcitation, calculateTopologicalLyapunov
 } from "../advancedMathService";
 import { calculateSpatioTemporalHawkes } from "../../utils/engine/hawkesEngine";
-import { calculateDnaSieveWeights } from "../temporalAnalysisService";
 import { deriveSeedFromHistory } from "../../utils/deterministicSeed";
 
 export const DEFAULT_HAWKES_DECAY = 0.15;
@@ -46,7 +45,7 @@ export const computeAdvancedMetrics = async (
     resistanceScores, gapVelocityScores, leaderSuccessionScores,
     aiIntuitionScores, fractalResonanceScores, spatialHotSpots,
     symbioticClusterScores, anomalyScores, hawkesExcitationScores,
-    topologicalLyapunovScores, dnaSievePrior
+    topologicalLyapunovScores
   ] = await Promise.all([
     Promise.resolve().then(() => calculatePoissonScores(localHistoryContext)),
     Promise.resolve().then(() => calculateBayesianScore(localHistoryContext, hyperparameters.bayesWindowRatio)),
@@ -64,8 +63,7 @@ export const computeAdvancedMetrics = async (
       ? calculateSpatioTemporalHawkes(localHistoryContext, drawName)
       : calculateHawkesExcitation(localHistoryContext)
     ),
-    Promise.resolve().then(() => calculateTopologicalLyapunov(localHistoryContext, hyperparameters.lyapunovHorizon)),
-    Promise.resolve().then(() => calculateDnaSieveWeights(localHistoryContext, undefined, drawName))
+    Promise.resolve().then(() => calculateTopologicalLyapunov(localHistoryContext, hyperparameters.lyapunovHorizon))
   ]);
 
   for (const k in gapVelocityScores) {
@@ -74,9 +72,6 @@ export const computeAdvancedMetrics = async (
   for (const k in hawkesExcitationScores) {
     hawkesExcitationScores[k] *= ((hyperparameters.hawkesDecay || DEFAULT_HAWKES_DECAY) / DEFAULT_HAWKES_DECAY);
   }
-
-  const snr = (dnaSievePrior.stdDevDna || 0.1) / (dnaSievePrior.meanDna || 1.0);
-  const sieveIntensitySNR = parseFloat(Math.min(99.9, Math.max(10.0, snr * 250)).toFixed(1));
 
   const result: EnhancedMetrics = {
     ...metrics,
@@ -93,16 +88,7 @@ export const computeAdvancedMetrics = async (
     symbioticClusters: symbioticClusterScores,
     anomaly: anomalyScores,
     hawkesExcitation: hawkesExcitationScores,
-    topologicalLyapunov: topologicalLyapunovScores,
-    dnaSieve: {
-      multipliers: dnaSievePrior.multipliers,
-      affinityPercent: dnaSievePrior.affinityPercent,
-      dominantAlgos: dnaSievePrior.dominantAlgos,
-      compositeDna: dnaSievePrior.compositeDna,
-      dnaConcordanceMean: dnaSievePrior.dnaConcordanceMean,
-      entropyBits: dnaSievePrior.entropyBits,
-      sieveIntensitySNR
-    }
+    topologicalLyapunov: topologicalLyapunovScores
   };
 
   if (!metrics && Object.keys(hyperparameters).length === 0) {

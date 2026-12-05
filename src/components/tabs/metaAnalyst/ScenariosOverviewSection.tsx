@@ -3,7 +3,6 @@ import {
   Activity,
   AlertCircle,
   BarChart3,
-  Dna,
   Fingerprint,
   Layers,
   Radio,
@@ -77,13 +76,13 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
             unifié à partir de tous les modèles disponibles.
           </p>
           <p className="text-slate-500 max-w-md text-xs leading-relaxed mb-8">
-            Astuce : Vous pouvez explorer l'autopsie génomique et le tamisage fréquentiel
+            Astuce : Vous pouvez explorer l'analyse des gènes algorithmiques
             dès maintenant dans l'onglet{" "}
             <button
               onClick={onSwitchToGenome}
               className="text-violet-400 font-bold underline hover:text-violet-300"
             >
-              Génome &amp; Tamis ADN
+              ADN algorithmique
             </button>
             , sans attendre l'inférence.
           </p>
@@ -103,7 +102,7 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
       {result && (
         <div className="space-y-6">
           {/* MISSION CONTROL HEADER */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
             <div className="bg-slate-900 p-4 rounded-3xl border border-white/5 flex flex-col justify-between">
               <span className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center justify-between">
                 <span>Cohérence</span>
@@ -117,29 +116,6 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                 {typeof result.entropy === "number"
                   ? `H = ${result.entropy.toFixed(3)} bit/sym`
                   : "H = n/d"}
-              </span>
-            </div>
-
-            <div className="bg-slate-900 p-4 rounded-3xl border border-white/5 flex flex-col justify-between">
-              <span className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center justify-between">
-                <span>Tamis ADN Actif</span>
-                <Dna size={14} className="text-violet-400" />
-              </span>
-              <div className="mt-2 text-2xl font-black text-violet-400 flex items-baseline gap-1">
-                {typeof result.dnaSieveInfo?.dnaConcordanceMean === "number"
-                  ? result.dnaSieveInfo.dnaConcordanceMean
-                  : "n/d"}
-                {typeof result.dnaSieveInfo?.dnaConcordanceMean === "number" && (
-                  <span className="text-[9px] font-mono text-slate-500 uppercase tracking-wider">
-                    indice
-                  </span>
-                )}
-              </div>
-              <span className="text-[9px] font-mono text-slate-400 mt-1 truncate">
-                Intensité :{" "}
-                {typeof result.dnaSieveInfo?.sieveIntensityPercent === "number"
-                  ? `${result.dnaSieveInfo.sieveIntensityPercent}%`
-                  : "n/d"}
               </span>
             </div>
 

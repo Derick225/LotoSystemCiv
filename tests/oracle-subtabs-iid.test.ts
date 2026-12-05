@@ -2,10 +2,8 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { computeMarkowitzKellyPortfolio, RESPONSIBLE_GAMING_NOTICE } from '../src/services/prediction/markowitzKellyPortfolioService';
 import { performPlatinumAudit, generatePlatinumPredictionCore } from '../src/services/metaAnalystService';
 import { useNexusStore } from '../src/store/useNexusStore';
-import { runDeterministicInertiaBacktest, DEFAULT_INERTIA_CALIBRATION, getPersistedInertiaCalibration, savePersistedInertiaCalibration } from '../src/services/prediction/systemInertiaEngine';
-import { applyPredictionDnaSieve, PredictionRuntimeContext } from '../src/services/prediction/predictionOrchestrator';
+import { runDeterministicInertiaBacktest, DEFAULT_INERTIA_CALIBRATION } from '../src/services/prediction/systemInertiaEngine';
 import { PlatinumScenario, DrawResult, Prediction } from '../src/types';
-import { DEFAULT_ALGO_WEIGHTS } from '../src/shared/prediction.types';
 
 // Helper to generate i.i.d. random uniform lottery draws
 function generateIidHistory(count: number, seed = 12345): DrawResult[] {
@@ -126,14 +124,11 @@ describe('Audit des 5 Sous-Onglets de l\'Oracle — Validation sur Bruit i.i.d.'
       const res1 = await generatePlatinumPredictionCore('NATIONAL', dummyHistory);
       const res2 = await generatePlatinumPredictionCore('NATIONAL', dummyHistory);
 
-      // Déterminisme strict & télémétrie tamis ADN en lecture seule
       expect(res1.id).toBe(res2.id);
       expect(res1.id).toMatch(/^platinum_pred_/);
       expect(res1.id).not.toContain('NaN');
       expect(res1.scenarios.length).toBe(6);
       expect(res1.scenarios[0].numbers).toEqual(res2.scenarios[0].numbers);
-      expect(res1.dnaSieveInfo?.active).toBe(false);
-      expect(res1.dnaSieveInfo?.sieveIntensityPercent).toBe(0);
     });
 
     it('Epsilon Forensic isole strictement les rapports au tirage actif et ignore les near-misses ±1', async () => {
@@ -241,42 +236,5 @@ describe('Audit des 5 Sous-Onglets de l\'Oracle — Validation sur Bruit i.i.d.'
       }
     });
 
-    it('injecte la calibration d\'inertie persistée dans le tamisage de predictionOrchestrator', () => {
-      const testDraw = 'TEST_INERTIA_DRAW';
-      savePersistedInertiaCalibration(testDraw, {
-        viscosityGain: 1.2,
-        massGain: 1.1,
-        couplingGain: 1.0,
-        jaccardGain: 1.0,
-        dampingRatio: 0.8, // Amortissement élevé
-      });
-
-      const loaded = getPersistedInertiaCalibration(testDraw);
-      expect(loaded.dampingRatio).toBe(0.8);
-
-      const context: PredictionRuntimeContext = {
-        drawName: testDraw,
-        rawHistory: generateIidHistory(20),
-        history: generateIidHistory(20),
-        temporalDepth: 20,
-        validTemporalDepth: 20,
-        contentHash: 'hash123',
-        adversarialMode: false,
-        skipTraining: true,
-        isForensicOptimized: false,
-        useSpatioTemporalHawkes: false,
-      };
-
-      const dummyScores = [
-        { num: 1, score: 50, breakdown: {} },
-        { num: 2, score: 40, breakdown: {} },
-        { num: 3, score: 30, breakdown: {} },
-      ];
-
-      const { sievedScores } = applyPredictionDnaSieve(context, dummyScores, DEFAULT_ALGO_WEIGHTS);
-      expect(sievedScores.length).toBe(3);
-      expect(sievedScores[0].score).toBeGreaterThan(0);
-      expect(Number.isFinite(sievedScores[0].score)).toBe(true);
-    });
   });
 });

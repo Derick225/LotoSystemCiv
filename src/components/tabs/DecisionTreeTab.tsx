@@ -62,20 +62,12 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
 }) => {
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
-  const globalWeights = useNexusStore((state) => state.globalWeights);
   const nexusLoading = useNexusStore((state) => state.loading);
 
   const [candidates, setCandidates] = useState<ForestVote[]>([]);
   const [selectedCandidate, setSelectedCandidate] = useState<ForestVote | null>(
     null,
   );
-  const [dnaSieveInfo, setDnaSieveInfo] = useState<{
-    active: boolean;
-    dominantAlgos: string[];
-    dnaConcordanceMean: number;
-    sieveIntensityPercent?: number;
-    entropyBits?: number;
-  } | null>(null);
   const [diagnostics, setDiagnostics] = useState<{
     giniImpurity?: number;
     entropyReduction?: number;
@@ -95,16 +87,13 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
     if (history.length < 40) return;
     setLocalLoading(true);
     try {
-      // Lancement du Worker Forest avec le mode sélectionné et tamisage ADN
-      const { votes, dataset, diagnostics: diag, dnaSieveInfo: sieveData } = await runDecisionForest(
+      const { votes, dataset, diagnostics: diag } = await runDecisionForest(
         history,
         filterMode,
         selectedFeatures,
-        drawName,
-        globalWeights
+        drawName
       );
       setCandidates(votes);
-      setDnaSieveInfo(sieveData || null);
       setDiagnostics(diag || null);
 
       if (votes.length > 0) {
@@ -126,7 +115,7 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
     } finally {
       setLocalLoading(false);
     }
-  }, [history, filterMode, selectedFeatures, showToast, drawName, globalWeights]);
+  }, [history, filterMode, selectedFeatures, showToast, drawName]);
 
   useEffect(() => {
     if (history.length >= 40) {
@@ -252,12 +241,6 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                       Gini: {diagnostics.giniImpurity != null ? diagnostics.giniImpurity : "n/d"} • ΔH: {diagnostics.entropyReduction != null ? diagnostics.entropyReduction : "n/d"}
                     </span>
                   )}
-                  {dnaSieveInfo && (
-                    <span className="text-[9px] font-black tracking-widest text-amber-300 uppercase bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
-                      <Sparkles size={10} className="text-amber-400" />
-                      Tamis ADN : {dnaSieveInfo.dominantAlgos.slice(0, 2).join(' • ') || 'Actif'} ({dnaSieveInfo.dnaConcordanceMean}% • Tamisage: {dnaSieveInfo.sieveIntensityPercent != null ? `${dnaSieveInfo.sieveIntensityPercent}%` : "n/d"})
-                    </span>
-                  )}
                 </div>
               </div>
             </div>
@@ -367,18 +350,13 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                       <span className="font-black text-sm">
                         Numéro {c.candidate}
                       </span>
-                      {c.isDnaBoosted && (
-                        <span className="text-[9px] font-black tracking-wider text-amber-400 bg-amber-500/10 border border-amber-500/20 px-1.5 py-0.5 rounded-md shrink-0">
-                          +{Math.round(((c.dnaMultiplier ?? 1) - 1) * 100)}% ADN
-                        </span>
-                      )}
                     </div>
                     <div
                       className={`text-xs font-medium flex items-center gap-1.5 flex-wrap ${selectedCandidate?.candidate === c.candidate ? "text-white/80" : "text-slate-400"}`}
                     >
                       <span className="font-bold">{c.score}%</span>
                       <span className="text-[10px] opacity-70">
-                        (Forêt: {c.rawScore ?? c.score}% • ADN: {c.dnaAffinity ?? 50}%)
+                        (Forêt : {c.rawScore ?? c.score}%)
                       </span>
                     </div>
                   </div>
@@ -426,13 +404,10 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                         <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-black/40 border border-white/10 text-slate-300">
                           Forêt Brute : {selectedCandidate.rawScore ?? selectedCandidate.score}%
                         </span>
-                        <span className="text-[10px] font-bold px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-500/40 text-amber-300 flex items-center gap-1">
-                          <Sparkles size={10} /> Tamis ADN : {selectedCandidate.dnaAffinity ?? 50}% (x{selectedCandidate.dnaMultiplier ?? 1.0})
-                        </span>
                       </div>
                     </div>
                     <h4 className="text-lg font-bold text-slate-300 mb-6">
-                      De probabilité estimée après tamisage par l'ADN Algorithmique
+                      Score brut de la forêt décisionnelle
                     </h4>
 
                     <div className="bg-black/30 p-6 rounded-3xl border border-white/10 backdrop-blur-md space-y-3">
@@ -446,14 +421,6 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({
                             ? "Ce numéro est dans le 'ventre mou' statistique. Il n'est pas sous les projecteurs, ce qui le rend moins sujet aux corrections brutales de probabilité."
                             : "Ce numéro coche toutes les cases logiques : fréquence élevée récemment, bon écart temporel et validation par les algorithmes de voisinage."}
                       </p>
-                      {selectedCandidate.isDnaBoosted && (
-                        <div className="text-xs text-amber-200 bg-amber-500/10 border border-amber-500/20 p-3 rounded-2xl flex items-center gap-2.5">
-                          <Sparkles size={16} className="text-amber-400 shrink-0" />
-                          <span>
-                            <strong>Validation Tamis ADN :</strong> Amplification de +{Math.round(((selectedCandidate.dnaMultiplier ?? 1) - 1) * 100)}% due à une forte concordance avec les moteurs algorithmiques actifs du moment ({dnaSieveInfo?.dominantAlgos.slice(0, 3).join(', ') || 'Actifs'}).
-                          </span>
-                        </div>
-                      )}
                     </div>
                   </div>
                 </div>

@@ -15,15 +15,63 @@ import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 const TRIAL_DURATION_DAYS = 30;
 const SUBSCRIPTION_COST = 3000; // FCFA
 
+const createTrialState = (now: Date): SubscriptionState => {
+    const trialEnd = new Date(now);
+    trialEnd.setDate(trialEnd.getDate() + TRIAL_DURATION_DAYS);
+
+    return {
+        status: 'trial',
+        daysLeft: TRIAL_DURATION_DAYS,
+        expiresAt: trialEnd.toISOString(),
+        plan: 'premium'
+    };
+};
+
+const createExpiredState = (expiresAt: string): SubscriptionState => ({
+    status: 'expired',
+    daysLeft: 0,
+    expiresAt,
+    plan: 'free'
+});
+
+const buildSubscriptionState = (row: SubscriptionRow, now: Date): SubscriptionState => {
+    if (!row.expires_at) {
+        return createTrialState(now);
+    }
+
+    const expiryDate = new Date(row.expires_at);
+    if (Number.isNaN(expiryDate.getTime())) {
+        return createTrialState(now);
+    }
+
+    const diffTime = expiryDate.getTime() - now.getTime();
+    const daysLeft = Math.max(0, Math.ceil(diffTime / 86400000));
+
+    if (daysLeft === 0) {
+        return createExpiredState(row.expires_at);
+    }
+
+    return {
+        status: row.status === 'paid' ? 'active' : 'trial',
+        daysLeft,
+        expiresAt: row.expires_at,
+        plan: row.plan === 'free' ? 'free' : 'premium'
+    };
+};
+
 export const checkSubscriptionStatus = async (userId: string): Promise<SubscriptionState> => {
     if (!isSupabaseConfigured()) {
         return { status: 'active', daysLeft: 30, expiresAt: new Date(Date.now() + 86400000 * 30).toISOString(), plan: 'premium' };
     }
 
     try {
-        const timeoutPromise = new Promise<{ data: null; error: Error }>((resolve) =>
-            setTimeout(() => resolve({ data: null, error: new Error("checkSubscriptionStatus timeout") }), 15000)
-        );
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        const timeoutPromise = new Promise<{ data: null; error: Error }>((resolve) => {
+            timeoutId = setTimeout(
+                () => resolve({ data: null, error: new Error("checkSubscriptionStatus timeout") }),
+                15000
+            );
+        });
         const queryPromise = Promise.resolve(
             supabase
                 .from('subscriptions')
@@ -32,64 +80,38 @@ export const checkSubscriptionStatus = async (userId: string): Promise<Subscript
                 .single()
         ).catch(() => ({ data: null, error: new Error("checkSubscriptionStatus query failed") }));
         const { data: rawData, error } = await Promise.race([queryPromise, timeoutPromise]);
+        if (timeoutId !== undefined) clearTimeout(timeoutId);
 
         const now = new Date();
         
-        if (error || !rawData) {
-            const trialEnd = new Date(now);
-            trialEnd.setDate(trialEnd.getDate() + TRIAL_DURATION_DAYS);
+        if (error) {
+            const errorCode = 'code' in error ? String(error.code) : '';
+            const errorMessage = error instanceof Error ? error.message : String(error);
+            const isMissingSubscription =
+                errorCode === 'PGRST116' ||
+                errorMessage.toLowerCase().includes('0 rows') ||
+                errorMessage.toLowerCase().includes('no rows');
 
-            return {
-                status: 'trial',
-                daysLeft: TRIAL_DURATION_DAYS,
-                expiresAt: trialEnd.toISOString(),
-                plan: 'premium'
-            };
+            if (isMissingSubscription) {
+                return createTrialState(now);
+            }
+            return createExpiredState(now.toISOString());
+        }
+
+        if (!rawData) {
+            return createTrialState(now);
         }
 
         const parsedSub = SubscriptionRowSchema.safeParse(rawData);
         if (!parsedSub.success) {
             console.warn("Format d'abonnement Supabase invalide :", parsedSub.error.format());
-            return {
-                status: 'trial',
-                daysLeft: TRIAL_DURATION_DAYS,
-                expiresAt: new Date(Date.now() + 86400000 * TRIAL_DURATION_DAYS).toISOString(),
-                plan: 'premium'
-            };
+            return createTrialState(now);
         }
 
-        const subData = parsedSub.data;
-        if (!subData.expires_at) {
-            return {
-                status: 'trial',
-                daysLeft: TRIAL_DURATION_DAYS,
-                expiresAt: new Date(Date.now() + 86400000 * TRIAL_DURATION_DAYS).toISOString(),
-                plan: 'premium'
-            };
-        }
-
-        const expiryDate = new Date(subData.expires_at);
-        const diffTime = expiryDate.getTime() - now.getTime();
-        const daysLeft = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-
-        if (daysLeft <= 0) {
-            return {
-                status: 'expired',
-                daysLeft: 0,
-                expiresAt: subData.expires_at,
-                plan: 'free'
-            };
-        }
-
-        return {
-            status: subData.status === 'paid' ? 'active' : 'trial',
-            daysLeft,
-            expiresAt: subData.expires_at,
-            plan: 'premium'
-        };
+        return buildSubscriptionState(parsedSub.data, now);
     } catch (e: unknown) {
         console.warn("checkSubscriptionStatus error or timeout:", e);
-        return { status: 'active', daysLeft: 30, expiresAt: new Date(Date.now() + 86400000 * 30).toISOString(), plan: 'premium' };
+        return createExpiredState(new Date().toISOString());
     }
 };
 
@@ -110,18 +132,8 @@ export const subscribeToSubscriptionUpdates = (userId: string, onUpdate: (sub: S
                 const newSub = payload.new ? SubscriptionRowSchema.safeParse(payload.new) : null;
                 if (newSub && newSub.success && typeof newSub.data.expires_at === 'string') {
                     const row = newSub.data;
-                    const expiresAt = newSub.data.expires_at;
                     const now = new Date();
-                    const expiryDate = new Date(expiresAt);
-                    const diffTime = expiryDate.getTime() - now.getTime();
-                    const daysLeft = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
-                    
-                    const stateCandidate: SubscriptionState = {
-                        status: row.status === 'paid' ? 'active' : (daysLeft > 0 ? 'trial' : 'expired'),
-                        daysLeft: Math.max(0, daysLeft),
-                        expiresAt,
-                        plan: row.plan === 'free' ? 'free' : 'premium'
-                    };
+                    const stateCandidate = buildSubscriptionState(row, now);
 
                     const validatedState = SubscriptionStateSchema.safeParse(stateCandidate);
                     if (validatedState.success) {

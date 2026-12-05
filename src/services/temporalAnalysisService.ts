@@ -319,7 +319,7 @@ export const getTemporalScores = async (drawName: string, rawHistory: DrawResult
     return scores;
 };
 
-export const ALGO_LABELS: Record<string, string> = {
+const ALGO_LABELS: Record<string, string> = {
     [AlgoKey.FREQUENCY]: 'Fréquence',
     [AlgoKey.GAPS]: 'Écart',
     [AlgoKey.SPECTRAL]: 'Spectral',
@@ -356,7 +356,7 @@ export const ALGO_LABELS: Record<string, string> = {
  * Évalue continûment le profil ADN complet (20+ gènes algorithmiques) pour le tirage actif.
  * ZÉRO NOMBRE MAGIQUE, 100% DÉTERMINISTE, DIFFÉRENTIABLE ET STRICTEMENT ISOLÉ.
  */
-export interface DnaSieveResult {
+interface DnaSieveResult {
     multipliers: Float32Array;
     affinityPercent: Float32Array;
     dominantAlgos: string[];
@@ -370,7 +370,7 @@ export interface DnaSieveResult {
     shrinkageFactor?: number;
 }
 
-export const calculateDnaSieveWeights = (
+const calculateDnaSieveWeights = (
     rawHistory: DrawResult[],
     weights?: AlgoWeights,
     drawName?: string
@@ -689,11 +689,10 @@ export const calculateDnaSieveWeights = (
 /**
  * CALCULE LA RÉSONANCE TEMPORELLE INTER-MENSUELLE (CROSS-MONTH RESONANCE)
  * Modélisation vectorielle de cohorte intégrant Gagnants et Machines avec couplage empirique,
- * combinant toutes les cohortes mensuelles résonantes par distribution de Boltzmann,
- * puis filtrant et affinant les projections à travers le tamis de l'ADN algorithmique du moment.
- * ZÉRO NOMBRE MAGIQUE, 100% DÉTERMINISTE ET DIFFÉRENTIABLE.
+ * combinant les cohortes mensuelles résonantes par similarité vectorielle.
+ * Le calcul est déterministe et n'ajuste pas les projections par un filtre génomique.
  */
-export const calculateCrossMonthResonance = (rawHistory: DrawResult[], drawName?: string, weights?: AlgoWeights): Float32Array => {
+export const calculateCrossMonthResonance = (rawHistory: DrawResult[], drawName?: string): Float32Array => {
     const history = drawName ? purifyHistoryForDraw(drawName, rawHistory) : rawHistory;
     const resonance = new Float32Array(91);
     if (!history || history.length === 0) return resonance;
@@ -868,23 +867,12 @@ export interface CrossMonthResonanceAnalysis {
     sourceMonthIndex: number;
     sourceMonthName: string;
     correlation: number;
-    topNumbers: { 
+    topNumbers: {
         number: number; 
         score: number; 
         rawScore: number;
-        dnaCompatibility: number;
-        isDnaBoosted: boolean;
-        sieveDeltaPercent: number;
     }[];
     allMonthsCorrelation: { monthIndex: number; monthName: string; correlation: number }[];
-    dnaSieveInfo: {
-        active: boolean;
-        dominantAlgos: string[];
-        dnaConcordanceMean: number | null;
-        entropyBits?: number;
-        sieveIntensityPercent?: number;
-        activeGenesBreakdown?: { gene: string; weight: number; label: string }[];
-    };
     interDrawInfo?: {
         hasFamily: boolean;
         familyId?: string;
@@ -898,14 +886,12 @@ export interface CrossMonthResonanceAnalysis {
 }
 
 /**
- * FOURNIT UNE ANALYSE DÉTAILLÉE DE LA RÉSONANCE TEMPORELLE INTER-MENSUELLE
- * AVEC COUPLAGE COHORTE VECTORIELLE ET TAMISAGE DIFFÉRENTIABLE PAR L'ADN ALGORITHMIQUE ACTUEL.
- * ZÉRO NOMBRE MAGIQUE, 100% DÉTERMINISTE.
+ * Fournit une analyse détaillée de la résonance temporelle inter-mensuelle.
+ * Les données restent isolées au tirage demandé.
  */
 export const getCrossMonthResonanceAnalysis = (
     rawHistory: DrawResult[], 
     drawName?: string,
-    weights?: AlgoWeights
 ): CrossMonthResonanceAnalysis => {
     const history = drawName ? purifyHistoryForDraw(drawName, rawHistory) : rawHistory;
     const monthsFr = [
@@ -923,13 +909,7 @@ export const getCrossMonthResonanceAnalysis = (
         sourceMonthName: "N/A",
         correlation: 0,
         topNumbers: [],
-        allMonthsCorrelation: [],
-        dnaSieveInfo: {
-            active: true,
-            dominantAlgos: [],
-            dnaConcordanceMean: null,
-            activeGenesBreakdown: []
-        }
+        allMonthsCorrelation: []
     };
 
     if (!history || history.length === 0) return result;
@@ -1017,22 +997,6 @@ export const getCrossMonthResonanceAnalysis = (
         result.sourceMonthName = monthsFr[bestSourceMonth];
         result.correlation = maxCorr;
 
-        // Télémétrie ADN en lecture seule (aucune modulation des scores temporels, isolée au tirage choisi)
-        const baseDnaWeights: AlgoWeights = weights && Object.keys(weights).length > 0
-            ? weights
-            : DEFAULT_ALGO_WEIGHTS;
-        const dnaReport = calculateDnaSieveWeights(
-            history,
-            { ...baseDnaWeights, [AlgoKey.INTER_DRAW_RESONANCE]: 0 },
-            drawName
-        );
-        const { affinityPercent, dominantAlgos, entropyBits, activeGenesBreakdown } = dnaReport;
-
-        result.dnaSieveInfo.dominantAlgos = dominantAlgos;
-        result.dnaSieveInfo.entropyBits = entropyBits;
-        result.dnaSieveInfo.sieveIntensityPercent = 0;
-        result.dnaSieveInfo.activeGenesBreakdown = activeGenesBreakdown;
-
         // Projections brutes de la cohorte source dominante
         const rawMonthlyProjections = new Float32Array(91);
         for (let n = 1; n <= 90; n++) {
@@ -1041,43 +1005,29 @@ export const getCrossMonthResonanceAnalysis = (
         const maxRaw = Math.max(...Array.from(rawMonthlyProjections), 1e-6);
 
         // Projections temporelles directes (sans tamis multiplicatif)
-        const sievedResonance = calculateCrossMonthResonance(history, drawName, weights);
-        const maxSieved = Math.max(...Array.from(sievedResonance), 1e-6);
-
-        let sumConcordance = 0;
-        let countSieved = 0;
+        const resonanceScores = calculateCrossMonthResonance(history, drawName);
+        const maxResonance = Math.max(...Array.from(resonanceScores), 1e-6);
 
         const numbersScores = Array.from({ length: 90 }, (_, i) => i + 1)
             .map(n => {
-                const sievedNorm = Math.round((sievedResonance[n] / maxSieved) * 100);
+                const resonanceNorm = Math.round((resonanceScores[n] / maxResonance) * 100);
                 const rawNorm = Math.round((rawMonthlyProjections[n] / maxRaw) * 100);
-                const dnaCompat = affinityPercent[n] || 50;
-
-                if (sievedNorm > 0) {
-                    sumConcordance += dnaCompat;
-                    countSieved++;
-                }
 
                 return {
                     number: n,
-                    score: sievedNorm,
-                    rawScore: rawNorm,
-                    dnaCompatibility: dnaCompat,
-                    isDnaBoosted: false,
-                    sieveDeltaPercent: 0
+                    score: resonanceNorm,
+                    rawScore: rawNorm
                 };
             })
             .filter(item => item.score > 0 || item.rawScore > 0)
             .sort((a, b) => {
                 if (b.score !== a.score) return b.score - a.score;
-                if (b.dnaCompatibility !== a.dnaCompatibility) return b.dnaCompatibility - a.dnaCompatibility;
                 const hashA = (a.number * 2654435761) % 4294967296;
                 const hashB = (b.number * 2654435761) % 4294967296;
                 return hashB - hashA;
             });
 
         result.topNumbers = numbersScores.slice(0, 12);
-        result.dnaSieveInfo.dnaConcordanceMean = countSieved > 0 ? Math.round(sumConcordance / countSieved) : null;
     }
 
     return result;

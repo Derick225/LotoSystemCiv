@@ -7,16 +7,12 @@ import {
   analyzeInterDrawCooccurrences,
 } from '../src/services/interDrawPatternService';
 import {
-  calculateDnaSieveWeights,
-} from '../src/services/temporalAnalysisService';
-import {
   computeCooccurrenceTensorHpc,
   computeCrossHawkesKernelHpc,
   computeRobustHurstHpc,
 } from '../src/services/wasm/lotoEngineBridge';
-import { DrawResult } from '../src/types';
 
-describe('Vérification & Validation des 4 Recommandations Mathématiques', () => {
+describe('Vérification & Validation des recommandations mathématiques', () => {
   const mockPairedPairs = [
     { predWinners: [5, 12, 28, 45, 78], targetWinners: [12, 33, 45, 60, 89] },
     { predWinners: [10, 20, 30, 40, 50], targetWinners: [10, 22, 33, 44, 55] },
@@ -79,33 +75,7 @@ describe('Vérification & Validation des 4 Recommandations Mathématiques', () =
     expect(Array.isArray(cooccReport.topConditionedPairs)).toBe(true);
   });
 
-  it('Recommandation 3 : Divergence de Kullback-Leibler et Shrinkage de James-Stein dans le Tamis ADN', () => {
-    const mockHistory: DrawResult[] = [];
-    for (let i = 0; i < 30; i++) {
-      mockHistory.push({
-        id: `draw-${i}`,
-        date: `2026-01-${(i + 1).toString().padStart(2, '0')}`,
-        drawName: 'Reveil',
-        gagnants: [(i % 15) + 1, (i % 15) + 2, (i % 15) + 3, (i % 15) + 4, (i % 15) + 5],
-        machine: [(i % 15) + 6, (i % 15) + 7, (i % 15) + 8, (i % 15) + 9, (i % 15) + 10],
-      });
-    }
-
-    const dnaReport = calculateDnaSieveWeights(mockHistory, undefined, 'Reveil');
-    expect(dnaReport.klDivergence).toBeDefined();
-    expect(dnaReport.klDivergence!).toBeGreaterThanOrEqual(0);
-    expect(dnaReport.shrinkageFactor).toBeDefined();
-    expect(dnaReport.shrinkageFactor!).toBeGreaterThan(0);
-    expect(dnaReport.shrinkageFactor!).toBeLessThanOrEqual(1.0);
-
-    // Les multiplicateurs restent strictement bornés et lisses C^∞
-    for (let n = 1; n <= 90; n++) {
-      expect(dnaReport.multipliers[n]).toBeGreaterThanOrEqual(0.1);
-      expect(dnaReport.multipliers[n]).toBeLessThanOrEqual(2.5);
-    }
-  });
-
-  it('Recommandation 4 : Expansion rémanente continue du Noyau de Hawkes via Hurst', () => {
+  it('Recommandation 3 : Expansion rémanente continue du Noyau de Hawkes via Hurst', () => {
     // Calcul de Hurst
     const persistentSignal = new Float64Array([1, 2, 4, 7, 11, 16, 22, 29, 37, 46]);
     const hurst = computeRobustHurstHpc(persistentSignal);

@@ -10,7 +10,6 @@ import { ClosedLoopAutopsyPanel } from "../ClosedLoopAutopsyPanel";
 import { StorageOptimizationModal } from "../StorageOptimizationModal";
 import { StochasticEntropyPanel } from "../forensic/StochasticEntropyPanel";
 import { NeuralSelfOptimizationPanel } from "../genomic/NeuralSelfOptimizationPanel";
-import { UnifiedDnaSieveRadar } from "../genomic/UnifiedDnaSieveRadar";
 import { ForensicAuditLogsView } from "../genomic/ForensicAuditLogsView";
 import { DrawDnaHistoryViewer } from "../prediction/DrawDnaHistoryViewer";
 import { DnaGeneSequencerPanel } from "../genomic/DnaGeneSequencerPanel";
@@ -183,7 +182,8 @@ export const ForensicHub: React.FC<{
       initialTab === "dna_history" ||
       initialTab === "DNA_AUDITOR" ||
       initialTab === "DRIFT_HEATMAP" ||
-      initialTab === "history_dna"
+      initialTab === "history_dna" ||
+      initialTab === "SIEVE_RADAR"
     ) {
       return "dna_drift";
     }
@@ -195,12 +195,11 @@ export const ForensicHub: React.FC<{
     "autopsy"
   );
   const [dnaSubView, setDnaSubView] = useState<
-    "gene_sequencer" | "sieve_radar" | "history_dna"
+    "gene_sequencer" | "history_dna"
   >(() => {
     if (initialSubView === "history_dna" || initialTab === "dna_history" || initialTab === "history_dna") {
       return "history_dna";
     }
-    if (initialTab === "SIEVE_RADAR") return "sieve_radar";
     return "gene_sequencer";
   });
   const [matrixSubView, setMatrixSubView] = useState<"confusion" | "entropy" | "radar" | "timeline">(
@@ -240,7 +239,7 @@ export const ForensicHub: React.FC<{
       );
     } else if (sub === "SIEVE_RADAR" || sub === "RADAR") {
       setActiveTab("dna_drift");
-      setDnaSubView("sieve_radar");
+      setDnaSubView("gene_sequencer");
     } else if (
       sub === "HISTORY_DNA" ||
       sub === "DNA_HISTORY" ||
@@ -919,20 +918,6 @@ export const ForensicHub: React.FC<{
             <button
               onClick={() => {
                 audioEngine.play("click");
-                setDnaSubView("sieve_radar");
-              }}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
-                dnaSubView === "sieve_radar"
-                  ? "bg-teal-600 text-white shadow-sm"
-                  : "text-slate-400 hover:text-white"
-              }`}
-            >
-              <Radar size={13} />
-              Crible ADN Boules (1–90)
-            </button>
-            <button
-              onClick={() => {
-                audioEngine.play("click");
                 setDnaSubView("history_dna");
               }}
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 cursor-pointer ${
@@ -947,9 +932,6 @@ export const ForensicHub: React.FC<{
           </div>
 
           {dnaSubView === "gene_sequencer" && <DnaGeneSequencerPanel drawName={drawName} />}
-          {dnaSubView === "sieve_radar" && (
-            <UnifiedDnaSieveRadar drawName={drawName} sieveOnly />
-          )}
           {dnaSubView === "history_dna" && (
             <DrawDnaHistoryViewer drawName={drawName} history={history} />
           )}

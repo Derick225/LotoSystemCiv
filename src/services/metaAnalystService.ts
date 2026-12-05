@@ -5,7 +5,6 @@ import { getAlgoWeights } from './prediction/predictionFacade';
 import { generateMasterPredictionCore } from './prediction/predictionFacade';
 import { extractFeatures } from './prediction/featureExtractor';
 import { getLocalForensicReports } from './postPredictionAnalysisService';
-import { calculateDnaSieveWeights } from './temporalAnalysisService';
 import { EnhancedMetrics } from './prediction/metrics.types';
 import { AlgoKey } from '../shared/prediction.types';
 import { computeMarkowitzKellyPortfolio } from './prediction/markowitzKellyPortfolioService';
@@ -358,11 +357,6 @@ export async function generatePlatinumPredictionCore(
     const breakdowns = masterPred.breakdown || {};
     const localFeatures = await extractFeatures(drawName, history);
 
-    // Télémétrie ADN en lecture seule (zéro altération des scores Platinum ni du classement des scénarios)
-    const dnaReport = calculateDnaSieveWeights(history, weights, drawName);
-    const { affinityPercent: dnaAffinity, dominantAlgos } = dnaReport;
-    const sieveIntensityPercent = 0;
-
     // 2. VECTORISATION STANDARDISÉE DE L'ENSEMBLE DES TENSEURS ALGORITHMIQUES DU REGISTRE
     const allAlgoKeys = Object.values(AlgoKey);
     const rawVectors: Record<AlgoKey, Float64Array> = {} as any;
@@ -473,7 +467,7 @@ export async function generatePlatinumPredictionCore(
             score *= (1.0 + symbioticContext.forestVotes[i]);
         }
 
-        // Mode gènes purs : consensus direct sans distorsion post-hoc du tamis ADN
+        // Consensus direct depuis les scores fusionnés, sans modulation post-hoc.
         consensusVector[i] = score;
     }
 
@@ -1028,11 +1022,6 @@ export async function generatePlatinumPredictionCore(
         risk: (idx < 2 ? 'LOW' : idx < 4 ? 'MEDIUM' : 'HIGH') as 'LOW' | 'MEDIUM' | 'HIGH'
     }));
 
-    // Calcul de la concordance moyenne de l'ADN
-    let sumDnaAff = 0;
-    for (let i = 1; i <= MAX_NUM; i++) sumDnaAff += dnaAffinity[i] ?? 50;
-    const dnaConcordanceMean = Math.round(sumDnaAff / MAX_NUM);
-
     // ID Déterministe invariant (ZÉRO Date.now() pour reproductibilité stricte)
     const seed = `${drawName}_${entropyScore.toFixed(4)}_${scenarios.map(s => s.numbers.join(',')).join('|')}`;
     let hashVal = 0;
@@ -1062,13 +1051,6 @@ export async function generatePlatinumPredictionCore(
         coherence,
         regime,
         entropy: entropyScore,
-        dnaSieveInfo: {
-            active: false,
-            dominantAlgos,
-            dnaConcordanceMean,
-            sieveIntensityPercent,
-            entropyBits: dnaReport.entropyBits
-        },
         regimeProbabilities: {
             stable: Number((pStable * 100).toFixed(1)),
             transition: Number((pTransition * 100).toFixed(1)),

@@ -280,15 +280,10 @@ export const generateProbabilisticScenarioMatrix = (params: {
   primaryCoherence: number | null;
   drawName: string;
   calibration?: ScenarioCoherenceCalibration;
-  dnaSieveMetrics?: {
-    dominantAlgos: string[];
-    dnaConcordanceMean: number;
-  };
 }): SimulationScenarioItem[] => {
-  const { selection, denoisedScores, explainabilityRecord, primaryCoherence, dnaSieveMetrics, calibration } = params;
+  const { selection, denoisedScores, explainabilityRecord, primaryCoherence, calibration } = params;
 
-  // Le vecteur débruité n'est PAS trié (le débruitage PCA et le tamis ADN préservent l'ordre du
-  // registre). On établit un classement local explicite avant toute sélection par rang.
+  // Le vecteur débruité n'est pas trié. On établit un classement local avant toute sélection par rang.
   const rankedScores = [...denoisedScores].sort((a, b) => (b.score || 0) - (a.score || 0));
   const coherenceOf = buildTicketCoherenceScorer(denoisedScores, calibration);
 
@@ -354,7 +349,7 @@ export const generateProbabilisticScenarioMatrix = (params: {
     return Array.from(picked).slice(0, TICKET_SIZE).sort((a, b) => a - b);
   };
 
-  // 1. Scénario 1: Consensus Symbiotique (Tamis ADN) — le ticket primaire du moteur
+  // 1. Scénario 1: Consensus Symbiotique — le ticket primaire du moteur
   const balancedTicket = [...selection].sort((a, b) => a - b);
   const balancedSet = new Set(balancedTicket);
 
@@ -475,14 +470,12 @@ export const generateProbabilisticScenarioMatrix = (params: {
   return [
     buildScenario(
       "sim_balanced",
-      "Consensus Symbiotique (Tamis ADN)",
+      "Consensus Symbiotique",
       balancedTicket,
       "BALANCED",
-      dnaSieveMetrics?.dominantAlgos?.length
-        ? `Équilibre optimisé par le Tamis ADN (${dnaSieveMetrics.dominantAlgos.slice(0, 2).join(" • ")}, Concordance : ${dnaSieveMetrics.dnaConcordanceMean}%).`
-        : "Profil d'équilibre optimisé par le Tamis ADN et l'alignement de réalité.",
+      "Profil équilibré fondé sur la convergence des scores et l'alignement de réalité.",
       "#6366f1",
-      "Tamis ADN & Alignement",
+      "Convergence des scores & Alignement",
       primaryCoherence
     ),
     buildScenario(

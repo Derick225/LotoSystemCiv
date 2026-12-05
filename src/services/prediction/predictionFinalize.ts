@@ -181,23 +181,6 @@ export const finalizePredictionPayload = async (
   features: ExtractedFeatures,
   shrinkageApplied: boolean,
   shrinkageFactor: number,
-  dnaSieveMetrics?: {
-    dominantAlgos: string[];
-    dnaConcordanceMean: number;
-    affinityPercent?: Record<number, number>;
-    multipliers?: Record<number, number>;
-    entropyBits?: number;
-    sieveIntensitySNR?: number;
-    elitesCount?: number;
-    shadowsCount?: number;
-    retentionRatePct?: number;
-    macroFamilies?: {
-      familyKey: string;
-      familyName: string;
-      currentWeightPct: number;
-      sieveEnergyPct: number;
-    }[];
-  },
   marginalRuptureVectors?: MarginalRuptureVector[],
   conformalMeta?: ConformalRuptureMeta
 ): Promise<Prediction> => {
@@ -242,8 +225,6 @@ export const finalizePredictionPayload = async (
     analysisText = `${strategyPrefix} en Mode Prudence : Dérive de performance détectée lors de l'autopsie post-mortem. Algorithme calibré de façon ultra-prudente.`;
   } else if (shrinkageApplied) {
     analysisText = `${strategyPrefix} générée sous tension algorithmique élevée. Les scores étant très serrés, un shrinkage a été appliqué pour régulariser les probabilités.`;
-  } else if (dnaSieveMetrics && dnaSieveMetrics.dominantAlgos.length > 0) {
-    analysisText = `${strategyPrefix} pilotée par les gènes de l'ADN Algorithmique (${dnaSieveMetrics.dominantAlgos.slice(0, 2).join(' • ')} — Concordance: ${dnaSieveMetrics.dnaConcordanceMean}%). Phase : ${cyclicPhaseProfile.phaseLabel}.`;
   } else {
     analysisText = `${strategyPrefix} (${cyclicPhaseProfile.phaseLabel}) générée à partir de l'ADN Algorithmique du moment.`;
   }
@@ -452,7 +433,6 @@ export const finalizePredictionPayload = async (
     primaryCoherence: finalConfidence,
     drawName: context.drawName,
     calibration: scenarioCalibration,
-    dnaSieveMetrics,
   });
 
   walkForwardCalibration.channelWeights = { ...weights };
@@ -493,7 +473,6 @@ export const finalizePredictionPayload = async (
       lambda: driftLearning.lambda,
       driftResistanceFactor: driftLearning.driftResistanceFactor
     },
-    dnaSieve: dnaSieveMetrics,
     uncertaintyQuantification,
     walkForwardCalibration,
     // Probabilités marginales par numéro, shrinkées vers l'équiprobabilité selon la preuve

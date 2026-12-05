@@ -161,7 +161,7 @@ const canonicalizeStringNumberRecord = (
 
 /**
  * Calcule les checksums FNV-1a 64-bit déterministes des gènes de l'ADN algorithmique
- * (poids des canaux, tamis génomique DnaSieve, phase cyclique) et des sorties stochastiques
+ * (poids des canaux, phase cyclique) et des sorties stochastiques
  * (vecteur sélectionné, candidates, marginales 5/90, décomposition par canal).
  * Exclut intentionnellement les horodatages volatils pour garantir l'invariance reproductible.
  */
@@ -177,27 +177,6 @@ export const computePredictionDnaGeneChecksum = (
     prediction.walkForwardCalibration?.channelWeights,
     6,
   );
-
-  const dnaSieve = prediction.dnaSieve;
-  const dnaSieveStr = dnaSieve
-    ? [
-        `dom=${(dnaSieve.dominantAlgos || []).join(",")}`,
-        `conc=${canonicalFloat(dnaSieve.dnaConcordanceMean, 4)}`,
-        `ent=${canonicalFloat(dnaSieve.entropyBits, 4)}`,
-        `snr=${canonicalFloat(dnaSieve.sieveIntensitySNR, 4)}`,
-        `elites=${canonicalFloat(dnaSieve.elitesCount, 4)}`,
-        `shadows=${canonicalFloat(dnaSieve.shadowsCount, 4)}`,
-        `ret=${canonicalFloat(dnaSieve.retentionRatePct, 4)}`,
-        `mult=${canonicalizeNumericRecord(dnaSieve.multipliers, 4)}`,
-        `aff=${canonicalizeNumericRecord(dnaSieve.affinityPercent, 2)}`,
-        `fam=${(dnaSieve.macroFamilies || [])
-          .map(
-            (f) =>
-              `${f.familyKey}:${canonicalFloat(f.currentWeightPct, 2)}:${canonicalFloat(f.sieveEnergyPct, 2)}`,
-          )
-          .join(",")}`,
-      ].join("|")
-    : "none";
 
   const cyclic = prediction.cyclicPhaseProfile;
   const cyclicStr = cyclic
@@ -217,7 +196,6 @@ export const computePredictionDnaGeneChecksum = (
     `strat=${strategy}`,
     `pipe=${pipeline}`,
     `weights=${channelWeightsStr}`,
-    `sieve=${dnaSieveStr}`,
     `cyclic=${cyclicStr}`,
   ].join("||");
 
@@ -458,21 +436,6 @@ export const verifyPredictionDnaGeneIntegrity = async (
       if (!hasMachine && Math.abs(machineWeight) > 1e-9) {
         discrepancies.push(
           `MACHINE_TRANSFER_LEAK: poids ${AlgoKey.MACHINE_TRANSFER}=${machineWeight} non nul sur un tirage sans machine.`,
-        );
-      }
-    }
-
-    if (!prediction.dnaSieve || (prediction.dnaSieve.dominantAlgos || []).length === 0) {
-      discrepancies.push(
-        "MISSING_DNA_SIEVE_GENES: empreinte du tamis génomique DnaSieve absente.",
-      );
-    } else if (prediction.dnaSieve.multipliers) {
-      const invalidMult = Object.values(prediction.dnaSieve.multipliers).some(
-        (m) => typeof m !== "number" || !Number.isFinite(m) || m <= 0,
-      );
-      if (invalidMult) {
-        discrepancies.push(
-          "CORRUPT_DNA_SIEVE_MULTIPLIERS: multiplicateurs DnaSieve invalides ou négatifs.",
         );
       }
     }

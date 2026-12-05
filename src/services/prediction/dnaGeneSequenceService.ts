@@ -496,6 +496,12 @@ export function synthesizeDnaGeneSequenceAndWeights(
       : hasValidCausalCutoff
         ? Math.max(...validHistoryTimestamps)
         : 0;
+  const isAtOrBeforeCausalCutoff = (value: unknown): boolean => {
+    if (pureHistory.length === 0) return true;
+    if (!hasValidCausalCutoff || causalCutoff <= 0) return false;
+    const timestamp = parseStrictTimestampMs(value);
+    return timestamp !== null && timestamp <= causalCutoff;
+  };
 
   const usableForensics = !hasValidCausalCutoff
     ? []
@@ -513,18 +519,12 @@ export function synthesizeDnaGeneSequenceAndWeights(
             if (r.dataCutoff !== undefined && r.dataCutoff !== null && String(r.dataCutoff).trim() !== '') {
               dateChecks.push(r.dataCutoff);
             }
-            if (r.computedAt !== undefined && r.computedAt !== null && String(r.computedAt).trim() !== '') {
-              dateChecks.push(r.computedAt);
-            }
-            // Fail-closed : un rapport sans horodatage exploitable ne peut pas prouver la causalité
+            // `computedAt` est l'heure de production du rapport, pas la dernière donnée qu'il a utilisée.
+            // La causalité se vérifie avec la date du tirage et le cutoff explicite des données.
             if (dateChecks.length === 0) return false;
             for (const rawTs of dateChecks) {
               const parsed = parseStrictTimestampMs(rawTs);
               if (parsed === null || parsed > causalCutoff) return false;
-            }
-            if (r.timestamp !== undefined && r.timestamp !== null && String(r.timestamp).trim() !== '') {
-              const tsMs = parseStrictTimestampMs(r.timestamp);
-              if (tsMs === null || tsMs > causalCutoff) return false;
             }
           }
           return true;
@@ -725,7 +725,19 @@ export function synthesizeDnaGeneSequenceAndWeights(
     ...autopsyReports,
     ...(batchAutopsy?.reports || []),
   ].filter(
-    (r) => !r.drawName || r.drawName.trim().toLowerCase() === drawName.trim().toLowerCase()
+    (r) =>
+      r?.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
+      isAtOrBeforeCausalCutoff(r.targetDrawDate)
+  ).sort((a, b) => {
+    const timestampA = parseStrictTimestampMs(a.targetDrawDate) ?? 0;
+    const timestampB = parseStrictTimestampMs(b.targetDrawDate) ?? 0;
+    return timestampB - timestampA;
+  }).filter((report, index, reports) =>
+    reports.findIndex((candidate) =>
+      candidate.modelVersion === report.modelVersion &&
+      candidate.targetDrawDate === report.targetDrawDate &&
+      candidate.brierScore === report.brierScore
+    ) === index
   );
 
   const tauA = Math.max(1, Math.sqrt(Math.max(1, combinedAutopsies.length)));
@@ -753,18 +765,6 @@ export function synthesizeDnaGeneSequenceAndWeights(
     }
   });
 
-  if (batchAutopsy?.aggregatedChannelAttribution && combinedAutopsies.length === 0) {
-    batchAutopsy.aggregatedChannelAttribution.forEach((attr) => {
-      const k = attr.key as AlgoKey;
-      if (!keyToIdx.has(k)) return;
-      const causalGain = Math.tanh(
-        attr.meanDeltaHitsTop5Ablation - attr.meanDeltaBrierAblation * brierUniformScale
-      );
-      autopsyAcc[k] += causalGain;
-      autopsyW[k] += 1;
-    });
-  }
-
   // Intégration directe de l'épistasie causale conjointe hors-échantillon I(i, j) = Δ(i,j) - Δ(i) - Δ(j)
   if (jointEpistasis && jointEpistasis.channelKeys.length > 0) {
     const jK = jointEpistasis.channelKeys.length;
@@ -787,21 +787,26 @@ export function synthesizeDnaGeneSequenceAndWeights(
 
   // 4.c Audit Génomique (GenomicAuditReport)
   let genomicEvaluatedCount = 0;
-  if (genomicAudit && Array.isArray(genomicAudit.allGenes)) {
-    genomicEvaluatedCount = genomicAudit.allGenes.length;
+  const usableGenomicAudit =
+    genomicAudit?.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
+    isAtOrBeforeCausalCutoff(genomicAudit.dataCutoff)
+      ? genomicAudit
+      : null;
+  if (usableGenomicAudit && Array.isArray(usableGenomicAudit.allGenes)) {
+    genomicEvaluatedCount = usableGenomicAudit.allGenes.length;
     const meanResonance =
-      genomicAudit.allGenes.reduce((s, g) => s + g.resonanceScore, 0) /
-      Math.max(1, genomicAudit.allGenes.length);
+      usableGenomicAudit.allGenes.reduce((s, g) => s + g.resonanceScore, 0) /
+      Math.max(1, usableGenomicAudit.allGenes.length);
     const stdResonance = Math.max(
       1,
       Math.sqrt(
-        genomicAudit.allGenes.reduce(
+        usableGenomicAudit.allGenes.reduce(
           (s, g) => s + Math.pow(g.resonanceScore - meanResonance, 2),
           0
-        ) / Math.max(1, genomicAudit.allGenes.length)
+        ) / Math.max(1, usableGenomicAudit.allGenes.length)
       )
     );
-    const effValues = genomicAudit.allGenes.map((g) => g.informationEfficiency);
+    const effValues = usableGenomicAudit.allGenes.map((g) => g.informationEfficiency);
     const meanEff = effValues.reduce((a, b) => a + b, 0) / Math.max(1, effValues.length);
     const stdEff = Math.max(
       1e-3,
@@ -811,7 +816,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
       )
     );
 
-    genomicAudit.allGenes.forEach((g) => {
+    usableGenomicAudit.allGenes.forEach((g) => {
       if (keyToIdx.has(g.key)) {
         const zRes = (g.resonanceScore - meanResonance) / stdResonance;
         const zEff = (g.informationEfficiency - meanEff) / stdEff;
@@ -824,8 +829,13 @@ export function synthesizeDnaGeneSequenceAndWeights(
   }
 
   // 4.d Dérive ADN (DnaPerformanceDriftReport)
-  if (dnaDriftReport && Array.isArray(dnaDriftReport.algorithmDriftBreakdown)) {
-    dnaDriftReport.algorithmDriftBreakdown.forEach((item) => {
+  const usableDnaDriftReport =
+    dnaDriftReport?.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
+    isAtOrBeforeCausalCutoff(dnaDriftReport.lastDrawDate)
+      ? dnaDriftReport
+      : null;
+  if (usableDnaDriftReport && Array.isArray(usableDnaDriftReport.algorithmDriftBreakdown)) {
+    usableDnaDriftReport.algorithmDriftBreakdown.forEach((item) => {
       const k = item.algoKey as AlgoKey;
       if (keyToIdx.has(k)) {
         const utilityGap = (item.empiricalUtility - item.injectedWeight) * activeCount;
@@ -835,9 +845,16 @@ export function synthesizeDnaGeneSequenceAndWeights(
   }
 
   // 4.e Lignée ADN (ModelDnaRecord[])
-  const cleanLineage = dnaLineage.filter(
-    (rec) => !rec.drawName || rec.drawName.trim().toLowerCase() === drawName.trim().toLowerCase()
-  );
+  const cleanLineage = dnaLineage
+    .filter(
+      (rec) =>
+        rec.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
+        isAtOrBeforeCausalCutoff(rec.dataCutoff ?? rec.timestamp)
+    )
+    .sort((a, b) =>
+      (parseStrictTimestampMs(a.dataCutoff ?? a.timestamp) ?? 0) -
+      (parseStrictTimestampMs(b.dataCutoff ?? b.timestamp) ?? 0)
+    );
   const L = cleanLineage.length;
   const lineageWeightsFlat = new Float64Array(L * K);
   cleanLineage.forEach((rec, t) => {
@@ -855,10 +872,10 @@ export function synthesizeDnaGeneSequenceAndWeights(
 
   const hasForensicSource = R > 0 && validKeys.some((k) => !forcedZeroKeys.has(k) && forensicW[k] > 0);
   const hasAutopsySource =
-    (combinedAutopsies.length > 0 || Boolean(batchAutopsy)) &&
+    combinedAutopsies.length > 0 &&
     validKeys.some((k) => !forcedZeroKeys.has(k) && autopsyW[k] > 0);
   const hasGenomicSource = genomicEvaluatedCount > 0;
-  const hasDriftSource = Boolean(dnaDriftReport);
+  const hasDriftSource = Boolean(usableDnaDriftReport);
 
   const forensicCompByGene: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
   const autopsyCompByGene: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
@@ -906,13 +923,13 @@ export function synthesizeDnaGeneSequenceAndWeights(
       id: 'genomic',
       active: hasGenomicSource,
       signals: genomicVec,
-      evidenceCount: Math.max(1, genomicAudit?.evaluatedDrawsCount || 1),
+      evidenceCount: Math.max(1, usableGenomicAudit?.evaluatedDrawsCount || 1),
     },
     {
       id: 'drift',
       active: hasDriftSource,
       signals: driftVec,
-      evidenceCount: Math.max(1, dnaDriftReport?.evaluatedDrawsCount || 1),
+      evidenceCount: Math.max(1, usableDnaDriftReport?.evaluatedDrawsCount || 1),
     },
   ]);
 
@@ -1367,7 +1384,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
       autopsyReports: combinedAutopsies.length,
       genomicGenesEvaluated: genomicEvaluatedCount,
       dnaLineageGenerations: cleanLineage.length,
-      hasDnaDriftReport: Boolean(dnaDriftReport),
+      hasDnaDriftReport: Boolean(usableDnaDriftReport),
     },
     sourceWeightsUsed: {
       forensic: parseFloat(sourceWeightsUsed.forensic.toFixed(4)),

@@ -106,6 +106,23 @@ describe("Stacking Dense des 18 Canaux & Simplexe Bayésien (AGENTS.md)", () => 
     expect(Math.abs(sumP - 5.0)).toBeLessThan(1e-5);
   });
 
+  it("redistribue l'excédent quand des marges concentrées atteignent la borne p=1", () => {
+    const scores = Array(90).fill(1e-12);
+    scores[0] = 1;
+    scores[1] = 1;
+    scores[2] = 1;
+
+    const result = fuseChannelsLogLinearSimplex(
+      { [AlgoKey.BAYES]: scores },
+      { ...DEFAULT_ALGO_WEIGHTS, [AlgoKey.BAYES]: 1 }
+    );
+    const probabilities = Array.from(result.probabilities.slice(1));
+
+    expect(probabilities.every((probability) => probability >= 0 && probability <= 1)).toBe(true);
+    expect(probabilities.reduce((sum, probability) => sum + probability, 0)).toBeCloseTo(5, 10);
+    expect(probabilities.slice(0, 3)).toEqual([1, 1, 1]);
+  });
+
   it("calibre rigoureusement le Brier Score et le Brier Skill Score comparé au hasard", () => {
     const uniformBenchmark = (5.0 * 85.0) / (90.0 * 90.0); // 0.0524691358...
 

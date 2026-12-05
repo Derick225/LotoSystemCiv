@@ -100,11 +100,6 @@ export const ScenarioCard = React.memo<ScenarioCardProps>(
                     MRR +{(scenario.genomicProfile.mrrBoost * 100 - 100).toFixed(0)}%
                   </span>
                 )}
-                {scenario.genomicProfile.sieveAccelerationDelta && (
-                  <span className="px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-400 font-mono font-bold">
-                    ΔM_n &gt; 0 (+{scenario.genomicProfile.sieveAccelerationDelta})
-                  </span>
-                )}
                 {scenario.genomicProfile.entropyRegimeAdaptive && (
                   <span className="px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 font-mono font-bold">
                     Haute Entropie

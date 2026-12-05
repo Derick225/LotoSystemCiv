@@ -116,7 +116,7 @@ export const OracleScenarioMatrixDeck: React.FC<OracleScenarioMatrixDeckProps> =
         case "BALANCED":
         default:
           return {
-            label: "Équilibré (Tamis ADN)",
+            label: "Équilibré",
             bg: "bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border-indigo-500/30",
             icon: <Sparkles size={12} />,
           };

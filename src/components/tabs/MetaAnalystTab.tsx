@@ -12,7 +12,7 @@ import type { PlatinumResult, PlatinumScenario, Prediction } from "../../types";
 import { AlgoKey, ScoreBreakdown } from "../../shared/prediction.types";
 import { useToast } from "../ui/Toast";
 import { PredictionComputationOverlay } from "../prediction/PredictionComputationOverlay";
-import { UnifiedDnaSieveRadar } from "../genomic/UnifiedDnaSieveRadar";
+import { DnaGeneSequencerPanel } from "../genomic/DnaGeneSequencerPanel";
 import { PlatinumDecisionStudio } from "../analysis/PlatinumDecisionStudio";
 import { Layers, Zap, RefreshCw, Sliders, Dna, Scale } from "lucide-react";
 import { audioEngine } from "../../utils/audioEngine";
@@ -468,7 +468,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
             }`}
           >
             <Dna size={14} />
-            <span>Génome & Tamis ADN</span>
+            <span>ADN algorithmique</span>
             <span className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-violet-400/20 text-violet-200">
               Direct
             </span>
@@ -547,18 +547,17 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
         />
       )}
 
-      {/* VIEW 2: GÉNOME & TAMIS ADN */}
+      {/* VIEW 2: ADN ALGORITHMIQUE */}
       {activeView === "GENOME" && (
         <div className="space-y-4">
           <div className="p-4 bg-slate-900/60 rounded-2xl border border-white/5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
             <div>
               <h3 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
                 <Dna className="text-violet-400" size={16} />
-                Autopsie Génomique & Tamisage Fréquentiel — {drawName}
+                Séquence génomique — {drawName}
               </h3>
               <p className="text-xs text-slate-400 mt-0.5">
-                Exploration déterministe autonome : accessible en continu avant ou
-                après inférence des scénarios.
+                Analyse des gènes algorithmiques et de leurs preuves post-mortem.
               </p>
             </div>
             {!result ? (
@@ -575,13 +574,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
             )}
           </div>
 
-          <UnifiedDnaSieveRadar
-            drawName={drawName}
-            initialViewMode="RADAR"
-            scenarios={result?.scenarios}
-            selectedScenarioId={selectedScenarioId}
-            onSelectScenarioId={handleScenarioClick}
-          />
+          <DnaGeneSequencerPanel drawName={drawName} />
         </div>
       )}
 

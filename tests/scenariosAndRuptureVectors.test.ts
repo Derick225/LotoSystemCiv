@@ -210,7 +210,6 @@ describe('Platinum Multi-Scénarios — Phase Orbitale, Zeta non saturé, Divers
       primaryCoherence: 62,
       drawName: 'NATIONAL',
       calibration: cal,
-      dnaSieveMetrics: { dominantAlgos: ['frequency', 'markov'], dnaConcordanceMean: 74 },
     });
 
     expect(scenarios).toHaveLength(5);

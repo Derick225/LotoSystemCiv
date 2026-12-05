@@ -31,8 +31,6 @@ import { finalizePredictionPayload } from "./predictionFinalize";
 import { SHRINKAGE_CALIBRATION } from "./calibrationConstants";
 import { calculatePoissonScores, calculateBayesianScore, calculateTemporalScores, calculateDigitalRootAnalysis, calculateResistanceScores, calculateGapVelocityScores, calculateLeaderSuccession, calculateAiIntuition, calculateFractalResonance, calculateSpatialHotSpots, calculateCoOccurrenceScores, calculateAnomalyScores, calculateHawkesExcitation, calculateTopologicalLyapunov } from '../advancedMathService';
 import { calculateSpatioTemporalHawkes } from '../../utils/engine/hawkesEngine';
-import { calculateDnaSieveWeights } from '../temporalAnalysisService';
-import { getPersistedInertiaCalibration, DEFAULT_INERTIA_CALIBRATION } from './systemInertiaEngine';
 
 const TICKET_SIZE = 5;
 
@@ -182,19 +180,15 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
   const denoised = await applyPredictionDenoising(context, rescored, weights, enhancedMetrics);
   await yieldToUi();
 
-  context.onProgress?.(93, "Profilage télémétrique de l'ADN Algorithmique actif (gènes purs)...");
-  const { sievedScores, dnaSieveMetrics } = applyPredictionDnaSieve(context, denoised, weights);
-  await yieldToUi();
-
   context.onProgress?.(95, "Formulation finale et sélection des combinaisons...");
   const { selection, candidates, marginalRuptureVectors, conformalMeta, shrinkageApplied, shrinkageFactor } =
-    await selectPredictionNumbers(context, sievedScores, features, enhancedMetrics);
+    await selectPredictionNumbers(context, denoised, features, enhancedMetrics);
   await yieldToUi();
 
   context.onProgress?.(100, "Convergence de l'ADN algorithmique atteinte !");
   return await finalizePredictionPayload(
     context,
-    sievedScores,
+    denoised,
     selection,
     candidates,
     weights,
@@ -202,7 +196,6 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
     features,
     shrinkageApplied,
     shrinkageFactor,
-    dnaSieveMetrics,
     marginalRuptureVectors,
     conformalMeta
   );
@@ -247,20 +240,16 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     subHistory
   );
 
-  context.onProgress?.(85, "Profilage de l'ADN Algorithmique (gènes purs)...");
-  await yieldToUi();
-  const { sievedScores, dnaSieveMetrics } = applyPredictionDnaSieve(context, baseScores, weights);
-
   context.onProgress?.(90, "Formulation finale et sélection (Mode Secours)...");
   await yieldToUi();
   const { selection, candidates, marginalRuptureVectors, conformalMeta, shrinkageApplied, shrinkageFactor } =
-    await selectPredictionNumbers(context, sievedScores, features, advancedMetrics);
+    await selectPredictionNumbers(context, baseScores, features, advancedMetrics);
 
   context.onProgress?.(100, "Calcul de secours achevé avec succès !");
   await yieldToUi();
   return await finalizePredictionPayload(
     context,
-    sievedScores,
+    baseScores,
     selection,
     candidates,
     weights,
@@ -268,7 +257,6 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     features,
     shrinkageApplied,
     shrinkageFactor,
-    dnaSieveMetrics,
     marginalRuptureVectors,
     conformalMeta
   );
@@ -424,141 +412,6 @@ export const applyPredictionDenoising = async (
     regimePreservationFactor = excursion / Math.SQRT2;
   }
   return await applyPCADenoising(rescored, weights, enhancedMetrics, 0.90, regimePreservationFactor);
-};
-
-/**
- * Applique le Tamis de l'ADN Algorithmique Actuel (DnaSieve)
- * Modulation différentiable continue par les poids et résonances dominantes
- * Couplé directement avec le Radar Macro-Algorithmique et la sélection
- * (ZÉRO NOMBRE MAGIQUE, 100% CONTINU & DÉTERMINISTE).
- */
-export const applyPredictionDnaSieve = (
-  context: PredictionRuntimeContext,
-  scores: ScoredNumber[],
-  weights: AlgoWeights
-): {
-  sievedScores: ScoredNumber[];
-  dnaSieveMetrics: {
-    dominantAlgos: string[];
-    dnaConcordanceMean: number;
-    multipliers: Record<number, number>;
-    affinityPercent: Record<number, number>;
-    entropyBits: number;
-    sieveIntensitySNR: number;
-    elitesCount: number;
-    shadowsCount: number;
-    retentionRatePct: number;
-    macroFamilies: {
-      familyKey: string;
-      familyName: string;
-      currentWeightPct: number;
-      sieveEnergyPct: number;
-    }[];
-  };
-} => {
-  const dnaReport = calculateDnaSieveWeights(
-    context.history,
-    weights,
-    context.drawName
-  );
-  const { multipliers, affinityPercent, dominantAlgos, entropyBits, meanDna, stdDevDna } = dnaReport;
-
-  let sumAffinity = 0;
-  let elitesCount = 0;
-  let shadowsCount = 0;
-  const multipliersRecord: Record<number, number> = {};
-  const affinityRecord: Record<number, number> = {};
-
-  // CV de l'ADN (σ/μ). Un σ MESURÉ à 0 (multipliers uniformes = signal nul) doit donner snr=0
-  // (inertie pure) au lieu du 0.1 fabriqué ; μ ne peut être nul (multipliers > 0), garde de division seule.
-  const safeStdDevDna = typeof stdDevDna === "number" && Number.isFinite(stdDevDna) ? stdDevDna : 0;
-  const safeMeanDna = typeof meanDna === "number" && meanDna > 1e-9 ? meanDna : 1.0;
-  const snr = safeStdDevDna / safeMeanDna;
-
-  // Mode gènes purs : le tamis ADN n'altère plus les scores ni les probabilités calculés par les
-  // véritables gènes AlgoKey (zéro double-comptage, zéro distorsion post-hoc).
-  // L'inertie et la télémétrie restent exposées en lecture seule pour le Radar Macro et l'intégrité NexusEngine.
-  const inertiaCalib = context.drawName
-    ? getPersistedInertiaCalibration(context.drawName)
-    : DEFAULT_INERTIA_CALIBRATION;
-  void inertiaCalib;
-
-  const sievedScores = scores.map(sn => {
-    const num = sn.num;
-    const dnaMult = multipliers[num] ?? 1.0;
-    const dnaAff = affinityPercent[num] ?? 50.0;
-    sumAffinity += dnaAff;
-
-    const dominanceProbability = 1.0 / (1.0 + Math.exp(-Math.PI * (dnaMult - 1.0)));
-    if (dominanceProbability > 0.6) elitesCount += dominanceProbability;
-    else if (dominanceProbability < 0.4) shadowsCount += (1.0 - dominanceProbability);
-
-    multipliersRecord[num] = parseFloat(dnaMult.toFixed(3));
-    affinityRecord[num] = Math.round(dnaAff);
-
-    return {
-      ...sn,
-      score: sn.score,
-      breakdown: {
-        ...sn.breakdown
-      }
-    };
-  });
-
-  const dnaConcordanceMean = Math.round(sumAffinity / Math.max(1, scores.length));
-  const logisticSnr = 1.0 / (1.0 + Math.exp(-snr * Math.PI * 2.0));
-  const sieveIntensitySNR = parseFloat((10.0 + 90.0 * (logisticSnr - 0.5) * 2.0).toFixed(1));
-  const retentionRatePct = parseFloat(((elitesCount / 90) * 100).toFixed(1));
-
-  // Dérivation vectorielle des 6 macro-familles pour le Radar Algorithmique
-  const macroFamilyDefinitions = [
-    { key: 'FREQ_MARKOV', name: 'Fréquence & Markov', algos: ['frequency', 'markov', 'affinity', 'cohort'] },
-    { key: 'GAPS_CADENCE', name: 'Écarts & Cadences', algos: ['gaps', 'gap_sequence', 'gap_cadence', 'gap_trend', 'gap_band_sequence'] },
-    { key: 'TEMPORAL_HAWKES', name: 'Temporel & Hawkes', algos: ['temporal', 'inter_monthly_resonance', 'isolation_anomaly', 'cross_entropy'] },
-    { key: 'SPECTRAL_FOURIER', name: 'Spectral & Harmonique', algos: ['spectral'] },
-    { key: 'SPATIAL_FRACTAL', name: 'Spatial & Fractal', algos: ['spatial', 'fractal'] },
-    { key: 'MACHINE_BAYES', name: 'Machine & Bayes', algos: ['machine_transfer', 'bayes', 'shadow_probability', 'consecutive'] }
-  ];
-
-  const totalWeightsSum = Object.values(weights).reduce((acc, v) => acc + (typeof v === 'number' ? v : 0), 0) || 1.0;
-
-  const macroFamilies = macroFamilyDefinitions.map(fam => {
-    let famWeightSum = 0;
-    fam.algos.forEach(algo => {
-      famWeightSum += (weights as Record<string, number>)[algo] || 0;
-    });
-    const currentWeightPct = parseFloat(((famWeightSum / totalWeightsSum) * 100).toFixed(1));
-    
-    // Énergie du tamisage dérivée continûment de la concordance ADN via tangente hyperbolique
-    const concordanceRatio = dnaConcordanceMean / 100.0;
-    const continuousEnergy = currentWeightPct * (1.0 + Math.tanh(concordanceRatio - 0.5));
-    const sieveEnergyPct = parseFloat(
-      (5.0 + 95.0 * Math.tanh(continuousEnergy / 100.0)).toFixed(1)
-    );
-
-    return {
-      familyKey: fam.key,
-      familyName: fam.name,
-      currentWeightPct,
-      sieveEnergyPct
-    };
-  });
-
-  return {
-    sievedScores,
-    dnaSieveMetrics: {
-      dominantAlgos,
-      dnaConcordanceMean,
-      multipliers: multipliersRecord,
-      affinityPercent: affinityRecord,
-      entropyBits: entropyBits || 0,
-      sieveIntensitySNR,
-      elitesCount,
-      shadowsCount,
-      retentionRatePct,
-      macroFamilies
-    }
-  };
 };
 
 export const selectPredictionNumbers = async (

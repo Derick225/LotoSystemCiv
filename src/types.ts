@@ -172,23 +172,6 @@ export interface Prediction {
     lambda: number;
     driftResistanceFactor: number;
   };
-  dnaSieve?: {
-    dominantAlgos: string[];
-    dnaConcordanceMean: number;
-    affinityPercent?: Record<number, number>;
-    multipliers?: Record<number, number>;
-    entropyBits?: number;
-    sieveIntensitySNR?: number;
-    elitesCount?: number;
-    shadowsCount?: number;
-    retentionRatePct?: number;
-    macroFamilies?: {
-      familyKey: string;
-      familyName: string;
-      currentWeightPct: number;
-      sieveEnergyPct: number;
-    }[];
-  };
   uncertaintyQuantification?: {
     epistemicUncertainty: number;
     aleatoricUncertainty: number;
@@ -814,9 +797,6 @@ export interface ForestVote {
   candidate: number;
   score: number;
   rawScore?: number;
-  dnaAffinity?: number;
-  dnaMultiplier?: number;
-  isDnaBoosted?: boolean;
   votes: { temporal: number; spatial: number; structural: number };
   decisionPath: DecisionNode;
   features: { isConsensusTrap: boolean; values?: number[] };
@@ -846,13 +826,6 @@ export interface PlatinumResult {
   coherence: number; // 0-100 (Entropie inversée)
   regime: "STABLE" | "CHAOTIC" | "TRANSITION";
   entropy: number;
-  dnaSieveInfo?: {
-    active: boolean;
-    dominantAlgos: string[];
-    dnaConcordanceMean: number;
-    sieveIntensityPercent?: number;
-    entropyBits?: number;
-  };
   regimeProbabilities?: {
     stable: number;
     transition: number;
@@ -894,7 +867,6 @@ export interface PlatinumScenario {
   genomicProfile?: {
     focus: string;
     mrrBoost?: number;
-    sieveAccelerationDelta?: number;
     entropyRegimeAdaptive?: boolean;
     macroFingerprint?: {
       familyKey: string;

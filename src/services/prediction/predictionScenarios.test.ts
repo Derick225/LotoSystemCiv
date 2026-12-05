@@ -9,7 +9,7 @@ import { ScoredNumber } from './scoringEngine';
 
 /**
  * Univers de test : 90 numéros scorés dont l'ORDRE DU TABLEAU est volontairement mélangé
- * (le débruitage PCA et le tamis ADN préservent l'ordre du registre, donc le vecteur reçu
+ * (le débruitage PCA préserve l'ordre du registre, donc le vecteur reçu
  * n'est jamais trié par score).
  */
 const buildScoredUniverse = (): ScoredNumber[] => {
@@ -52,7 +52,6 @@ describe('Scenario matrix — sémantique honnête et déterminisme', () => {
       primaryCoherence: primary,
       drawName: 'LONACI_10H',
       calibration,
-      dnaSieveMetrics: { dominantAlgos: ['frequency', 'markov'], dnaConcordanceMean: 72 },
     });
 
   it('produit 5 profils aux identifiants déterministes (aucun horodatage)', () => {

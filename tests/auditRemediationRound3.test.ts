@@ -8,9 +8,7 @@ import {
   tunePredictiveHyperparameters,
 } from '../src/services/prediction/hyperParameterTuner';
 import { applyOnlineLearningCore } from '../src/services/training/trainingLoop';
-import { applyPredictionDnaSieve, type PredictionRuntimeContext } from '../src/services/prediction/predictionOrchestrator';
 import {
-  calculateDnaSieveWeights,
   calculateCrossMonthResonance,
   getCrossMonthResonanceAnalysis,
 } from '../src/services/temporalAnalysisService';
@@ -22,7 +20,6 @@ import {
   synthesizeDnaGeneSequenceAndWeights,
   evaluateDnaGeneSequencerWalkForward,
 } from '../src/services/prediction/dnaGeneSequenceService';
-import type { ScoredNumber } from '../src/services/prediction/scoringEngine';
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS } from '../src/shared/prediction.types';
 import type { AlgoWeights, DrawResult, ScoreBreakdown } from '../src/types';
 
@@ -195,111 +192,7 @@ describe('Audit Remediation Round 3 — Invariance Contrefactuelle, Fallback WAS
     });
   });
 
-  describe('6. Mode gènes purs : DnaSieve en lecture seule (zéro distorsion post-hoc)', () => {
-    it('applyPredictionDnaSieve préserve exactement les scores et classements tout en exposant la télémétrie ADN', () => {
-      const drawName = 'NATIONAL';
-      const history = makeDeterministicHistory(drawName, 24);
-      const context: PredictionRuntimeContext = {
-        drawName,
-        rawHistory: history,
-        history,
-        temporalDepth: 24,
-        validTemporalDepth: 24,
-        skipTraining: true,
-        adversarialMode: false,
-        isForensicOptimized: false,
-        useSpatioTemporalHawkes: false,
-        contentHash: 'test-pure-gene-hash',
-      };
-
-      const inputScores: ScoredNumber[] = Array.from({ length: 90 }, (_, idx) => {
-        const num = idx + 1;
-        return {
-          num,
-          score: 100 - num * 0.75 + ((num * 13) % 7) * 0.1,
-          breakdown: {
-            [AlgoKey.FREQUENCY]: 50,
-            [AlgoKey.BAYES]: 50,
-          } as unknown as ScoreBreakdown,
-        };
-      });
-
-      const { sievedScores, dnaSieveMetrics } = applyPredictionDnaSieve(
-        context,
-        inputScores,
-        DEFAULT_ALGO_WEIGHTS
-      );
-
-      expect(sievedScores.length).toBe(90);
-      for (let i = 0; i < 90; i++) {
-        expect(sievedScores[i].num).toBe(inputScores[i].num);
-        expect(sievedScores[i].score).toBe(inputScores[i].score);
-      }
-
-      // Télémétrie toujours présente en lecture seule pour Radar Macro & NexusEngine
-      expect(dnaSieveMetrics.dominantAlgos.length).toBeGreaterThan(0);
-      expect(Object.keys(dnaSieveMetrics.multipliers).length).toBe(90);
-      expect(Object.keys(dnaSieveMetrics.affinityPercent).length).toBe(90);
-      expect(dnaSieveMetrics.macroFamilies.length).toBe(6);
-    });
-
-    it('calculateDnaSieveWeights ne fuit pas les numéros machine dans freq et n’a aucun biais spatial de bord', () => {
-      // Historique plat/symétrique : chaque tirage a les mêmes gagnants [1, 45, 90, 20, 70]
-      const baseHistory: DrawResult[] = Array.from({ length: 30 }, (_, i) => ({
-        id: `nat-sym-${i}`,
-        drawName: 'NATIONAL',
-        date: `${String((i % 28) + 1).padStart(2, '0')}/0${1 + Math.floor(i / 28)}/2026`,
-        gagnants: [1, 20, 45, 70, 90],
-        machine: [2, 3, 4, 5, 6],
-      }));
-
-      const alteredMachineHistory: DrawResult[] = baseHistory.map((d) => ({
-        ...d,
-        machine: [81, 82, 83, 84, 85],
-      }));
-
-      // Lorsque MACHINE_TRANSFER vaut 0, changer d.machine ne doit pas fuir dans freq / multipliers
-      const weightsNoMachine: AlgoWeights = {
-        ...DEFAULT_ALGO_WEIGHTS,
-        [AlgoKey.MACHINE_TRANSFER]: 0,
-      };
-
-      const repA = calculateDnaSieveWeights(baseHistory, weightsNoMachine, 'NATIONAL');
-      const repB = calculateDnaSieveWeights(alteredMachineHistory, weightsNoMachine, 'NATIONAL');
-
-      expect(repA.multipliers[2]).toBeCloseTo(repB.multipliers[2], 10);
-      expect(repA.multipliers[85]).toBeCloseTo(repB.multipliers[85], 10);
-
-      // Aucun biais de bord |n - 45.5| : 1, 45 et 90 ont exactement le même profil historique ici
-      expect(repA.multipliers[1]).toBeCloseTo(repA.multipliers[45], 6);
-      expect(repA.multipliers[90]).toBeCloseTo(repA.multipliers[45], 6);
-    });
-
-    it('runDecisionForest et getCrossMonthResonanceAnalysis fonctionnent sans amplification ADN post-hoc', async () => {
-      const history = makeDeterministicHistory('NATIONAL', 45);
-
-      const forestRes = await runDecisionForest(history, 'consensus', undefined, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
-      expect(forestRes.votes.length).toBeGreaterThan(0);
-      expect(forestRes.dnaSieveInfo?.active).toBe(false);
-      expect(forestRes.dnaSieveInfo?.sieveIntensityPercent).toBe(0);
-      for (const vote of forestRes.votes) {
-        expect(vote.dnaMultiplier).toBe(1.0);
-        expect(vote.isDnaBoosted).toBe(false);
-        expect(vote.score).toBe(vote.rawScore);
-      }
-
-      const temporalRes = getCrossMonthResonanceAnalysis(history, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
-      if (temporalRes.sourceMonthIndex !== -1) {
-        expect(temporalRes.dnaSieveInfo.sieveIntensityPercent).toBe(0);
-        for (const item of temporalRes.topNumbers) {
-          expect(item.isDnaBoosted).toBe(false);
-          expect(item.sieveDeltaPercent).toBe(0);
-        }
-      }
-    });
-  });
-
-  describe('7. Isolation stricte au tirage choisi (seul Inter-tirage lit le réseau)', () => {
+  describe('6. Isolation stricte au tirage choisi (seul Inter-tirage lit le réseau)', () => {
     it('calculateCrossMonthResonance et getCrossMonthResonanceAnalysis ignorent les tirages pairs du réseau en cache', () => {
       const natHistory = makeDeterministicHistory('NATIONAL', 45);
       const fridayHistory = makeDeterministicHistory('FRIDAY BONANZA', 45);
@@ -307,14 +200,14 @@ describe('Audit Remediation Round 3 — Invariance Contrefactuelle, Fallback WAS
 
       // 1. Sans historique prédécesseur en cache
       globalCache.delete(predKey);
-      const resWithoutPeer = calculateCrossMonthResonance(natHistory, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
-      const analysisWithoutPeer = getCrossMonthResonanceAnalysis(natHistory, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
+      const resWithoutPeer = calculateCrossMonthResonance(natHistory, 'NATIONAL');
+      const analysisWithoutPeer = getCrossMonthResonanceAnalysis(natHistory, 'NATIONAL');
 
       // 2. Avec l'historique du prédécesseur (Friday Bonanza) dans le même réseau Hebdomadaire
       globalCache.set(predKey, fridayHistory, CACHE_TTL.LONG, 'Friday Bonanza');
       try {
-        const resWithPeer = calculateCrossMonthResonance(natHistory, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
-        const analysisWithPeer = getCrossMonthResonanceAnalysis(natHistory, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
+        const resWithPeer = calculateCrossMonthResonance(natHistory, 'NATIONAL');
+        const analysisWithPeer = getCrossMonthResonanceAnalysis(natHistory, 'NATIONAL');
 
         expect(Array.from(resWithPeer)).toEqual(Array.from(resWithoutPeer));
         expect(analysisWithPeer.topNumbers).toEqual(analysisWithoutPeer.topNumbers);
@@ -324,19 +217,18 @@ describe('Audit Remediation Round 3 — Invariance Contrefactuelle, Fallback WAS
       }
     });
 
-    it('runDecisionForest ignore les tirages pairs du réseau en cache même avec DEFAULT_ALGO_WEIGHTS', async () => {
+    it('runDecisionForest ignore les tirages pairs du réseau en cache', async () => {
       const natHistory = makeDeterministicHistory('NATIONAL', 45);
       const fridayHistory = makeDeterministicHistory('FRIDAY BONANZA', 45);
       const predKey = globalCache.generateKey('history', 'Friday Bonanza');
 
       globalCache.delete(predKey);
-      const forestWithoutPeer = await runDecisionForest(natHistory, 'consensus', undefined, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
+      const forestWithoutPeer = await runDecisionForest(natHistory, 'consensus', undefined, 'NATIONAL');
 
       globalCache.set(predKey, fridayHistory, CACHE_TTL.LONG, 'Friday Bonanza');
       try {
-        const forestWithPeer = await runDecisionForest(natHistory, 'consensus', undefined, 'NATIONAL', DEFAULT_ALGO_WEIGHTS);
+        const forestWithPeer = await runDecisionForest(natHistory, 'consensus', undefined, 'NATIONAL');
         expect(forestWithPeer.votes).toEqual(forestWithoutPeer.votes);
-        expect(forestWithPeer.dnaSieveInfo).toEqual(forestWithoutPeer.dnaSieveInfo);
       } finally {
         globalCache.delete(predKey);
       }

@@ -40,6 +40,7 @@ export interface ModelDnaRecord {
   drawName: string;
   version: string;
   timestamp: string;
+  dataCutoff?: string;
   origin: ModelDnaOrigin;
   weights: AlgoWeights;
   dnaFingerprint: string;
@@ -267,6 +268,7 @@ export const recordModelDnaVersion = async (
     drawName,
     version: versionVal,
     timestamp,
+    ...(entry.dataCutoff ? { dataCutoff: entry.dataCutoff } : {}),
     origin: entry.origin,
     weights: normalizedWeights,
     dnaFingerprint: fingerprint,

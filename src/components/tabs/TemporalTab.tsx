@@ -18,12 +18,9 @@ import {
   Hourglass,
   Calendar,
   TrendingUp,
-  Sparkles,
   Activity,
   Dna,
-  Zap,
   Layers,
-  Filter,
   Compass,
   Cpu,
   ShieldCheck,
@@ -40,7 +37,6 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
   const history = useNexusStore((state) => state.history);
   const regularity = useNexusStore((state) => state.regularity);
   const nexusLoading = useNexusStore((state) => state.loading);
-  const globalWeights = useNexusStore((state) => state.globalWeights);
 
   const [cyclicData, setCyclicData] = useState<CyclicCandidate[]>([]);
   const [cycleBandFilter, setCycleBandFilter] = useState<CycleBandFilter>("ALL");
@@ -82,11 +78,10 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
           setDecayTrendData(dayAff.slice(0, 6));
         }
 
-        // 4. Résonance Inter-Mensuelle & Tamis ADN Algorithmique
+        // 4. Résonance Inter-Mensuelle
         const resonanceDetail = getCrossMonthResonanceAnalysis(
           history,
           drawName,
-          globalWeights,
         );
         if (isMounted.current) {
           setCrossMonthResonance(resonanceDetail);
@@ -106,7 +101,7 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
     return () => {
       isMounted.current = false;
     };
-  }, [drawName, history, regularity, globalWeights]);
+  }, [drawName, history, regularity]);
 
   // Filtered cyclic candidates
   const filteredCycles = useMemo(() => {
@@ -271,7 +266,7 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       </div>
 
       {/* ========================================================= */}
-      {/* 2. MODULE "RÉSONANCE INTER-MENSUELLE & TAMIS ADN"         */}
+      {/* 2. MODULE "RÉSONANCE INTER-MENSUELLE" */}
       {/* ========================================================= */}
       {crossMonthResonance && crossMonthResonance.sourceMonthIndex !== -1 && (
         <motion.div
@@ -284,7 +279,7 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
           </div>
 
           <div className="flex flex-col lg:flex-row gap-8 items-start relative z-10">
-            {/* Info Card & DNA Sieve Breakdown */}
+            {/* Cohort correlation and inter-draw relation */}
             <div className="lg:w-5/12 space-y-4">
               <div className="flex items-center gap-3">
                 <div className="p-2.5 bg-amber-500/10 rounded-2xl text-amber-400 border border-amber-500/30 shadow-inner">
@@ -292,10 +287,10 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                 </div>
                 <div>
                   <span className="text-[10px] font-black uppercase tracking-[0.25em] text-amber-400 block">
-                    Couplage Cohorte & Génome Algorithmique
+                    Corrélation de cohortes historiques
                   </span>
                   <h3 className="text-xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-                    Résonance Inter-Mensuelle & Tamis ADN
+                    Résonance Inter-Mensuelle
                   </h3>
                 </div>
               </div>
@@ -305,64 +300,11 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                 <span className="text-white font-bold">{crossMonthResonance.currentMonthName}</span>, similarité cosinus{" "}
                 <strong className="text-emerald-400 font-mono">
                   {(crossMonthResonance.correlation * 100).toFixed(1)}%
-                </strong>). Les projections multivariées de cohorte sont filtrées par le tamis continu de l'ADN algorithmique actif.
+                </strong>). Les projections comparées restent fondées sur les historiques mensuels du tirage.
               </p>
 
-              {/* Concordance Gauge & Telemetry Box */}
+              {/* Inter-draw family coupling telemetry */}
               <div className="p-4 rounded-2xl bg-slate-950/70 border border-indigo-500/20 space-y-3">
-                <div className="flex items-center justify-between text-[11px] font-black text-indigo-300 uppercase tracking-wide">
-                  <span className="flex items-center gap-1.5"><Activity size={14} className="text-emerald-400" /> Concordance ADN Moyenne</span>
-                  <span className="text-emerald-400 font-mono font-bold text-sm">
-                    {crossMonthResonance.dnaSieveInfo?.dnaConcordanceMean != null
-                      ? `${crossMonthResonance.dnaSieveInfo.dnaConcordanceMean}%`
-                      : "n/d"}
-                  </span>
-                </div>
-                <div className="w-full h-2 bg-slate-800 rounded-full overflow-hidden p-0.5">
-                  <div
-                    className="h-full bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 rounded-full transition-all duration-700"
-                    style={{ width: `${crossMonthResonance.dnaSieveInfo?.dnaConcordanceMean ?? 0}%` }}
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-2 pt-1 text-[10px] border-t border-slate-800/80">
-                  <div>
-                    <span className="text-slate-500 uppercase font-black block">Intensité Tamis :</span>
-                    <span className="text-amber-400 font-mono font-bold">
-                      {crossMonthResonance.dnaSieveInfo?.sieveIntensityPercent != null
-                        ? `${crossMonthResonance.dnaSieveInfo.sieveIntensityPercent}%`
-                        : "n/d"}
-                    </span>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-slate-500 uppercase font-black block">Entropie Shannon :</span>
-                    <span className="text-cyan-300 font-mono font-bold">
-                      {crossMonthResonance.dnaSieveInfo?.entropyBits != null
-                        ? `${crossMonthResonance.dnaSieveInfo.entropyBits} bits`
-                        : "n/d"}
-                    </span>
-                  </div>
-                </div>
-                <div className="pt-1">
-                  <span className="text-[10px] text-slate-400 block mb-1.5 font-bold uppercase tracking-wider">
-                    Gènes Dominants Actifs :
-                  </span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {(crossMonthResonance.dnaSieveInfo?.dominantAlgos?.length ?? 0) > 0 ? (
-                      crossMonthResonance.dnaSieveInfo?.dominantAlgos?.map((algo, i) => (
-                        <span
-                          key={i}
-                          className="text-[9px] font-mono font-bold text-indigo-300 bg-indigo-500/10 border border-indigo-500/30 px-2 py-0.5 rounded-lg"
-                        >
-                          {algo}
-                        </span>
-                      ))
-                    ) : (
-                      <span className="text-slate-500 text-xs">n/d</span>
-                    )}
-                  </div>
-                </div>
-
-                {/* Inter-Draw Family Coupling Telemetry */}
                 {crossMonthResonance.interDrawInfo?.hasFamily && (
                   <div className="pt-2 border-t border-slate-800/80 mt-2 space-y-1.5">
                     <div className="flex items-center justify-between text-[10px]">
@@ -384,15 +326,12 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
               </div>
             </div>
 
-            {/* Top Sieved Candidates & Cross Matrix */}
+            {/* Top cohort candidates and cross-month matrix */}
             <div className="lg:w-7/12 w-full space-y-6">
               <div>
                 <div className="flex justify-between items-center mb-3">
                   <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">
-                    Sélection Élite Tamisée (Brut vs Tamisé)
-                  </span>
-                  <span className="text-[9px] font-bold uppercase tracking-wider text-amber-400 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20 flex items-center gap-1">
-                    <Sparkles size={10} /> Transfert Continu Boltzmann & Tamis ADN
+                    Projections de la cohorte source
                   </span>
                 </div>
 
@@ -404,25 +343,16 @@ export const TemporalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                     >
                       <div className="flex items-center justify-between">
                         <NumberBall number={item.number} size="sm" />
-                        {item.isDnaBoosted ? (
-                          <span className="text-[8px] font-black text-amber-400 uppercase bg-amber-400/10 border border-amber-400/20 px-1.5 py-0.5 rounded-md flex items-center gap-0.5">
-                            <Zap size={8} /> +ADN
-                          </span>
-                        ) : (
-                          <span className="text-[8px] font-mono text-slate-500">
-                            Δ {item.sieveDeltaPercent > 0 ? `+${item.sieveDeltaPercent}` : item.sieveDeltaPercent}%
-                          </span>
-                        )}
                       </div>
 
                       <div className="flex items-end justify-between pt-1 border-t border-slate-800/60">
                         <div>
-                          <span className="text-[8px] text-slate-500 uppercase font-black block">Score Tamisé</span>
+                          <span className="text-[8px] text-slate-500 uppercase font-black block">Score temporel</span>
                           <span className="text-xs font-mono font-black text-emerald-400">{item.score}%</span>
                         </div>
                         <div className="text-right">
-                          <span className="text-[8px] text-slate-500 uppercase font-black block">ADN Compat</span>
-                          <span className="text-[10px] font-mono font-bold text-indigo-300">{item.dnaCompatibility}%</span>
+                          <span className="text-[8px] text-slate-500 uppercase font-black block">Source mensuelle</span>
+                          <span className="text-[10px] font-mono font-bold text-indigo-300">{item.rawScore}%</span>
                         </div>
                       </div>
                     </div>

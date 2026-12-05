@@ -160,6 +160,74 @@ export interface SimplexFusionResult {
   logits: Float64Array;
 }
 
+const projectCappedSimplex = (
+  rawMasses: Float64Array,
+  targetMass: number
+): Float64Array => {
+  const count = rawMasses.length;
+  const target = Math.max(0, Math.min(count, targetMass));
+  const probabilities = new Float64Array(count);
+  if (count === 0 || target === 0) return probabilities;
+
+  let totalMass = 0;
+  for (let i = 0; i < count; i++) {
+    const mass = rawMasses[i];
+    if (Number.isFinite(mass) && mass > 0) totalMass += mass;
+  }
+  if (totalMass <= 0) {
+    probabilities.fill(target / count);
+    return probabilities;
+  }
+
+  const safeMass = (index: number): number =>
+    Number.isFinite(rawMasses[index]) ? Math.max(0, rawMasses[index]) : 0;
+  const orderedIndices = Array.from({ length: count }, (_, index) => index)
+    .sort((a, b) => safeMass(b) - safeMass(a) || a - b);
+  let remainingTarget = target;
+  let remainingMass = totalMass;
+
+  for (let position = 0; position < orderedIndices.length; position++) {
+    const index = orderedIndices[position];
+    if (remainingTarget <= 0) break;
+    if (remainingMass <= Number.EPSILON * totalMass) {
+      const uniformMass = remainingTarget / (orderedIndices.length - position);
+      for (let rest = position; rest < orderedIndices.length; rest++) {
+        probabilities[orderedIndices[rest]] = uniformMass;
+      }
+      break;
+    }
+
+    const mass = safeMass(index);
+    const scale = remainingTarget / remainingMass;
+    if (scale * mass <= 1) {
+      for (let rest = position; rest < orderedIndices.length; rest++) {
+        const remainingIndex = orderedIndices[rest];
+        probabilities[remainingIndex] = safeMass(remainingIndex) * scale;
+      }
+      break;
+    }
+
+    probabilities[index] = 1;
+    remainingTarget -= 1;
+    remainingMass -= mass;
+  }
+
+  const residual = target - probabilities.reduce((sum, probability) => sum + probability, 0);
+  if (residual !== 0) {
+    const adjustIndex = orderedIndices.find((index) =>
+      residual > 0 ? probabilities[index] < 1 : probabilities[index] > 0
+    );
+    if (adjustIndex !== undefined) {
+      probabilities[adjustIndex] = Math.max(
+        0,
+        Math.min(1, probabilities[adjustIndex] + residual)
+      );
+    }
+  }
+
+  return probabilities;
+};
+
 /**
  * Fusionne K canaux de scores selon le méta-modèle log-linéaire sur le simplexe marginal :
  * logit(p_n) = sum_k w_k * logit(s_{k,n}) + beta_0
@@ -213,15 +281,13 @@ export const fuseChannelsLogLinearSimplex = (
     sumExp += e;
   }
 
+  const normalizedProbabilities =
+    sumExp > 1e-12
+      ? projectCappedSimplex(expZ.slice(1), NUMBERS_PER_DRAW)
+      : new Float64Array(TOTAL_NUMBERS).fill(uniformBaseRate);
   const probabilities = new Float64Array(TOTAL_NUMBERS + 1);
-  if (sumExp > 1e-12) {
-    for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-      probabilities[n] = Math.min(1.0, Math.max(0.0, (expZ[n] / sumExp) * NUMBERS_PER_DRAW));
-    }
-  } else {
-    for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-      probabilities[n] = uniformBaseRate;
-    }
+  for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+    probabilities[n] = normalizedProbabilities[n - 1];
   }
 
   return { probabilities, logits };
@@ -284,10 +350,13 @@ export const applyLogLinearSimplexProbabilities = (masterScores: ScoredNumber[])
     sumExp += e;
   }
 
+  const probabilities =
+    sumExp > 1e-12
+      ? projectCappedSimplex(expZ, 5.0)
+      : new Float64Array(masterScores.length).fill(uniformBaseRate);
+
   masterScores.forEach((m, idx) => {
-    const p = sumExp > 1e-12
-      ? Math.min(1.0, Math.max(0.0, (expZ[idx] / sumExp) * 5.0))
-      : uniformBaseRate;
+    const p = probabilities[idx];
     if (m.explainability) {
       m.explainability.calibratedProbability = p;
       m.explainability.logLinearLogit = logits[idx];

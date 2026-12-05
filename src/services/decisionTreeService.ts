@@ -2,9 +2,6 @@ import type { DrawResult, ForestVote, DecisionNode } from '../types';
 import { calculateFractalIndex } from './mathService';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { packMatrix, packArray } from './workers/zeroCopy';
-import { calculateDnaSieveWeights } from './temporalAnalysisService';
-import { getAlgoWeights } from './prediction/weightsManager';
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS, type AlgoWeights } from '../shared/prediction.types';
 import { LCG } from '../utils/mathUtils';
 import { getMirrorNumber, getComplement90 } from '../config/networks';
 
@@ -453,19 +450,11 @@ export const runDecisionForest = async (
   rawHistory: DrawResult[],
   mode: 'consensus' | 'average' | 'shadow' | 'quantum_pruning' = 'consensus',
   activeFeatures: string[] = FEATURES_LABELS,
-  drawName?: string,
-  weights?: AlgoWeights
+  drawName?: string
 ): Promise<{ 
   votes: ForestVote[], 
   dataset: { features: number[]; class: number; weight: number }[],
-  diagnostics?: DecisionForestDiagnostics,
-  dnaSieveInfo?: {
-    active: boolean;
-    dominantAlgos: string[];
-    dnaConcordanceMean: number;
-    sieveIntensityPercent?: number;
-    entropyBits?: number;
-  }
+  diagnostics?: DecisionForestDiagnostics
 }> => {
   const startTime = Date.now();
   if (!rawHistory || rawHistory.length === 0) return { votes: [], dataset: [] };
@@ -474,9 +463,6 @@ export const runDecisionForest = async (
   const inferredDrawName = drawName || historySampleWithDraw?.drawName || historySampleWithDraw?.draw_name || "";
   const activeDrawName = inferredDrawName || "__isolated_forest__";
   const history = inferredDrawName ? purifyHistoryForDraw(inferredDrawName, rawHistory) : rawHistory;
-  const resolvedWeights: AlgoWeights | undefined = weights && Object.keys(weights).length > 0
-    ? weights
-    : (inferredDrawName ? await getAlgoWeights(inferredDrawName).catch(() => undefined) : undefined);
 
   if (history.length < 40) {
     console.warn("Historique insuffisant pour Decision Forest (Min 40).");
@@ -635,31 +621,13 @@ export const runDecisionForest = async (
   // 5. Délégation au Web Worker avec protection d'environnement et de secours synchrone
   const votesAndDataset = await new Promise<{ 
     votes: ForestVote[], 
-    dataset: { features: number[]; class: number; weight: number }[],
-    dnaSieveInfo?: {
-      active: boolean;
-      dominantAlgos: string[];
-      dnaConcordanceMean: number;
-      sieveIntensityPercent?: number;
-      entropyBits?: number;
-    }
+    dataset: { features: number[]; class: number; weight: number }[]
   }>((resolve) => {    
     const processForestResult = (workerVotes: any[], primaryTree: any) => {
       if (!workerVotes) {
         resolve({ votes: [], dataset: [] });
         return;
       }
-
-      // Télémétrie ADN en lecture seule (zéro altération des scores, strictement isolée au tirage choisi)
-      const baseForestWeights: AlgoWeights = resolvedWeights && Object.keys(resolvedWeights).length > 0
-        ? resolvedWeights
-        : DEFAULT_ALGO_WEIGHTS;
-      const dnaReport = calculateDnaSieveWeights(
-        history,
-        { ...baseForestWeights, [AlgoKey.INTER_DRAW_RESONANCE]: 0 },
-        inferredDrawName || undefined
-      );
-      const { affinityPercent: dnaAffinity, dominantAlgos } = dnaReport;
 
       // Calcul des distances de Mahalanobis pour le Mode Ombre
       const mahalanobisMap = computeMahalanobisDistances(candidates, dataset);
@@ -669,7 +637,6 @@ export const runDecisionForest = async (
         const cand = candidates.find(c => c.number === num);
         const mDist = mahalanobisMap[num] || 0;
         const rawScore = Math.round(v.score);
-        const dnaAff = dnaAffinity[num] ?? 50.0;
         const pureScore = Math.max(0, Math.min(100, rawScore));
 
         // Génération du chemin de décision sur l'arbre primaire
@@ -679,9 +646,6 @@ export const runDecisionForest = async (
           candidate: num,
           score: pureScore,
           rawScore,
-          dnaAffinity: Math.round(dnaAff),
-          dnaMultiplier: 1.0,
-          isDnaBoosted: false,
           votes: { temporal: Math.round(mDist * 10), spatial: 0, structural: 0 },
           decisionPath: pathTrace,
           features: { 
@@ -691,7 +655,7 @@ export const runDecisionForest = async (
         };
       });
 
-      // Mappage d'affinité continue basé sur le Z-score, Mahalanobis et Tamis ADN
+      // Mappage d'affinité continue basé sur le Z-score et Mahalanobis
       const scores = finalVotes.map(v => (v.rawScore ?? v.score) / 100.0);
       const meanScore = calculateMean(scores);
       const stdScore = calculateStdDev(scores, meanScore);
@@ -744,22 +708,9 @@ export const runDecisionForest = async (
         weight: d.weight
       }));
 
-      let sumDnaAffinity = 0;
-      for (let n = 1; n <= 90; n++) {
-        sumDnaAffinity += dnaAffinity[n] ?? 50;
-      }
-      const dnaConcordanceMean = Math.round(sumDnaAffinity / 90);
-
       resolve({ 
         votes: sortedByAffinity.slice(0, 20), 
-        dataset: formattedDataset,
-        dnaSieveInfo: {
-          active: false,
-          dominantAlgos,
-          dnaConcordanceMean,
-          sieveIntensityPercent: 0,
-          entropyBits: dnaReport.entropyBits
-        }
+        dataset: formattedDataset
       });    
     };
 
@@ -868,8 +819,7 @@ export const runDecisionForest = async (
   return {
     votes: votesAndDataset.votes,
     dataset: votesAndDataset.dataset,
-    diagnostics,
-    dnaSieveInfo: votesAndDataset.dnaSieveInfo
+    diagnostics
   };
 };
 
