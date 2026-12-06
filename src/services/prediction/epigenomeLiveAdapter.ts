@@ -115,16 +115,32 @@ export function buildEpigenomePredictionSummary(
     overallHealthScore: synthesis.detectionSummary.overallHealthScore,
     alertCount: synthesis.detectionSummary.alertCount,
     highestSeverity: synthesis.detectionSummary.highestSeverity,
+    geneProofOverview: {
+      validatedWyCount: synthesis.geneProofOverview.validatedWyCount,
+      emergingFdrCount: synthesis.geneProofOverview.emergingFdrCount,
+      underperformingCount: synthesis.geneProofOverview.underperformingCount,
+      meanProofStrengthScore: synthesis.geneProofOverview.meanProofStrengthScore,
+      flaggedGenesCount: synthesis.geneProofOverview.flaggedGenesCount,
+      flaggedGeneKeys: synthesis.geneProofOverview.flaggedGeneKeys.slice(0, 6),
+    },
     topGenes: synthesis.geneSequence
       .filter((g) => g.expressionState !== 'SILENCED')
       .slice(0, 5)
-      .map((g) => ({
-        key: g.key,
-        label: g.label,
-        weightPct: parseFloat((g.optimizedWeight * 100).toFixed(2)),
-        expressionState: g.expressionState,
-        ebCredPct: parseFloat((g.ebCredibility * 100).toFixed(1)),
-      })),
+      .map((g) => {
+        const activeGeneAlert = g.geneDetections.find((d) => d.severityScore >= 0.25);
+        return {
+          key: g.key,
+          label: g.label,
+          weightPct: parseFloat((g.optimizedWeight * 100).toFixed(2)),
+          expressionState: g.expressionState,
+          ebCredPct: parseFloat((g.ebCredibility * 100).toFixed(1)),
+          proofStatus: g.proofValidation.status,
+          proofStrengthScore: g.proofValidation.proofStrengthScore,
+          aucMean: g.proofValidation.aucMean,
+          integrityStatus: g.geneIntegrityStatus,
+          ...(activeGeneAlert ? { topAlertTitle: activeGeneAlert.title } : {}),
+        };
+      }),
     topCodons: synthesis.codons.slice(0, 3).map((c) => ({
       id: c.id,
       labels: c.labels,

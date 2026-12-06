@@ -14,6 +14,7 @@ import {
   getOrCreateNativeStoreInstance,
   getStoreFrequencies,
 } from './inMemoryStoreBridge';
+import { getDrawNetworkId } from '../../constants';
 
 export interface DominoAdvectionHpcResult {
   dominoEnergies: Float64Array;
@@ -607,16 +608,16 @@ const WEEKLY_DRAWS_CANONICAL = new Set([
 ]);
 
 export function getStoreNetworkId(drawName: string): 'hebdomadaire' | 'quotidien' {
-  const normName = drawName.trim().toUpperCase().replace(/[\s-]+/g, '_');
-  const store = getOrCreateNativeStoreInstance();
-  if (store && typeof store.get_network_id === 'function') {
-    try {
-      const net = store.get_network_id(normName);
-      if (net === 'hebdomadaire' || net === 'quotidien') {
-        return net;
-      }
-    } catch {}
+  const canonical = getDrawNetworkId(drawName);
+  if (canonical) {
+    return canonical;
   }
+  const normName = drawName
+    .trim()
+    .toUpperCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\s-]+/g, '_');
   return WEEKLY_DRAWS_CANONICAL.has(normName) || WEEKLY_DRAWS_CANONICAL.has(normName.replace(/_/g, ' '))
     ? 'hebdomadaire'
     : 'quotidien';
@@ -634,8 +635,13 @@ export function getInterDrawCacheKey(drawName: string, subKey?: string): string 
 
 /**
  * Couplage Continu d'Interconnexion Inter-Tirages (Rust Core HPC)
+ * Étanchéité stricte AGENTS.md : retourne 0 entre réseaux différents (hebdomadaire vs quotidien).
  */
 export function computeInterDrawCouplingHpc(drawA: string, drawB: string): number {
+  if (getStoreNetworkId(drawA) !== getStoreNetworkId(drawB)) {
+    return 0;
+  }
+
   const normA = drawA.trim().toUpperCase();
   const normB = drawB.trim().toUpperCase();
   const store = getOrCreateNativeStoreInstance();

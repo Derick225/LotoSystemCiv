@@ -805,6 +805,14 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                           {(activePrediction.epigenomeSummary.applyFactor * 100).toFixed(1)}% · {activePrediction.epigenomeSummary.epistaticCoherenceScore.toFixed(1)}%
                         </span>
                       </div>
+                      {activePrediction.epigenomeSummary.geneProofOverview && (
+                        <div className="flex justify-between items-center text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          <span>Preuves {activePrediction.epigenomeSummary.geneProofOverview.validatedWyCount} WY / {activePrediction.epigenomeSummary.geneProofOverview.emergingFdrCount} FDR</span>
+                          <span className={activePrediction.epigenomeSummary.geneProofOverview.flaggedGenesCount > 0 ? "text-amber-500" : "text-emerald-500"}>
+                            {activePrediction.epigenomeSummary.geneProofOverview.flaggedGenesCount} alerte(s)
+                          </span>
+                        </div>
+                      )}
                       {activePrediction.epigenomeSummary.topCodons.length > 0 && (
                         <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
                           Codon : {activePrediction.epigenomeSummary.topCodons[0].labels.join(" ⊕ ")} (+{(activePrediction.epigenomeSummary.topCodons[0].synergyLift * 100).toFixed(1)}%)

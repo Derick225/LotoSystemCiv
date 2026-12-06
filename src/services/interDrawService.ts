@@ -58,6 +58,7 @@ import {
   WeightedTransitionMatrix,
   TransitionPairSource
 } from './interDrawTransitionMatrix';
+import { logger } from '../utils/logger';
 
 // Probabilité marginale théorique exacte d'un numéro : 5/90.
 const THEORETICAL_SINGLE_PROB =
@@ -1393,12 +1394,19 @@ export const generateInterDrawReport = async (
   forcedFamilyId?: InterDrawFamilyId,
   forceRefresh: boolean = false
 ): Promise<InterDrawReport | null> => {
-  const networkId: InterDrawNetworkId =
+  const canonicalNet = getDrawNetworkId(targetDrawName);
+  const requestedNet: InterDrawNetworkId | null =
     (forcedFamilyId === 'hebdomadaire' || forcedFamilyId === 'FAMILY_19H55')
       ? 'hebdomadaire'
       : (forcedFamilyId === 'quotidien' || forcedFamilyId === 'FAMILY_10H_16H_SUN19H55' || forcedFamilyId === 'FAMILY_13H')
       ? 'quotidien'
-      : (getDrawNetworkId(targetDrawName) || 'quotidien');
+      : null;
+
+  if (canonicalNet && requestedNet && canonicalNet !== requestedNet) {
+    return null;
+  }
+
+  const networkId: InterDrawNetworkId = canonicalNet || requestedNet || 'quotidien';
 
   const activeFamily = INTER_DRAW_NETWORKS[networkId] || INTER_DRAW_FAMILIES[networkId];
   if (!activeFamily) {
@@ -2024,14 +2032,17 @@ export const calculateInterDrawVector = (
   }
 
   const relation = getFamilyPredecessorAndSuccessor(drawName, activeFamily.id);
-  if (!relation) {
+  if (!relation || !areDrawsInSameNetwork(drawName, relation.predecessor.name)) {
     vec.fill(THEORETICAL_SINGLE_PROB);
     return vec;
   }
 
   // 1. Vérification du cache L1 synchrone : s'il existe déjà un rapport complet
   if (!predecessorHistory) {
-    const cacheKey = globalCache.getInterDrawKey(activeFamily.id, normalizeDrawName(drawName));
+    const cacheKey = globalCache.getInterDrawKey(
+      getDrawNetworkId(drawName) || activeFamily.id,
+      normalizeDrawName(drawName)
+    );
     const cachedReport = globalCache.getSync<InterDrawReport>(cacheKey, drawName);
     if (cachedReport?.fullCandidateScores && cachedReport.fullCandidateScores.length >= 91) {
       for (let n = 1; n <= 90; n++) {
@@ -2044,17 +2055,20 @@ export const calculateInterDrawVector = (
   // 2. Récupération de l'historique du prédécesseur (Zéro autocorrélation avec soi-même)
   let predHistory: DrawResult[] = [];
   if (predecessorHistory && predecessorHistory.length > 0) {
-    predHistory = predecessorHistory;
+    predHistory = purifyHistoryForDraw(relation.predecessor.name, predecessorHistory);
   } else {
     const predHistoryKey = globalCache.generateKey('history', relation.predecessor.name);
-    const cachedPredHistory = (globalCache.getSync<DrawResult[]>(predHistoryKey, relation.predecessor.name) || [])
-      .filter(d => !d.id?.startsWith('deterministic-'));
+    const cachedPredHistory = purifyHistoryForDraw(
+      relation.predecessor.name,
+      (globalCache.getSync<DrawResult[]>(predHistoryKey, relation.predecessor.name) || [])
+        .filter(d => !d.id?.startsWith('deterministic-'))
+    );
     if (cachedPredHistory.length > 0) {
       predHistory = cachedPredHistory;
     } else {
       // ZÉRO FAUSSE DONNÉE : sans historique réel du prédécesseur, le vecteur de report
       // reste neutre et inopérant plutôt que d'inférer sur une base fictive.
-      console.warn(`[InterDrawService] Données prédécesseur non synchronisées pour '${relation.predecessor.name}' : vecteur inter-tirages neutre (aucune donnée simulée).`);
+      logger.warn(`[InterDrawService] Données prédécesseur non synchronisées pour '${relation.predecessor.name}' : vecteur inter-tirages neutre (aucune donnée simulée).`);
       vec.fill(THEORETICAL_SINGLE_PROB);
       return vec;
     }

@@ -25,6 +25,7 @@ import {
   type DnaGeneWalkForwardResult,
   type NetworkWalkForwardResult,
   type EpigenomeDetectionSeverity,
+  type DnaGeneProofStatus,
 } from "../../services/prediction/dnaGeneSequenceService";
 import { evaluateDnaGeneSequencerWalkForwardAsync } from "../../services/prediction/epigenomeWalkForwardLauncher";
 import { getDrawNetworkId, INTER_DRAW_NETWORKS } from "../../constants";
@@ -114,7 +115,38 @@ const DETECTION_SEVERITY_META: Record<
   },
 };
 
-type SortColumn = "rank" | "optimizedWeight" | "weightDelta" | "postMortemSignal" | "proofZScore";
+const PROOF_STATUS_META: Record<
+  DnaGeneProofStatus,
+  { label: string; glyph: string; toneClass: string }
+> = {
+  VALIDATED_WY: {
+    label: "Validé WY",
+    glyph: "●",
+    toneClass: "text-emerald-400",
+  },
+  EMERGING_FDR: {
+    label: "Émergent FDR",
+    glyph: "◆",
+    toneClass: "text-cyan-400",
+  },
+  NEUTRAL_H0: {
+    label: "Neutre H0",
+    glyph: "·",
+    toneClass: "text-slate-400",
+  },
+  UNDERPERFORMING: {
+    label: "Sous H0",
+    glyph: "▲",
+    toneClass: "text-amber-400",
+  },
+  EXCLUDED_NO_DATA: {
+    label: "Exclu",
+    glyph: "✖",
+    toneClass: "text-slate-500",
+  },
+};
+
+type SortColumn = "rank" | "optimizedWeight" | "weightDelta" | "postMortemSignal" | "proofZScore" | "proofStrength";
 
 export const DnaGeneSequencerPanel: React.FC<{
   drawName: string;
@@ -133,7 +165,7 @@ export const DnaGeneSequencerPanel: React.FC<{
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [armFilter, setArmFilter] = useState<"ALL" | ChromosomalArm>("ALL");
-  const [stateFilter, setStateFilter] = useState<"ALL" | GeneExpressionState>("ALL");
+  const [stateFilter, setStateFilter] = useState<"ALL" | GeneExpressionState | "FLAGGED">("ALL");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [selectedGeneKey, setSelectedGeneKey] = useState<AlgoKey | null>(null);
   const [sortCol, setSortCol] = useState<SortColumn>("rank");
@@ -289,19 +321,30 @@ export const DnaGeneSequencerPanel: React.FC<{
     const q = searchQuery.trim().toLowerCase();
     const list = result.geneSequence.filter((node) => {
       if (armFilter !== "ALL" && node.chromosomalArm !== armFilter) return false;
-      if (stateFilter !== "ALL" && node.expressionState !== stateFilter) return false;
+      if (stateFilter === "FLAGGED") {
+        if (node.geneMaxSeverityScore < 0.25) return false;
+      } else if (stateFilter !== "ALL" && node.expressionState !== stateFilter) {
+        return false;
+      }
       if (q) {
         const hitLabel = node.label.toLowerCase().includes(q);
         const hitKey = node.key.toLowerCase().includes(q);
         const hitRat = node.rationale.toLowerCase().includes(q);
-        if (!hitLabel && !hitKey && !hitRat) return false;
+        const hitProof = node.proofValidation?.summary?.toLowerCase().includes(q);
+        if (!hitLabel && !hitKey && !hitRat && !hitProof) return false;
       }
       return true;
     });
 
     return [...list].sort((a, b) => {
-      const vA = a[sortCol];
-      const vB = b[sortCol];
+      const vA =
+        sortCol === "proofStrength"
+          ? (a.proofValidation?.proofStrengthScore ?? 0)
+          : a[sortCol];
+      const vB =
+        sortCol === "proofStrength"
+          ? (b.proofValidation?.proofStrengthScore ?? 0)
+          : b[sortCol];
       return sortAsc ? vA - vB : vB - vA;
     });
   }, [result, armFilter, stateFilter, searchQuery, sortCol, sortAsc]);
@@ -363,6 +406,7 @@ export const DnaGeneSequencerPanel: React.FC<{
     epistaticCouplings,
     detections,
     detectionSummary,
+    geneProofOverview,
     auditTrail,
   } = result;
   const provenGenesCount = result.geneSequence.filter((g) => g.hasEmpiricalProof).length;
@@ -534,6 +578,44 @@ export const DnaGeneSequencerPanel: React.FC<{
             );
           })}
         </div>
+
+        {/* Bilan Validation par Preuves & Alertes par Gène */}
+        {geneProofOverview && (
+          <div className="pt-4 border-t border-slate-800 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs font-mono tabular-nums">
+              <span className="text-slate-400 font-sans font-medium">Preuves par gène :</span>
+              <span className="text-emerald-400">
+                ● {geneProofOverview.validatedWyCount} Validé(s) WY
+              </span>
+              <span className="text-cyan-400">
+                ◆ {geneProofOverview.emergingFdrCount} Émergent(s) FDR
+              </span>
+              <span className="text-slate-300">
+                · {geneProofOverview.neutralH0Count} Neutre(s) H0
+              </span>
+              <span className="text-amber-400">
+                ▲ {geneProofOverview.underperformingCount} Sous H0
+              </span>
+              <span className="text-slate-400">
+                Force moyenne : <strong className="text-white">{geneProofOverview.meanProofStrengthScore.toFixed(1)}%</strong>
+              </span>
+            </div>
+
+            {geneProofOverview.flaggedGenesCount > 0 && (
+              <button
+                onClick={() => {
+                  setStateFilter("FLAGGED");
+                  if (geneProofOverview.flaggedGeneKeys[0]) {
+                    setSelectedGeneKey(geneProofOverview.flaggedGeneKeys[0]);
+                  }
+                }}
+                className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                ▲ Inspecter {geneProofOverview.flaggedGenesCount} gène(s) sous alerte
+              </button>
+            )}
+          </div>
+        )}
       </section>
 
       {/* Ruban Chromosomique Ordonné + Répartition des 4 Bras */}
@@ -599,6 +681,11 @@ export const DnaGeneSequencerPanel: React.FC<{
           {result.geneSequence.map((node) => {
             const isSelected = selectedGeneKey === node.key;
             const exp = EXPRESSION_LABELS[node.expressionState];
+            const proofMeta = node.proofValidation
+              ? PROOF_STATUS_META[node.proofValidation.status]
+              : null;
+            const isFlagged = node.geneMaxSeverityScore >= 0.25;
+            const sevMeta = DETECTION_SEVERITY_META[node.geneIntegrityStatus || "NOMINAL"];
             return (
               <button
                 key={node.key}
@@ -620,8 +707,20 @@ export const DnaGeneSequencerPanel: React.FC<{
                 </div>
                 <div className="mt-1.5 flex items-center justify-between text-[11px] font-mono tabular-nums">
                   <span className="text-slate-200">{(node.optimizedWeight * 100).toFixed(2)}%</span>
-                  <span className={exp.toneClass} title={exp.label}>
-                    {exp.glyph}
+                  <span className="flex items-center gap-1.5">
+                    {isFlagged && (
+                      <span className={sevMeta.toneClass} title={`Alerte locus : ${sevMeta.label}`}>
+                        {sevMeta.glyph}
+                      </span>
+                    )}
+                    {proofMeta && (
+                      <span className={proofMeta.toneClass} title={proofMeta.label}>
+                        {node.proofValidation.proofStrengthScore.toFixed(0)}%
+                      </span>
+                    )}
+                    <span className={exp.toneClass} title={exp.label}>
+                      {exp.glyph}
+                    </span>
                   </span>
                 </div>
                 <div className={`mt-2 h-1 rounded-full ${ARM_STRIPE_COLORS[node.chromosomalArm]} opacity-75`} />
@@ -632,7 +731,7 @@ export const DnaGeneSequencerPanel: React.FC<{
 
         {/* Inspecteur de Locus sélectionné */}
         {selectedGeneNode && (
-          <div className="p-4 bg-slate-950/80 border border-cyan-500/40 rounded-xl space-y-3">
+          <div className="p-4 bg-slate-950/80 border border-cyan-500/40 rounded-xl space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div className="space-y-0.5">
                 <div className="text-xs font-mono text-cyan-400">
@@ -646,7 +745,7 @@ export const DnaGeneSequencerPanel: React.FC<{
                 onClick={() => setSelectedGeneKey(null)}
                 className="text-xs text-slate-400 hover:text-white self-start sm:self-auto cursor-pointer"
               >
-                Fermer l'inspection
+                Fermer l&apos;inspection
               </button>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">{selectedGeneNode.rationale}</p>
@@ -672,6 +771,87 @@ export const DnaGeneSequencerPanel: React.FC<{
                 <span className="text-slate-100">{(selectedGeneNode.stabilityScore * 100).toFixed(1)}%</span>
               </div>
             </div>
+
+            {/* Validation par Preuves & Détections du Gène */}
+            {selectedGeneNode.proofValidation && (
+              <div className="pt-3 border-t border-slate-800 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                    <ShieldCheck size={14} className={PROOF_STATUS_META[selectedGeneNode.proofValidation.status].toneClass} />
+                    Validation par Preuves Empiriques &amp; Sondes du Gène
+                  </div>
+                  <span className={`text-xs font-mono font-semibold ${PROOF_STATUS_META[selectedGeneNode.proofValidation.status].toneClass}`}>
+                    {PROOF_STATUS_META[selectedGeneNode.proofValidation.status].glyph}{" "}
+                    {PROOF_STATUS_META[selectedGeneNode.proofValidation.status].label} · Force{" "}
+                    {selectedGeneNode.proofValidation.proofStrengthScore.toFixed(1)}%
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 font-mono leading-relaxed">
+                  {selectedGeneNode.proofValidation.summary}
+                </p>
+                <div className="grid grid-cols-2 sm:grid-cols-6 gap-3 text-xs font-mono tabular-nums">
+                  <div>
+                    <span className="text-slate-400 block">AUC Mann-Whitney</span>
+                    <span className="text-slate-100">{(selectedGeneNode.proofValidation.aucMean * 100).toFixed(2)}%</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Lift vs H0</span>
+                    <span className={selectedGeneNode.proofValidation.liftRatio >= 1 ? "text-emerald-400" : "text-amber-400"}>
+                      ×{selectedGeneNode.proofValidation.liftRatio.toFixed(2)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">p-value / BH FDR</span>
+                    <span className="text-slate-100">
+                      {selectedGeneNode.proofValidation.pValue.toFixed(3)} / {selectedGeneNode.proofValidation.bhQValue.toFixed(3)}
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">WY max-T q</span>
+                    <span className="text-slate-100">{selectedGeneNode.proofValidation.wyQValue.toFixed(3)}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">Alignement Poids</span>
+                    <span className={selectedGeneNode.proofValidation.weightProofAlignment >= 0 ? "text-cyan-300" : "text-amber-400"}>
+                      {(selectedGeneNode.proofValidation.weightProofAlignment * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                  <div>
+                    <span className="text-slate-400 block">James-Stein B</span>
+                    <span className="text-slate-100">{(selectedGeneNode.proofValidation.shrinkageFactor * 100).toFixed(1)}%</span>
+                  </div>
+                </div>
+
+                {selectedGeneNode.geneDetections.length > 0 && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-1">
+                    {selectedGeneNode.geneDetections.map((gd) => {
+                      const sev = DETECTION_SEVERITY_META[gd.severity];
+                      return (
+                        <div
+                          key={gd.id}
+                          className="p-3 bg-slate-900/70 border border-slate-800 rounded-lg space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-slate-100">{gd.title}</span>
+                            <span className={`font-mono font-semibold tabular-nums ${sev.toneClass}`}>
+                              {sev.glyph} {(gd.severityScore * 100).toFixed(0)}%
+                            </span>
+                          </div>
+                          <div className="w-full h-1 bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full ${sev.barClass}`}
+                              style={{ width: `${Math.min(100, Math.max(2, gd.severityScore * 100))}%` }}
+                            />
+                          </div>
+                          <p className="text-[11px] text-slate-300 font-mono leading-relaxed">{gd.detail}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {selectedGeneCouplings.length > 0 && (
               <div className="pt-2 border-t border-slate-800 space-y-1.5">
                 <div className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
@@ -769,6 +949,7 @@ export const DnaGeneSequencerPanel: React.FC<{
                   { id: "DOMINANT", label: "Dominants" },
                   { id: "CO_EXPRESSIVE", label: "Co-expressifs" },
                   { id: "REPRESSED", label: "Réprimés" },
+                  { id: "FLAGGED", label: "Sous alerte" },
                 ] as const
               ).map((opt) => (
                 <button
@@ -841,10 +1022,10 @@ export const DnaGeneSequencerPanel: React.FC<{
                 <th className="py-3 px-3 text-right">Épistasie</th>
                 <th className="py-3 px-3 text-right">
                   <button
-                    onClick={() => handleSort("proofZScore")}
+                    onClick={() => handleSort("proofStrength")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Preuve WY max-T <ArrowUpDown size={11} />
+                    Preuve &amp; Sonde Gène <ArrowUpDown size={11} />
                   </button>
                 </th>
               </tr>
@@ -926,17 +1107,26 @@ export const DnaGeneSequencerPanel: React.FC<{
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                       {(() => {
+                        const pv = node.proofValidation;
+                        const meta = pv ? PROOF_STATUS_META[pv.status] : null;
+                        const sevMeta = DETECTION_SEVERITY_META[node.geneIntegrityStatus || "NOMINAL"];
+                        const isFlagged = node.geneMaxSeverityScore >= 0.25;
                         const credPct = (node.ebCredibility ?? (node.hasEmpiricalProof ? 1 : 0)) * 100;
-                        const tone =
-                          credPct >= 50
-                            ? "text-emerald-400 font-semibold"
-                            : credPct > 0
-                              ? "text-cyan-400"
-                              : "text-slate-500";
                         return (
-                          <span className={tone}>
-                            EB {credPct.toFixed(0)}% · Z={node.proofZScore.toFixed(2)} (q={node.qValue.toFixed(3)})
-                          </span>
+                          <div className="space-y-0.5">
+                            <div className={meta ? meta.toneClass : "text-slate-400"}>
+                              {meta ? `${meta.glyph} ${meta.label}` : "EB"} ·{" "}
+                              {pv ? `${pv.proofStrengthScore.toFixed(0)}%` : `${credPct.toFixed(0)}%`}
+                              {isFlagged && (
+                                <span className={`ml-2 ${sevMeta.toneClass}`} title={node.geneDetections[0]?.title}>
+                                  [{sevMeta.glyph} {sevMeta.label}]
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400">
+                              AUC {((pv?.aucMean ?? 0.5) * 100).toFixed(1)}% · Z={node.proofZScore.toFixed(2)} · q={node.qValue.toFixed(3)}
+                            </div>
+                          </div>
                         );
                       })()}
                     </td>

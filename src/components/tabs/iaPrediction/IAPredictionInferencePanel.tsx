@@ -830,6 +830,27 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                     </div>
                   )}
 
+                  {prediction.epigenomeSummary.geneProofOverview && (
+                    <div className="pt-2 border-t border-slate-800/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                      <span className="text-slate-300">
+                        Preuves Gènes : ● {prediction.epigenomeSummary.geneProofOverview.validatedWyCount} WY · ◆{" "}
+                        {prediction.epigenomeSummary.geneProofOverview.emergingFdrCount} FDR · Force moy.{" "}
+                        {prediction.epigenomeSummary.geneProofOverview.meanProofStrengthScore.toFixed(1)}%
+                      </span>
+                      <span
+                        className={
+                          prediction.epigenomeSummary.geneProofOverview.flaggedGenesCount > 0
+                            ? "text-amber-300"
+                            : "text-emerald-400"
+                        }
+                      >
+                        {prediction.epigenomeSummary.geneProofOverview.flaggedGenesCount > 0
+                          ? `▲ ${prediction.epigenomeSummary.geneProofOverview.flaggedGenesCount} gène(s) sous alerte`
+                          : "● Intégrité des gènes nominale"}
+                      </span>
+                    </div>
+                  )}
+
                   {prediction.epigenomeSummary.alertCount > 0 && (
                     <div className="pt-2 border-t border-slate-800/70 space-y-1 text-[11px] font-mono">
                       {prediction.epigenomeSummary.detections

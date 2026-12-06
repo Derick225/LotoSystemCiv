@@ -244,12 +244,25 @@ export interface EpigenomePredictionSummary {
   overallHealthScore: number;
   alertCount: number;
   highestSeverity: 'NOMINAL' | 'WATCH' | 'WARNING' | 'CRITICAL';
+  geneProofOverview?: {
+    validatedWyCount: number;
+    emergingFdrCount: number;
+    underperformingCount: number;
+    meanProofStrengthScore: number;
+    flaggedGenesCount: number;
+    flaggedGeneKeys: string[];
+  };
   topGenes: Array<{
     key: string;
     label: string;
     weightPct: number;
     expressionState: string;
     ebCredPct: number;
+    proofStatus?: 'VALIDATED_WY' | 'EMERGING_FDR' | 'NEUTRAL_H0' | 'UNDERPERFORMING' | 'EXCLUDED_NO_DATA';
+    proofStrengthScore?: number;
+    aucMean?: number;
+    integrityStatus?: 'NOMINAL' | 'WATCH' | 'WARNING' | 'CRITICAL';
+    topAlertTitle?: string;
   }>;
   topCodons: Array<{
     id: string;

@@ -4,7 +4,7 @@ import { packHistory } from '../workers/zeroCopy';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { get, set } from 'idb-keyval';
 import { logger } from '../../utils/logger';
-import { drawHasMachineNumbers, getMirrorNumber, getComplement90, getDrawNetworkId, normalizeDrawName } from '../../constants';
+import { drawHasMachineNumbers, getMirrorNumber, getComplement90, getDrawNetworkId, getDrawFullTimestamp, normalizeDrawName } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { algorithmRegistry, type AlgorithmContext } from './algorithmRegistry';
 import { calculateStatisticalBounds } from '../mathService';
@@ -498,6 +498,7 @@ export const evaluateAlgoEmpiricalProof = (
 
     const bounds = calculateStatisticalBounds(subHistory);
 
+    const actualDrawTs = getDrawFullTimestamp(sample[t].date, drawName);
     const stepContext: AlgorithmContext = {
       features: {
         freqMap: subFreq,
@@ -523,6 +524,7 @@ export const evaluateAlgoEmpiricalProof = (
       statisticalBounds: bounds,
       deterministicSeed: (t * 2654435761 + subT) >>> 0,
       drawName,
+      causalCutoffTs: actualDrawTs > 0 ? actualDrawTs : undefined,
       pluginCache: {},
     };
 

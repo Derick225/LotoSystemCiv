@@ -9,10 +9,13 @@ import {
   getInterDrawFamiliesForDraw,
   getPrimaryInterDrawFamily,
   getDrawNetworkId,
+  areDrawsInSameNetwork,
+  getDrawFullTimestamp,
   normalizeDrawName,
   THEORETICAL_CARRYOVER_RATE_PERCENT,
   THEORETICAL_CARRYOVER_PROB
 } from '../../../constants';
+import { purifyHistoryForDraw } from '../../../utils/arrayUtils';
 import {
   alignConsecutiveDrawHistories,
   getComplement90,
@@ -136,11 +139,23 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
       return;
     }
 
+    const canonicalNetworkId = getDrawNetworkId(drawName);
+    if (!canonicalNetworkId) {
+      ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
+      return;
+    }
+
     const forcedFamilyId = (ctx as any).forcedFamilyId as InterDrawFamilyId | undefined;
+    const requestedFamily = forcedFamilyId ? INTER_DRAW_FAMILIES[forcedFamilyId] : undefined;
+    const requestedIsValidForDraw = Boolean(
+      requestedFamily &&
+        requestedFamily.drawNames.some((d) => normalizeDrawName(d) === normalizeDrawName(drawName))
+    );
     const families = getInterDrawFamiliesForDraw(drawName);
-    const family = forcedFamilyId
-      ? INTER_DRAW_FAMILIES[forcedFamilyId] || getPrimaryInterDrawFamily(drawName)
-      : (families.length > 0 ? families[0] : getPrimaryInterDrawFamily(drawName));
+    const family = requestedIsValidForDraw
+      ? requestedFamily!
+      : INTER_DRAW_NETWORKS[canonicalNetworkId] ||
+        (families.length > 0 ? families[0] : getPrimaryInterDrawFamily(drawName));
 
     if (!family) {
       ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
@@ -153,20 +168,39 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
       return;
     }
 
-    // Clé de cache canonique conforme à la directive d'isolation stricte des familles.
+    // Clé de cache canonique conforme à la directive d'isolation stricte des réseaux.
     // Utilise un sous-secteur 'plugin' pour ne jamais écraser ni entrer en collision
     // avec le rapport complet InterDrawReport généré par interDrawService.
-    const canonicalCacheKey = globalCache.getInterDrawKey(family.id, normalizeDrawName(drawName), 'plugin');
+    const canonicalCacheKey = globalCache.getInterDrawKey(canonicalNetworkId, normalizeDrawName(drawName), 'plugin');
 
-    // 1. Récupération de l'historique réel du prédécesseur direct au sein de la famille étanche (Zéro faux tirage)
+    const isolateNetworkCache = Boolean((ctx as any).isolateNetworkCache);
+    const causalCutoffTs = Number((ctx as any).causalCutoffTs);
+    const hasCausalCutoff = Number.isFinite(causalCutoffTs) && causalCutoffTs > 0;
+
+    // 1. Récupération de l'historique réel du prédécesseur direct au sein du réseau étanche (Zéro faux tirage)
     const predName = relation.predecessor.name;
+    if (!areDrawsInSameNetwork(drawName, predName)) {
+      ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
+      return;
+    }
     const predHistoryKey = globalCache.generateKey('history', predName);
-    const cachedPred = globalCache.getSync<any[]>(predHistoryKey, predName);
-    const predHistory = (cachedPred && cachedPred.length > 0)
-      ? cachedPred.filter((d: any) => !d.id?.startsWith('deterministic-'))
-      : [];
+    const cachedPred = isolateNetworkCache ? [] : globalCache.getSync<any[]>(predHistoryKey, predName);
+    let predHistory = purifyHistoryForDraw(
+      predName,
+      (cachedPred && cachedPred.length > 0 ? cachedPred : []).filter(
+        (d: any) => !d?.id?.startsWith?.('deterministic-')
+      )
+    );
+    if (hasCausalCutoff) {
+      predHistory = predHistory.filter(
+        (d: any) => getDrawFullTimestamp(d.date, d.drawName || predName) < causalCutoffTs
+      );
+    }
 
-    const targetHistory = (ctx.history || []).filter((d: any) => !d.id?.startsWith('deterministic-'));
+    const targetHistory = purifyHistoryForDraw(
+      drawName,
+      (ctx.history || []).filter((d: any) => !d?.id?.startsWith?.('deterministic-'))
+    );
     if (targetHistory.length === 0 || predHistory.length === 0) {
       ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
       return;
@@ -458,22 +492,28 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
     // 3d. Intégration continue du graphe complet all-to-all du réseau fermé (AGENTS.md)
     // Tous les tirages du même réseau étanche alimentent continûment la prédiction via leurs poids de couplage
     const evidenceNetwork = new Float64Array(N + 1);
-    const targetNetId = (family.id === 'hebdomadaire' || family.id === 'quotidien')
-      ? family.id
-      : (getDrawNetworkId(drawName) || 'quotidien');
+    const targetNetId: InterDrawNetworkId = canonicalNetworkId;
     const networkDrawNames = INTER_DRAW_NETWORKS[targetNetId]?.drawNames || [];
     const networkPairCount = Math.max(2, networkDrawNames.length * (networkDrawNames.length - 1));
 
     for (const otherDrawName of networkDrawNames) {
       if (normalizeDrawName(otherDrawName) === normalizeDrawName(drawName)) continue;
       if (normalizeDrawName(otherDrawName) === normalizeDrawName(predName)) continue;
+      if (!areDrawsInSameNetwork(drawName, otherDrawName)) continue;
 
       const sHistKey = globalCache.generateKey('history', otherDrawName);
-      let sHist = (globalCache.getSync<any[]>(sHistKey, otherDrawName) || []).filter(
-        (d: any) => !d?.id?.startsWith?.('deterministic-')
-      );
-      if (sHist.length === 0) {
-        sHist = globalCache.getSync<any[]>(sHistKey, otherDrawName) || [];
+      let sHist = isolateNetworkCache
+        ? []
+        : purifyHistoryForDraw(
+            otherDrawName,
+            (globalCache.getSync<any[]>(sHistKey, otherDrawName) || []).filter(
+              (d: any) => !d?.id?.startsWith?.('deterministic-')
+            )
+          );
+      if (hasCausalCutoff && sHist.length > 0) {
+        sHist = sHist.filter(
+          (d: any) => getDrawFullTimestamp(d.date, d.drawName || otherDrawName) < causalCutoffTs
+        );
       }
       if (sHist.length === 0) continue;
 

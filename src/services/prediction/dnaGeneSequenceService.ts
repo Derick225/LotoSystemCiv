@@ -12,6 +12,7 @@ import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { parseDateSafely, parseStrictTimestampMs } from '../../utils/dateUtils';
 import {
   drawHasMachineNumbers,
+  getDrawFullTimestamp,
   getDrawNetworkId,
   INTER_DRAW_NETWORKS,
   normalizeDrawName,
@@ -81,6 +82,56 @@ export type GeneExpressionState =
   | 'REPRESSED'
   | 'SILENCED';
 
+export type DnaGeneProofStatus =
+  | 'VALIDATED_WY'
+  | 'EMERGING_FDR'
+  | 'NEUTRAL_H0'
+  | 'UNDERPERFORMING'
+  | 'EXCLUDED_NO_DATA';
+
+export interface DnaGeneProofValidation {
+  status: DnaGeneProofStatus;
+  proofStrengthScore: number; // [0, 100] continu
+  empiricalHitRate: number;
+  baselineRate: number;
+  liftRatio: number;
+  aucMean: number;
+  pValue: number;
+  bhQValue: number;
+  wyQValue: number;
+  ebCredibility: number;
+  shrinkageFactor: number;
+  weightProofAlignment: number; // [-1, +1] alignement poids synthétisé vs preuve empirique
+  summary: string;
+}
+
+export type DnaGeneDetectionType =
+  | 'OVERWEIGHT_UNPROVEN'
+  | 'HIGH_ANTAGONISM_BURDEN'
+  | 'GENERATIONAL_INSTABILITY'
+  | 'SIGNAL_UNDERUTILIZED';
+
+export interface DnaGeneDetection {
+  id: string;
+  type: DnaGeneDetectionType;
+  title: string;
+  severity: EpigenomeDetectionSeverity;
+  severityScore: number; // [0, 1] continu
+  detail: string;
+  recommendedAction: string;
+}
+
+export interface DnaGeneProofOverview {
+  validatedWyCount: number;
+  emergingFdrCount: number;
+  neutralH0Count: number;
+  underperformingCount: number;
+  excludedCount: number;
+  meanProofStrengthScore: number; // [0, 100] sur les gènes actifs
+  flaggedGenesCount: number;
+  flaggedGeneKeys: AlgoKey[];
+}
+
 export interface DnaGeneNode {
   rank: number;
   previousRank: number;
@@ -105,6 +156,10 @@ export interface DnaGeneNode {
   hasEmpiricalProof: boolean;
   expressionState: GeneExpressionState;
   rationale: string;
+  proofValidation: DnaGeneProofValidation;
+  geneDetections: DnaGeneDetection[];
+  geneIntegrityStatus: EpigenomeDetectionSeverity;
+  geneMaxSeverityScore: number;
 }
 
 export interface EpistaticCoupling {
@@ -225,6 +280,7 @@ export interface DnaGeneSynthesisResult {
   sequenceMetrics: DnaGeneSequenceMetrics;
   detections: EpigenomeDetection[];
   detectionSummary: EpigenomeDetectionSummary;
+  geneProofOverview: DnaGeneProofOverview;
   initialWeights: AlgoWeights;
   optimizedWeights: AlgoWeights;
   auditTrail: string[];
@@ -1196,6 +1252,32 @@ export function synthesizeDnaGeneSequenceAndWeights(
   const dominantZGate = zCutoff / Math.SQRT2;
   const signalExprScale = 1.0 / Math.sqrt(activeCount);
   const topCodonRankLimit = Math.max(3, Math.round(Math.sqrt(activeCount)));
+  const p0Gene = 5.0 / 90.0;
+  const uniformGeneWeight = 1.0 / Math.max(1, activeCount);
+
+  // Charge d'antagonisme épistasique par gène issue de la matrice complète K×K
+  const geneAntagonismByKey: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
+  const geneAntagPartnerCountByKey: Record<AlgoKey, number> = {} as Record<AlgoKey, number>;
+  validKeys.forEach((kA, idxA) => {
+    let mass = 0;
+    let partners = 0;
+    const wA = optimizedWeights[kA] ?? 0;
+    if (!forcedZeroKeys.has(kA) && wA > 0) {
+      validKeys.forEach((kB, idxB) => {
+        if (idxA === idxB || forcedZeroKeys.has(kB)) return;
+        const wB = optimizedWeights[kB] ?? 0;
+        const eVal = epistaticMatrix[idxA][idxB];
+        if (eVal < 0 && wB > 0) {
+          mass += Math.abs(eVal) * Math.sqrt(wA * wB) * activeCount;
+          if (eVal <= -epiClassThreshold) {
+            partners++;
+          }
+        }
+      });
+    }
+    geneAntagonismByKey[kA] = mass;
+    geneAntagPartnerCountByKey[kA] = partners;
+  });
 
   const geneSequence: DnaGeneNode[] = optimizedSequenceOrder.map((k, idx) => {
     const rank = idx + 1;
@@ -1206,11 +1288,17 @@ export function synthesizeDnaGeneSequenceAndWeights(
     const candW = candidateWeights[k] ?? initW;
     const proof = proofMap[k];
     const proofZScore = proof?.proofScore ?? 0;
+    const rankZScore = proof?.rankZScore ?? proofZScore;
     const qValue = proof?.qValue ?? 1.0;
+    const bhQValue = proof?.bhQValue ?? 1.0;
+    const pValue = proof?.pValue ?? 1.0;
+    const aucMean = proof?.aucMean ?? 0.5;
+    const shrinkageFactor = proof?.ebShrinkageFactor ?? 0;
     const ebCredibility = computeEmpiricalBayesProofCredibility(proof);
     const hasEmpiricalProof = Boolean(proof && proof.hasProof && proof.proofScore > 0);
     const pmSignal = postMortemSignalByGene[k];
     const epSyn = epistaticSynergyByGene[k];
+    const stabilityScore = geneStability[k] ?? 1.0;
 
     let expressionState: GeneExpressionState = 'HOMEOSTATIC';
     if (forcedZeroKeys.has(k) || optW <= 1e-6) {
@@ -1238,6 +1326,168 @@ export function synthesizeDnaGeneSequenceAndWeights(
       rationale = `Maintenu en co-expression épistasique (+${(epSyn * 100).toFixed(1)}% synergie partenaire).`;
     }
 
+    // Validation par Preuves Empiriques du gène (Mann-Whitney AUC, Westfall-Young max-T, BH FDR, James-Stein EB)
+    const isExcludedGene = forcedZeroKeys.has(k) || optW <= 1e-6;
+    const baselineRate = proof?.baselineRate && proof.baselineRate > 0 ? proof.baselineRate : p0Gene;
+    const empiricalHitRate = isExcludedGene
+      ? 0
+      : (proof?.empiricalHitRate ?? baselineRate);
+    const liftRatio = baselineRate > 0 ? empiricalHitRate / baselineRate : 1.0;
+
+    const zPositive = Math.max(0, Math.tanh(Math.max(0, rankZScore) * Math.SQRT1_2));
+    const bestAdjQ = Math.min(qValue, bhQValue);
+    const qSurvival = Math.pow(Math.max(0, 1.0 - Math.max(0, Math.min(1, bestAdjQ))), 90.0 / 5.0);
+    const aucSeparation = Math.max(0, Math.tanh(Math.max(0, aucMean - 0.5) * (90.0 / 5.0)));
+    const proofConf = Math.max(0, Math.min(1, proof?.confidence ?? 0));
+    const proofStrengthScore = isExcludedGene
+      ? 0
+      : parseFloat(
+          Math.max(
+            0,
+            Math.min(
+              100,
+              100.0 * ((ebCredibility + zPositive * qSurvival + aucSeparation * proofConf) / 3.0)
+            )
+          ).toFixed(1)
+        );
+
+    const proofPolarity = isExcludedGene ? 0 : Math.tanh(rankZScore * Math.SQRT1_2);
+    const weightTilt = isExcludedGene
+      ? 0
+      : Math.tanh((optW - uniformGeneWeight) / Math.max(1e-6, uniformGeneWeight));
+    const weightProofAlignment = isExcludedGene
+      ? 1.0
+      : parseFloat(Math.max(-1, Math.min(1, 1.0 - Math.abs(weightTilt - proofPolarity))).toFixed(4));
+
+    let proofStatus: DnaGeneProofStatus = 'NEUTRAL_H0';
+    if (isExcludedGene) {
+      proofStatus = 'EXCLUDED_NO_DATA';
+    } else if (hasEmpiricalProof) {
+      proofStatus = 'VALIDATED_WY';
+    } else if (
+      rankZScore > 0 &&
+      (bhQValue <= p0Gene || pValue <= p0Gene || ebCredibility >= p0Gene)
+    ) {
+      proofStatus = 'EMERGING_FDR';
+    } else if (
+      rankZScore < 0 &&
+      (pValue >= 1.0 - p0Gene || (aucMean < 0.5 - p0Gene * 0.5 && rankZScore < -Math.SQRT1_2))
+    ) {
+      proofStatus = 'UNDERPERFORMING';
+    }
+
+    let proofSummary = `Compatible H0 (AUC ${(aucMean * 100).toFixed(2)}%, Z=${rankZScore.toFixed(2)}, q_WY=${qValue.toFixed(3)}, alignement ${(weightProofAlignment * 100).toFixed(0)}%).`;
+    if (proofStatus === 'EXCLUDED_NO_DATA') {
+      proofSummary = `Exclu ou neutralisé (absence de données machine ou canal retiré).`;
+    } else if (proofStatus === 'VALIDATED_WY') {
+      proofSummary = `Validé Westfall-Young max-T (q=${qValue.toFixed(3)}, AUC ${(aucMean * 100).toFixed(2)}%, Lift ×${liftRatio.toFixed(2)}, EB ${(ebCredibility * 100).toFixed(1)}%).`;
+    } else if (proofStatus === 'EMERGING_FDR') {
+      proofSummary = `Signal émergent FDR (p=${pValue.toFixed(3)}, BH q=${bhQValue.toFixed(3)}, AUC ${(aucMean * 100).toFixed(2)}%, Lift ×${liftRatio.toFixed(2)}).`;
+    } else if (proofStatus === 'UNDERPERFORMING') {
+      proofSummary = `Sous-performance empirique vs H0 (AUC ${(aucMean * 100).toFixed(2)}%, Z=${rankZScore.toFixed(2)}, Lift ×${liftRatio.toFixed(2)}).`;
+    }
+
+    const proofValidation: DnaGeneProofValidation = {
+      status: proofStatus,
+      proofStrengthScore,
+      empiricalHitRate: parseFloat(empiricalHitRate.toFixed(4)),
+      baselineRate: parseFloat(baselineRate.toFixed(4)),
+      liftRatio: parseFloat(liftRatio.toFixed(3)),
+      aucMean: parseFloat(aucMean.toFixed(5)),
+      pValue: parseFloat(pValue.toFixed(5)),
+      bhQValue: parseFloat(bhQValue.toFixed(5)),
+      wyQValue: parseFloat(qValue.toFixed(5)),
+      ebCredibility: parseFloat(ebCredibility.toFixed(4)),
+      shrinkageFactor: parseFloat(shrinkageFactor.toFixed(4)),
+      weightProofAlignment,
+      summary: proofSummary,
+    };
+
+    // Suite des 4 détecteurs continus par gène (0 nombre magique)
+    const geneDetections: DnaGeneDetection[] = [];
+    if (!isExcludedGene) {
+      const excessShare = Math.max(0, (optW - uniformGeneWeight) / Math.max(1e-6, uniformGeneWeight));
+      const negPenalty = rankZScore < 0 ? 1.0 + Math.tanh(-rankZScore * Math.SQRT1_2) : 1.0;
+      const sevOverweight = parseFloat(
+        Math.min(1, Math.tanh(excessShare * (1.0 - ebCredibility) * negPenalty)).toFixed(4)
+      );
+      geneDetections.push({
+        id: `det_${k}_overweight_unproven`,
+        type: 'OVERWEIGHT_UNPROVEN',
+        title: 'Surpondération Sans Preuve WY',
+        severity: classifyEpigenomeSeverity(sevOverweight),
+        severityScore: sevOverweight,
+        detail: `Poids ${(optW * 100).toFixed(2)}% vs neutre ${(uniformGeneWeight * 100).toFixed(2)}% · EB ${(ebCredibility * 100).toFixed(1)}% · Z=${rankZScore.toFixed(2)}.`,
+        recommendedAction:
+          sevOverweight >= 0.25
+            ? 'Rétrécir vers le poids neutre via Empirical-Bayes tant que Westfall-Young max-T reste muet.'
+            : 'Poids cohérent avec le niveau de preuve empirique du gène.',
+      });
+
+      const geneAntagMass = geneAntagonismByKey[k] ?? 0;
+      const antagPartners = geneAntagPartnerCountByKey[k] ?? 0;
+      const sevAntag = parseFloat(Math.min(1, Math.tanh(geneAntagMass * Math.SQRT2)).toFixed(4));
+      geneDetections.push({
+        id: `det_${k}_high_antagonism`,
+        type: 'HIGH_ANTAGONISM_BURDEN',
+        title: 'Charge d’Antagonisme Épistasique',
+        severity: classifyEpigenomeSeverity(sevAntag),
+        severityScore: sevAntag,
+        detail: `Masse antagoniste=${geneAntagMass.toFixed(3)} sur ${antagPartners} paire(s) redondante(s) FDR · synergie nette ${(epSyn * 100).toFixed(1)}%.`,
+        recommendedAction:
+          sevAntag >= 0.25
+            ? 'Laisser la pénalité quadratique bilinéaire isoler les partenaires redondants.'
+            : 'Aucune interférence antagoniste significative sur ce locus.',
+      });
+
+      const relRankJump = Math.abs(rankShift) / Math.max(1, activeCount - 1);
+      const relWeightJump = Math.abs(optW - initW) / Math.max(1e-6, uniformGeneWeight);
+      const sevInstability = parseFloat(
+        Math.min(
+          1,
+          Math.tanh((1.0 - stabilityScore) * Math.SQRT2 + relRankJump * (1.0 + relWeightJump) * 0.5)
+        ).toFixed(4)
+      );
+      geneDetections.push({
+        id: `det_${k}_generational_instability`,
+        type: 'GENERATIONAL_INSTABILITY',
+        title: 'Instabilité Générationnelle & Rang',
+        severity: classifyEpigenomeSeverity(sevInstability),
+        severityScore: sevInstability,
+        detail: `Stabilité lignée ${(stabilityScore * 100).toFixed(1)}% · Δrang=${rankShift >= 0 ? `+${rankShift}` : rankShift} · Δpoids ${((optW - initW) * 100).toFixed(2)}%.`,
+        recommendedAction:
+          sevInstability >= 0.25
+            ? 'Vérifier la tenue OOS walk-forward avant d’amplifier davantage ce saut hiérarchique.'
+            : 'Trajectoire inter-générationnelle et rang chromosomique stables.',
+      });
+
+      const deficitShare = Math.max(0, (uniformGeneWeight - optW) / Math.max(1e-6, uniformGeneWeight));
+      const positiveEvidence = Math.max(
+        ebCredibility,
+        Math.max(0, pmSignal) * Math.max(0, Math.tanh(Math.max(0, rankZScore) * Math.SQRT1_2))
+      );
+      const sevUnderutilized = parseFloat(
+        Math.min(1, Math.tanh(deficitShare * positiveEvidence * Math.SQRT2)).toFixed(4)
+      );
+      geneDetections.push({
+        id: `det_${k}_signal_underutilized`,
+        type: 'SIGNAL_UNDERUTILIZED',
+        title: 'Signal Prouvé Sous-Utilisé',
+        severity: classifyEpigenomeSeverity(sevUnderutilized),
+        severityScore: sevUnderutilized,
+        detail: `Déficit vs neutre ${(deficitShare * 100).toFixed(1)}% malgré preuve EB ${(ebCredibility * 100).toFixed(1)}% / signal PM ${(pmSignal * 100).toFixed(1)}%.`,
+        recommendedAction:
+          sevUnderutilized >= 0.25
+            ? 'Relâcher l’amortissement si la cohérence épistasique et l’audit OOS confirment le gain.'
+            : 'Exploitation du signal proportionnelle à sa crédibilité.',
+      });
+
+      geneDetections.sort((a, b) => b.severityScore - a.severityScore);
+    }
+
+    const geneMaxSeverityScore = geneDetections[0]?.severityScore ?? 0;
+    const geneIntegrityStatus = classifyEpigenomeSeverity(geneMaxSeverityScore);
+
     return {
       rank,
       previousRank,
@@ -1255,13 +1505,17 @@ export function synthesizeDnaGeneSequenceAndWeights(
       genomicComponent: parseFloat(genomicCompByGene[k].toFixed(4)),
       driftComponent: parseFloat(driftCompByGene[k].toFixed(4)),
       epistaticSynergy: parseFloat(epSyn.toFixed(4)),
-      stabilityScore: parseFloat((geneStability[k] ?? 1.0).toFixed(4)),
+      stabilityScore: parseFloat(stabilityScore.toFixed(4)),
       proofZScore: parseFloat(proofZScore.toFixed(3)),
       qValue: parseFloat(qValue.toFixed(5)),
       ebCredibility: parseFloat(ebCredibility.toFixed(4)),
       hasEmpiricalProof,
       expressionState,
       rationale,
+      proofValidation,
+      geneDetections,
+      geneIntegrityStatus,
+      geneMaxSeverityScore,
     };
   });
 
@@ -1579,6 +1833,32 @@ export function synthesizeDnaGeneSequenceAndWeights(
     dominantAnomalyType: maxSeverityScore >= 0.25 ? sortedBySev[0].type : null,
   };
 
+  const activeNodesForOverview = geneSequence.filter(
+    (g) => g.proofValidation.status !== 'EXCLUDED_NO_DATA'
+  );
+  const flaggedGeneNodes = [...geneSequence]
+    .filter((g) => g.geneMaxSeverityScore >= 0.25)
+    .sort((a, b) => b.geneMaxSeverityScore - a.geneMaxSeverityScore);
+
+  const geneProofOverview: DnaGeneProofOverview = {
+    validatedWyCount: geneSequence.filter((g) => g.proofValidation.status === 'VALIDATED_WY').length,
+    emergingFdrCount: geneSequence.filter((g) => g.proofValidation.status === 'EMERGING_FDR').length,
+    neutralH0Count: geneSequence.filter((g) => g.proofValidation.status === 'NEUTRAL_H0').length,
+    underperformingCount: geneSequence.filter((g) => g.proofValidation.status === 'UNDERPERFORMING').length,
+    excludedCount: geneSequence.filter((g) => g.proofValidation.status === 'EXCLUDED_NO_DATA').length,
+    meanProofStrengthScore:
+      activeNodesForOverview.length > 0
+        ? parseFloat(
+            (
+              activeNodesForOverview.reduce((s, g) => s + g.proofValidation.proofStrengthScore, 0) /
+              activeNodesForOverview.length
+            ).toFixed(1)
+          )
+        : 0,
+    flaggedGenesCount: flaggedGeneNodes.length,
+    flaggedGeneKeys: flaggedGeneNodes.map((g) => g.key),
+  };
+
   const deterministicComputedAt =
     Number.isFinite(causalCutoff) && causalCutoff > 0
       ? new Date(causalCutoff).toISOString()
@@ -1588,6 +1868,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
     `Séquençage Génomique EpiGenome-SQ exécuté sur ${drawName} (${pureHistory.length} tirages, H=${bounds.hurstExponent.toFixed(3)}, S=${normalizedEntropy.toFixed(3)}).`,
     `Sources fusionnées : ${usableForensics.length} rapport(s) post-mortem, ${combinedAutopsies.length} autopsie(s) fermée(s), ${genomicEvaluatedCount} gènes d'audit génomique, ${cleanLineage.length} génération(s) ADN.`,
     `Séquence chromosomique : ${sequenceSignature} (Décalage Kendall-Tau=${(kendallTauShiftVsActive * 100).toFixed(1)}%, Diversité Shannon=${(shannonWeightDiversity * 100).toFixed(1)}%, N_eff=${effectiveActiveGenes.toFixed(1)}/${activeCount}).`,
+    `Validation par preuves des gènes : ${geneProofOverview.validatedWyCount} WY, ${geneProofOverview.emergingFdrCount} émergent(s) FDR, ${geneProofOverview.underperformingCount} sous H0 · score preuve moyen ${geneProofOverview.meanProofStrengthScore.toFixed(1)}% · ${geneProofOverview.flaggedGenesCount} gène(s) sous alerte.`,
     `Rétrécissement Empirical-Bayes : crédibilité moyenne ${meanEbCredPct.toFixed(1)}% (${provenCount}/${K} gène(s) WY max-T) ; ${codons.length} codon(s) épistasique(s) identifié(s).`,
     `Contrôle intégrité épigénomique : santé ${detectionSummary.overallHealthScore.toFixed(1)}% · ${detectionSummary.alertCount} alerte(s) active(s) (${detectionSummary.highestSeverity}).`,
     wasDamped
@@ -1641,6 +1922,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
     },
     detections,
     detectionSummary,
+    geneProofOverview,
     initialWeights,
     optimizedWeights,
     auditTrail,
@@ -1719,6 +2001,7 @@ export async function computeCausalJointEpistasisMatrix(
           computeAdvancedMetrics(trainHistory, drawName, {}, false, undefined),
         ]);
         const bounds = calculateStatisticalBounds(trainHistory);
+        const targetDrawTs = getDrawFullTimestamp(targetDraw.date, drawName);
         const ctx: AlgorithmContext = {
           features,
           advancedMetrics,
@@ -1728,6 +2011,7 @@ export async function computeCausalJointEpistasisMatrix(
           statisticalBounds: bounds,
           deterministicSeed: deriveSeedFromHistory(trainHistory),
           drawName,
+          causalCutoffTs: targetDrawTs > 0 ? targetDrawTs : undefined,
           pluginCache: {},
         };
 
@@ -2452,6 +2736,7 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
       computeAdvancedMetrics(trainHistory, drawName, {}, false, undefined),
     ]);
     const bounds = calculateStatisticalBounds(trainHistory);
+    const stepDrawTs = getDrawFullTimestamp(targetDraw.date, drawName);
     const context: AlgorithmContext = {
       features,
       advancedMetrics,
@@ -2461,6 +2746,7 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
       statisticalBounds: bounds,
       deterministicSeed: deriveSeedFromHistory(trainHistory),
       drawName,
+      causalCutoffTs: stepDrawTs > 0 ? stepDrawTs : undefined,
       pluginCache: {},
     };
 
