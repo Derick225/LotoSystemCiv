@@ -31,6 +31,12 @@ import { finalizePredictionPayload } from "./predictionFinalize";
 import { SHRINKAGE_CALIBRATION } from "./calibrationConstants";
 import { calculatePoissonScores, calculateBayesianScore, calculateTemporalScores, calculateDigitalRootAnalysis, calculateResistanceScores, calculateGapVelocityScores, calculateLeaderSuccession, calculateAiIntuition, calculateFractalResonance, calculateSpatialHotSpots, calculateCoOccurrenceScores, calculateAnomalyScores, calculateHawkesExcitation, calculateTopologicalLyapunov } from '../advancedMathService';
 import { calculateSpatioTemporalHawkes } from '../../utils/engine/hawkesEngine';
+import {
+  resolveLiveEpigenomeGuidance,
+  blendWeightsWithEpigenome,
+  type LiveEpigenomeGuidance,
+} from './epigenomeLiveAdapter';
+import { getModelDnaHistory, type ModelDnaRecord } from './modelDnaKnowledgeBase';
 
 const TICKET_SIZE = 5;
 
@@ -56,6 +62,8 @@ export interface PredictionRuntimeContext {
   pipelineMode?: 'full' | 'simplified' | 'degraded';
   onProgress?: (progress: number, message: string) => void;
   preloadedForensicReports?: ForensicReport[];
+  preloadedDnaLineage?: ModelDnaRecord[];
+  epigenomeGuidance?: LiveEpigenomeGuidance | null;
   contentHash: string;
 }
 
@@ -97,6 +105,7 @@ export const buildPredictionRequestContext = (
   useSpatioTemporalHawkesOverride?: boolean,
   useCloudEngineOverride?: boolean,
   predictionStrategy: PredictionStrategy = 'optimal_selection',
+  preloadedDnaLineage?: ModelDnaRecord[],
 ): PredictionRuntimeContext => {
   const history = purifyHistoryForDraw(drawName, rawHistory);
   const contentHash = hashHistoryContent(history);
@@ -124,6 +133,7 @@ export const buildPredictionRequestContext = (
     predictionStrategy,
     onProgress,
     preloadedForensicReports,
+    preloadedDnaLineage,
     contentHash,
   };
 };
@@ -322,19 +332,34 @@ export const resolvePredictionWeights = async (context: PredictionRuntimeContext
   if (!hasMachine) {
     (weights as any)[AlgoKey.MACHINE_TRANSFER] = 0.0;
   }
+  const baseNormalized = normalizeWeights(weights);
 
-  return normalizeWeights(weights);
+  // 5. Régulation causale EpiGenome-SQ (Empirical-Bayes + épistasie causale + détections d'intégrité)
+  const epiGuidance = await resolveLiveEpigenomeGuidance({
+    drawName: context.drawName,
+    history: boundedHistory,
+    baseWeights: baseNormalized,
+    preloadedForensicReports: context.preloadedForensicReports,
+    preloadedDnaLineage: context.preloadedDnaLineage,
+  });
+  context.epigenomeGuidance = epiGuidance;
+
+  return blendWeightsWithEpigenome(baseNormalized, epiGuidance, hasMachine);
 };
 
 export const computeAdvancedMetricsBundle = async (context: PredictionRuntimeContext): Promise<EnhancedMetrics> => {
   const hyperparams = await getTunedHyperparameters(context.drawName);
-  return await computeAdvancedMetrics(
+  const computed = await computeAdvancedMetrics(
     context.history.slice(0, context.validTemporalDepth),
     context.drawName,
     { hawkesDecay: hyperparams.hawkesDecay, gapVelocityWeight: hyperparams.gapVelocityWeight },
     context.useSpatioTemporalHawkes,
     context.metrics
   );
+  if (context.epigenomeGuidance?.scoringContext) {
+    computed.epigenomeContext = context.epigenomeGuidance.scoringContext;
+  }
+  return computed;
 };
 
 export const extractPredictionFeatures = async (context: PredictionRuntimeContext) => {
@@ -385,6 +410,8 @@ export const rescoreWithAdjustments = (
     anomalyDetection: (advancedMetrics.anomaly as Record<number, number> | undefined) || {},
     symbioticContext: context.symbioticContext,
     dynamicWeightModifiers: forensicAdjustments.dynamicWeightModifiers,
+    epigenomeContext:
+      advancedMetrics.epigenomeContext ?? context.epigenomeGuidance?.scoringContext ?? null,
   };
 
   const rescored = calculateScores(
@@ -478,11 +505,15 @@ export const selectPredictionNumbers = async (
   );
   
   const regimeStats = computeContinuousRegimeExcursion(boundedHistory, thermoRegime);
+  const effectiveDriftConfidencePct = Math.max(
+    structuralDrift.confidence,
+    context.epigenomeGuidance?.epigenomeDriftConfidencePct ?? 0
+  );
   const baseAdaptiveOutsiders = computeAdaptiveOutsiderQuota(
     thermoRegime.continuousOutsiderCount,
     thermoRegime.entropy,
     thermoRegime.hurst,
-    structuralDrift.confidence
+    effectiveDriftConfidencePct
   );
 
   const outsiderCount = context.forcedOutsiderCount !== undefined
@@ -533,7 +564,7 @@ export const selectPredictionNumbers = async (
     selection,
     thermoRegime.entropy,
     thermoRegime.hurst,
-    structuralDrift.confidence,
+    effectiveDriftConfidencePct,
     {
       affinityMap: features.affinityMap,
       gapsMap: features.gapsMap,
@@ -642,10 +673,15 @@ const runLocalPredictionViaWorker = async (
 ): Promise<Prediction> => {
   if (typeof Worker !== "undefined") {
     // Pré-résolution sur le thread principal pour éviter tout accès IDB/Réseau bloquant dans le Web Worker
-    const resolvedWeights = context.weightsToUse || (await getAlgoWeights(context.drawName));
-    const resolvedReports = (context.isForensicOptimized && !context.preloadedForensicReports)
-      ? await getLocalForensicReports()
-      : context.preloadedForensicReports;
+    const [resolvedWeights, resolvedReports, resolvedLineage] = await Promise.all([
+      context.weightsToUse ? Promise.resolve(context.weightsToUse) : getAlgoWeights(context.drawName),
+      context.preloadedForensicReports
+        ? Promise.resolve(context.preloadedForensicReports)
+        : getLocalForensicReports().catch(() => [] as ForensicReport[]),
+      context.preloadedDnaLineage
+        ? Promise.resolve(context.preloadedDnaLineage)
+        : getModelDnaHistory(context.drawName, 40).catch(() => [] as ModelDnaRecord[]),
+    ]);
 
     return new Promise<Prediction>((resolve, reject) => {
       try {
@@ -692,6 +728,7 @@ const runLocalPredictionViaWorker = async (
           isForensicOptimized: context.isForensicOptimized,
           useSpatioTemporalHawkes: context.useSpatioTemporalHawkes ?? true,
           preloadedForensicReports: resolvedReports,
+          preloadedDnaLineage: resolvedLineage,
           predictionStrategy: context.predictionStrategy ?? 'optimal_selection'
         };
 
@@ -836,6 +873,7 @@ export const generateMasterPredictionCore = async (
   onProgress?: (progress: number, message: string) => void,
   preloadedForensicReports?: ForensicReport[],
   predictionStrategy: PredictionStrategy = 'optimal_selection',
+  preloadedDnaLineage?: ModelDnaRecord[],
 ): Promise<Prediction> => {
   const context = buildPredictionRequestContext(
     drawName,
@@ -852,7 +890,8 @@ export const generateMasterPredictionCore = async (
     preloadedForensicReports,
     undefined,
     undefined,
-    predictionStrategy
+    predictionStrategy,
+    preloadedDnaLineage
   );
   context.useSpatioTemporalHawkes = useSpatioTemporalHawkes;
 

@@ -29,6 +29,7 @@ import {
   AlertTriangle,
   BrainCircuit,
   Atom,
+  Dna,
   ShieldCheck,
   Network,
   Globe,
@@ -764,6 +765,51 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                           ×{activePrediction.empiricalSkill.liftVsUniform.toFixed(2)} ({activePrediction.empiricalSkill.expectedHitsTopK.toFixed(3)} vs {activePrediction.empiricalSkill.uniformExpectedHitsTopK.toFixed(3)} hits)
                         </span>
                       </div>
+                    </div>
+                  )}
+
+                  {/* Synthèse Live EpiGenome-SQ */}
+                  {activePrediction.epigenomeSummary && (
+                    <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                      <div className="flex justify-between items-center gap-2">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                          <Dna size={12} className="text-cyan-500" />
+                          EpiGenome-SQ
+                        </span>
+                        <span
+                          className={`text-[10px] font-mono font-bold tabular-nums ${
+                            activePrediction.epigenomeSummary.highestSeverity === "NOMINAL"
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : activePrediction.epigenomeSummary.highestSeverity === "WATCH"
+                                ? "text-cyan-600 dark:text-cyan-400"
+                                : "text-amber-600 dark:text-amber-400"
+                          }`}
+                        >
+                          {activePrediction.epigenomeSummary.highestSeverity === "NOMINAL"
+                            ? "● Nominal"
+                            : activePrediction.epigenomeSummary.highestSeverity === "WATCH"
+                              ? "◆ Vigilance"
+                              : "▲ Alerte"}{" "}
+                          · {activePrediction.epigenomeSummary.overallHealthScore.toFixed(0)}%
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center text-[11px]">
+                        <span className="text-slate-500 dark:text-slate-400">Séquence ADN</span>
+                        <span className="font-mono font-bold text-slate-700 dark:text-slate-300 truncate max-w-[165px]" title={activePrediction.epigenomeSummary.sequenceSignature}>
+                          {activePrediction.epigenomeSummary.sequenceSignature}
+                        </span>
+                      </div>
+                      <div className="flex justify-between items-center text-[11px] font-mono tabular-nums">
+                        <span className="text-slate-500 dark:text-slate-400 font-sans">Modulation γ / Cohérence</span>
+                        <span className="font-bold text-indigo-600 dark:text-indigo-400">
+                          {(activePrediction.epigenomeSummary.applyFactor * 100).toFixed(1)}% · {activePrediction.epigenomeSummary.epistaticCoherenceScore.toFixed(1)}%
+                        </span>
+                      </div>
+                      {activePrediction.epigenomeSummary.topCodons.length > 0 && (
+                        <div className="text-[10px] font-mono text-emerald-600 dark:text-emerald-400 truncate">
+                          Codon : {activePrediction.epigenomeSummary.topCodons[0].labels.join(" ⊕ ")} (+{(activePrediction.epigenomeSummary.topCodons[0].synergyLift * 100).toFixed(1)}%)
+                        </div>
+                      )}
                     </div>
                   )}
 

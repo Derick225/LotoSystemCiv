@@ -15,6 +15,7 @@ import { parseDateSafely } from "../../utils/dateUtils";
 import { deriveSeedFromHistory } from "../../utils/deterministicSeed";
 import { drawHasMachineNumbers } from "../../constants";
 import { computeTensorFusion25DHpc } from "../wasm/lotoEngineBridge";
+import type { EpigenomeScoringContext } from "./epigenomeLiveAdapter";
 
 export interface ScoredNumber {
   num: number;
@@ -31,6 +32,8 @@ export interface ScoredNumber {
     effectiveWeights?: Record<string, number>;
     calibratedProbability?: number;
     logLinearLogit?: number;
+    epistaticSynergyBoost?: number;
+    activeCodonHits?: number;
   };
 }
 
@@ -338,7 +341,13 @@ export const applyLogLinearSimplexProbabilities = (masterScores: ScoredNumber[])
     const fallbackLogit = m.score > 0
       ? Math.log(Math.max(1e-12, (m.score / 100.0) / uniformBaseRate))
       : 0;
-    logits[idx] = totalWeight > 0 ? weightedLogOdds / totalWeight : fallbackLogit;
+    const baseLogit = totalWeight > 0 ? weightedLogOdds / totalWeight : fallbackLogit;
+    const epiBoost = m.explainability?.epistaticSynergyBoost ?? 0;
+    const epiLogitDelta =
+      epiBoost !== 0 && m.score > 1e-9
+        ? Math.tanh(epiBoost / Math.max(1e-6, m.score))
+        : 0;
+    logits[idx] = baseLogit + epiLogitDelta;
     if (logits[idx] > maxLogit) maxLogit = logits[idx];
   });
 
@@ -362,6 +371,77 @@ export const applyLogLinearSimplexProbabilities = (masterScores: ScoredNumber[])
       m.explainability.logLinearLogit = logits[idx];
     }
   });
+};
+
+/**
+ * Modulation épistasique du 2ème ordre centrée (zéro biais global) :
+ *   Δ_epi(n) = Σ_{(A,B)} c_{AB} √(w_A(n)·w_B(n)) (a_{A,n}·a_{B,n} - ā_A·ā_B)
+ * Atténuée continûment par γ_epi et H / √5 sans nombres magiques.
+ */
+const applyEpistaticSecondOrderModulation = (
+  masterScores: ScoredNumber[],
+  activationsByKey: Record<string, Float64Array>,
+  epigenomeCtx: EpigenomeScoringContext | null | undefined,
+  hurstExponent: number
+): void => {
+  if (!epigenomeCtx || epigenomeCtx.applyFactor <= 0 || masterScores.length === 0) {
+    return;
+  }
+  const N = masterScores.length;
+  const gamma = Math.max(0, Math.min(1, epigenomeCtx.applyFactor));
+  const H = Number.isFinite(hurstExponent) ? Math.min(1, Math.max(0.05, hurstExponent)) : 0.5;
+  const scaleH = H / Math.sqrt(5);
+
+  const keyMeans: Record<string, number> = {};
+  const activeCouplings = epigenomeCtx.couplings.filter(
+    (c) => Math.abs(c.couplingStrength) > 0 && activationsByKey[c.geneA] && activationsByKey[c.geneB]
+  );
+
+  if (activeCouplings.length > 0) {
+    for (const key of Object.keys(activationsByKey)) {
+      const vec = activationsByKey[key];
+      let sum = 0;
+      for (let i = 0; i < N; i++) sum += vec[i];
+      keyMeans[key] = sum / N;
+    }
+  }
+
+  const rawDeltas = new Float64Array(N);
+  for (const coupling of activeCouplings) {
+    const vecA = activationsByKey[coupling.geneA];
+    const vecB = activationsByKey[coupling.geneB];
+    const meanA = keyMeans[coupling.geneA] ?? 0.5;
+    const meanB = keyMeans[coupling.geneB] ?? 0.5;
+    const cStr = coupling.couplingStrength;
+
+    for (let i = 0; i < N; i++) {
+      const effW = masterScores[i].explainability?.effectiveWeights;
+      const wA = effW?.[coupling.geneA] ?? 0;
+      const wB = effW?.[coupling.geneB] ?? 0;
+      if (wA <= 0 || wB <= 0) continue;
+      const centeredInteraction = vecA[i] * vecB[i] - meanA * meanB;
+      rawDeltas[i] += cStr * Math.sqrt(wA * wB) * centeredInteraction;
+    }
+  }
+
+  for (let i = 0; i < N; i++) {
+    const item = masterScores[i];
+    const baseScore = Math.max(1e-6, item.score);
+    const boost = baseScore * scaleH * Math.tanh((gamma * rawDeltas[i]) / baseScore);
+    item.score = Math.max(1e-9, item.score + boost);
+
+    let codonHits = 0;
+    for (const codon of epigenomeCtx.codons) {
+      if (codon.genes.length === 0) continue;
+      const allCoActive = codon.genes.every((g) => (activationsByKey[g]?.[i] ?? 0) > 0.5);
+      if (allCoActive) codonHits++;
+    }
+
+    if (item.explainability) {
+      item.explainability.epistaticSynergyBoost = parseFloat(boost.toFixed(6));
+      item.explainability.activeCodonHits = codonHits;
+    }
+  }
 };
 
 export const calculateScores = (
@@ -511,6 +591,11 @@ export const calculateScores = (
 
   // Étape 4 : Z-Score Robuste, Sigmoïde Logistique & Résonance Micro-ADN
   const masterScores: ScoredNumber[] = [];
+  const nominalActivationsByKey: Record<string, Float64Array> = {};
+  Object.keys(effectiveWeights).forEach((k) => {
+    nominalActivationsByKey[k] = new Float64Array(N);
+  });
+
   for (let i = 1; i <= N; i++) {
     const num = i;
     const breakdown = rawBreakdowns[num];
@@ -552,9 +637,11 @@ export const calculateScores = (
         finalScore += contribution;
         shapValues[key] = contribution;
         effectiveWeightsPerNum[key] = baseWeight;
+        nominalActivationsByKey[key][i - 1] = squashed;
       } else {
         shapValues[key] = 0;
         effectiveWeightsPerNum[key] = 0;
+        nominalActivationsByKey[key][i - 1] = 0.5;
       }
     });
 
@@ -574,6 +661,14 @@ export const calculateScores = (
         }
     });
   }
+
+  // Modulation épistasique du 2ème ordre (codons synergiques & amortissement antagoniste)
+  applyEpistaticSecondOrderModulation(
+    masterScores,
+    nominalActivationsByKey,
+    context.advancedMetrics?.epigenomeContext,
+    H
+  );
 
   // Projection sur le Simplexe Marginal (Sum_{n=1}^{90} p_n = 5.0) via Stacking Log-Linéaire
   applyLogLinearSimplexProbabilities(masterScores);
@@ -716,12 +811,14 @@ export const applyPCADenoising = async (
           }
       });
       
-      featureKeys.forEach(k => {
-        const vals = masterScores.map(m => Number(m.breakdown[k]) || 0);
+      const pcaActivationsByKey: Record<string, Float64Array> = {};
+      featureKeys.forEach((k) => {
+        const vals = masterScores.map((m) => Number(m.breakdown[k]) || 0);
         const median = getMedian(vals);
         const mad = getMAD(vals, median);
-        
-        masterScores.forEach(m => {
+        const actVec = new Float64Array(masterScores.length);
+
+        masterScores.forEach((m, mIdx) => {
           const val = Number(m.breakdown[k]) || 0;
           // Réutilise le poids effectif figé par la passe nominale (modifiers dynamiques + phase
           // cyclique + résonance Micro-ADN + algos en échec mis à zéro). Sans cela, la passe PCA
@@ -733,15 +830,29 @@ export const applyPCADenoising = async (
           if (weight > 0) {
             const robustZ = getModifiedZScore(val, median, mad);
             // Approximation Logistique Continue de la CDF (sans if/else binaires)
-            const squashed = 1.0 / (1.0 + Math.exp(-LOGISTIC_APPROX_FACTOR * robustZ)); 
+            const squashed = 1.0 / (1.0 + Math.exp(-LOGISTIC_APPROX_FACTOR * robustZ));
             const contribution = squashed * weight;
             m.score += contribution;
+            actVec[mIdx] = squashed;
             if (m.explainability) {
-               m.explainability.shapValues[k] = contribution;
+              m.explainability.shapValues[k] = contribution;
             }
+          } else {
+            actVec[mIdx] = 0.5;
           }
         });
+        pcaActivationsByKey[k] = actVec;
       });
+
+      const pcaHurst = Number.isFinite(enhancedMetrics?.statisticalBounds?.hurstExponent)
+        ? (enhancedMetrics!.statisticalBounds!.hurstExponent as number)
+        : 0.5;
+      applyEpistaticSecondOrderModulation(
+        masterScores,
+        pcaActivationsByKey,
+        enhancedMetrics?.epigenomeContext,
+        pcaHurst
+      );
 
       // Les probabilités calibrées doivent refléter les features débruitées, pas la passe
       // nominale : sinon le simplex exporté contredit le classement final.

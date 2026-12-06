@@ -1,0 +1,718 @@
+/**
+ * CALIBRATION WALK-FORWARD OOF, HOLDOUT, BLOCK BOOTSTRAP & STACKING L2 (RUST / WASM + FALLBACK C^∞)
+ */
+import { parseDateSafely } from '../../utils/dateUtils';
+import {
+  getWasmModuleInstance,
+  readWasmField,
+} from './wasmRuntime';
+import {
+  type FallbackDraw,
+  getFallbackTimeline,
+  getOrCreateNativeStoreInstance,
+} from './inMemoryStoreBridge';
+
+export interface DecileCalibrationBucket {
+  decile: number;
+  meanPredicted: number;
+  meanObserved: number;
+  count: number;
+}
+
+export interface CalibrationReportHpc {
+  brierScore: number;
+  brierSkillScore: number;
+  plattAlpha: number;
+  plattBeta: number;
+  empiricalReliabilityScore: number;
+  evaluatedWindows: number;
+  calibrationQualityLabel: string;
+  logLoss: number;
+  ece: number;
+  liftVsRandom: number;
+  meanHits: number;
+  holdoutBrierSkillScore: number;
+  holdoutDraws: number;
+  blockBootstrapBssMean: number;
+  blockBootstrapBssStd: number;
+  decileCalibration: DecileCalibrationBucket[];
+  channelWeights?: Record<string, number>;
+}
+
+const UNIFORM_BRIER_BENCHMARK = (5.0 * 85.0) / (90.0 * 90.0);
+
+function projectToMarginalSimplex(scores: Float64Array, targetSum: number = 5.0): void {
+  let sum = 0.0;
+  for (let n = 1; n <= 90; n++) sum += scores[n];
+  if (sum <= 0.0) return;
+  for (let n = 1; n <= 90; n++) {
+    scores[n] = Math.max(0.0, Math.min(1.0, (scores[n] / sum) * targetSum));
+  }
+  let clampedSum = 0.0;
+  for (let n = 1; n <= 90; n++) clampedSum += scores[n];
+  if (clampedSum > 0.0 && Math.abs(clampedSum - targetSum) > 1e-6) {
+    const renorm = targetSum / clampedSum;
+    for (let n = 1; n <= 90; n++) {
+      scores[n] = Math.max(0.0, Math.min(1.0, scores[n] * renorm));
+    }
+  }
+}
+
+function logitProb(p: number): number {
+  const pc = Math.max(1e-9, Math.min(1.0 - 1e-9, p));
+  return Math.log(pc / (1.0 - pc));
+}
+
+function applyLogisticPlattSimplex(probs: Float64Array, alpha: number, beta: number): void {
+  for (let n = 1; n <= 90; n++) {
+    const z = Math.max(-20.0, Math.min(20.0, alpha * logitProb(probs[n]) + beta));
+    probs[n] = 1.0 / (1.0 + Math.exp(-z));
+  }
+  projectToMarginalSimplex(probs, 5.0);
+}
+
+/**
+ * Ensemble OOF causal à 6 canaux orthogonaux (parité stricte Rust calibration.rs)
+ */
+function computeOofEnsembleScores(training: FallbackDraw[]): Float64Array {
+  const nTrain = training.length;
+  const freqs = new Int32Array(91);
+  const gaps = new Int32Array(91);
+  const lastSeen = new Uint8Array(91);
+  const momentum = new Float64Array(91);
+  const markovCounts = new Float64Array(91);
+  const cooccCounts = new Float64Array(91);
+  const spatialResonance = new Float64Array(91);
+
+  if (nTrain === 0) {
+    const uniform = new Float64Array(91);
+    for (let n = 1; n <= 90; n++) uniform[n] = 5.0 / 90.0;
+    return uniform;
+  }
+
+  const tauMomentum = Math.max(2.0, Math.sqrt(nTrain));
+  const lastDraw = training[nTrain - 1];
+  const lastWinnerSet = new Set<number>();
+  for (const w of lastDraw.winners) {
+    if (w >= 1 && w <= 90) lastWinnerSet.add(w);
+  }
+
+  let totalMomentum = 0.0;
+  let totalMarkovHits = 0.0;
+  let totalCooccHits = 0.0;
+
+  for (let d = 0; d < nTrain; d++) {
+    const draw = training[nTrain - 1 - d];
+    const decay = Math.exp(-d / tauMomentum);
+
+    let overlapWithLast = 0;
+    if (d >= 1 && lastWinnerSet.size > 0) {
+      for (const w of draw.winners) {
+        if (lastWinnerSet.has(w)) overlapWithLast++;
+      }
+    }
+
+    for (const w of draw.winners) {
+      if (w >= 1 && w <= 90) {
+        freqs[w]++;
+        momentum[w] += decay;
+        totalMomentum += decay;
+        if (!lastSeen[w]) {
+          gaps[w] = d;
+          lastSeen[w] = 1;
+        }
+        if (overlapWithLast > 0) {
+          cooccCounts[w] += overlapWithLast;
+          totalCooccHits += overlapWithLast;
+        }
+      }
+    }
+
+    if (d >= 1 && d < nTrain && lastWinnerSet.size > 0) {
+      const prevDraw = training[nTrain - 1 - d];
+      const nextDraw = training[nTrain - d];
+      let prevOverlap = 0;
+      for (const wPrev of prevDraw.winners) {
+        if (lastWinnerSet.has(wPrev)) prevOverlap++;
+      }
+      if (prevOverlap > 0) {
+        for (const wNext of nextDraw.winners) {
+          if (wNext >= 1 && wNext <= 90) {
+            markovCounts[wNext] += prevOverlap;
+            totalMarkovHits += prevOverlap;
+          }
+        }
+      }
+    }
+  }
+
+  for (let n = 1; n <= 90; n++) {
+    if (!lastSeen[n]) gaps[n] = nTrain;
+  }
+
+  const totalBalls = Math.max(5.0, nTrain * 5.0);
+  const expectedGap = 90.0 / 5.0;
+  const twoSigmaSq = 2.0 * (90.0 / 25.0);
+  const laplacePrior = 5.0 / 90.0;
+
+  const chFreq = new Float64Array(91);
+  const chGap = new Float64Array(91);
+  const chMom = new Float64Array(91);
+  const chMarkov = new Float64Array(91);
+  const chCoocc = new Float64Array(91);
+  const chSpatial = new Float64Array(91);
+
+  for (let n = 1; n <= 90; n++) {
+    chFreq[n] = (freqs[n] + 0.5) / (totalBalls + 45.0);
+    const gRatio = gaps[n] / expectedGap;
+    chGap[n] = 0.25 + 0.75 * Math.tanh(Math.min(3.0, gRatio) / 3.0);
+    chMom[n] = (momentum[n] + laplacePrior) / (totalMomentum + 5.0);
+    chMarkov[n] = (markovCounts[n] + laplacePrior) / (totalMarkovHits + 5.0);
+    chCoocc[n] = (cooccCounts[n] + laplacePrior) / (totalCooccHits + 5.0);
+
+    let spAcc = laplacePrior;
+    lastWinnerSet.forEach((lw) => {
+      const diff = Math.abs(n - lw);
+      const circ = Math.min(diff, 90 - diff);
+      spAcc += Math.exp(-(circ * circ) / twoSigmaSq);
+    });
+    spatialResonance[n] = spAcc;
+    chSpatial[n] = spAcc;
+  }
+
+  projectToMarginalSimplex(chFreq, 5.0);
+  projectToMarginalSimplex(chGap, 5.0);
+  projectToMarginalSimplex(chMom, 5.0);
+  projectToMarginalSimplex(chMarkov, 5.0);
+  projectToMarginalSimplex(chCoocc, 5.0);
+  projectToMarginalSimplex(chSpatial, 5.0);
+
+  const scores = new Float64Array(91);
+  const invChannels = 1.0 / 6.0;
+  for (let n = 1; n <= 90; n++) {
+    const logMix =
+      invChannels *
+      (Math.log(Math.max(1e-9, chFreq[n])) +
+        Math.log(Math.max(1e-9, chGap[n])) +
+        Math.log(Math.max(1e-9, chMom[n])) +
+        Math.log(Math.max(1e-9, chMarkov[n])) +
+        Math.log(Math.max(1e-9, chCoocc[n])) +
+        Math.log(Math.max(1e-9, chSpatial[n])));
+    scores[n] = Math.exp(logMix);
+  }
+  projectToMarginalSimplex(scores, 5.0);
+  return scores;
+}
+
+/**
+ * Régression logistique de Platt régularisée L2 autour de l'identité (alpha=1, beta=0)
+ */
+function fitRegularizedLogisticPlatt(
+  pairs: ReadonlyArray<{ p: number; y: number }>
+): { alpha: number; beta: number } {
+  if (pairs.length <= 10) {
+    return { alpha: 1.0, beta: 0.0 };
+  }
+
+  const lambdaReg = 1.0;
+  let alpha = 1.0;
+  let beta = 0.0;
+
+  for (let iter = 0; iter < 15; iter++) {
+    let gA = lambdaReg * (alpha - 1.0);
+    let gB = lambdaReg * beta;
+    let hAA = lambdaReg;
+    let hAB = 0.0;
+    let hBB = lambdaReg;
+
+    for (let i = 0; i < pairs.length; i++) {
+      const x = logitProb(pairs[i].p);
+      const y = pairs[i].y;
+      const z = Math.max(-20.0, Math.min(20.0, alpha * x + beta));
+      const q = 1.0 / (1.0 + Math.exp(-z));
+      const diff = q - y;
+      const w = Math.max(1e-9, q * (1.0 - q));
+
+      gA += diff * x;
+      gB += diff;
+      hAA += w * x * x;
+      hAB += w * x;
+      hBB += w;
+    }
+
+    const det = hAA * hBB - hAB * hAB;
+    if (!(det > 1e-12)) break;
+
+    const stepA = (hBB * gA - hAB * gB) / det;
+    const stepB = (hAA * gB - hAB * gA) / det;
+
+    alpha = Math.max(0.5, Math.min(3.0, alpha - stepA));
+    beta = Math.max(-2.0, Math.min(2.0, beta - stepB));
+
+    if (Math.abs(stepA) + Math.abs(stepB) < 1e-7) break;
+  }
+
+  return { alpha, beta };
+}
+
+function buildBlockRanges(total: number): Array<[number, number]> {
+  const BLOCK_MIN_SIZE = 4;
+  if (total <= 0) return [];
+  if (total < 2 * BLOCK_MIN_SIZE) return [[0, total]];
+  const maxBlocks = Math.floor(total / BLOCK_MIN_SIZE);
+  const numBlocks = Math.max(2, Math.min(maxBlocks, Math.round(Math.sqrt(total))));
+  const blockSize = Math.floor(total / numBlocks);
+  const rem = total % numBlocks;
+  const ranges: Array<[number, number]> = [];
+  let start = 0;
+  for (let b = 0; b < numBlocks; b++) {
+    const extra = b < rem ? 1 : 0;
+    const end = Math.min(total, start + blockSize + extra);
+    ranges.push([start, end]);
+    start = end;
+  }
+  return ranges;
+}
+
+function evaluateHoldoutBrierSkill(
+  history: FallbackDraw[],
+  startIdx: number,
+  evalCount: number,
+  plattAlpha: number,
+  plattBeta: number
+): number | null {
+  const total = history.length;
+  if (total < startIdx + 1 || evalCount <= 0) return null;
+  const end = Math.min(total, startIdx + evalCount);
+  let totalBrier = 0.0;
+  let numSamples = 0;
+
+  for (let t = startIdx; t < end; t++) {
+    const training = history.slice(0, t);
+    const actual = history[t];
+    const probs = computeOofEnsembleScores(training);
+    applyLogisticPlattSimplex(probs, plattAlpha, plattBeta);
+
+    const targetSet = new Set(actual.winners);
+    let windowBrier = 0.0;
+    for (let n = 1; n <= 90; n++) {
+      const y = targetSet.has(n) ? 1.0 : 0.0;
+      const err = probs[n] - y;
+      windowBrier += err * err;
+    }
+    totalBrier += windowBrier / 90.0;
+    numSamples++;
+  }
+
+  if (numSamples === 0) return null;
+  const meanBrier = totalBrier / numSamples;
+  return Math.max(-1.0, Math.min(1.0, 1.0 - meanBrier / UNIFORM_BRIER_BENCHMARK));
+}
+
+function evaluateWalkForwardTimeline(
+  history: FallbackDraw[],
+  wSize: number,
+  computeBootstrap: boolean
+): CalibrationReportHpc {
+  const emptyDeciles: DecileCalibrationBucket[] = Array.from({ length: 10 }, (_, i) => ({
+    decile: i + 1,
+    meanPredicted: 0,
+    meanObserved: 0,
+    count: 0,
+  }));
+
+  const totalDraws = history.length;
+  if (totalDraws < 8) {
+    return {
+      brierScore: UNIFORM_BRIER_BENCHMARK,
+      brierSkillScore: 0.0,
+      plattAlpha: 1.0,
+      plattBeta: 0.0,
+      empiricalReliabilityScore: 50.0,
+      evaluatedWindows: 0,
+      calibrationQualityLabel: 'HISTORIQUE_INSUFFISANT',
+      logLoss: 0.0,
+      ece: 0.0,
+      liftVsRandom: 1.0,
+      meanHits: 0.0,
+      holdoutBrierSkillScore: 0.0,
+      holdoutDraws: 0,
+      blockBootstrapBssMean: 0.0,
+      blockBootstrapBssStd: 0.0,
+      decileCalibration: emptyDeciles,
+    };
+  }
+
+  const HOLDOUT_FRACTION = 0.10;
+  const HOLDOUT_MIN_DRAWS = 5;
+  const candidateHoldout = totalDraws >= 3 * HOLDOUT_MIN_DRAWS
+    ? Math.min(Math.floor(totalDraws / 3), Math.max(HOLDOUT_MIN_DRAWS, Math.round(totalDraws * HOLDOUT_FRACTION)))
+    : 0;
+  const hSize = computeBootstrap && (totalDraws >= 20 || (totalDraws - candidateHoldout - 4) >= Math.min(wSize, totalDraws - 4))
+    ? candidateHoldout
+    : 0;
+
+  const tuningEnd = totalDraws - hSize;
+  const evalWindow = Math.min(wSize, Math.max(1, tuningEnd - 4));
+  const startIdx = Math.max(1, tuningEnd - evalWindow);
+
+  let totalBrier = 0.0;
+  let totalLogLoss = 0.0;
+  let totalHits = 0;
+  let numSamples = 0;
+  let totalPairs = 0;
+
+  const oofPairs: Array<{ p: number; y: number; seq: number }> = [];
+
+  for (let t = startIdx; t < tuningEnd; t++) {
+    const training = history.slice(0, t);
+    const target = history[t];
+    const scores = computeOofEnsembleScores(training);
+
+    let windowBrier = 0.0;
+    const targetSet = new Set(target.winners);
+
+    for (let n = 1; n <= 90; n++) {
+      const y = targetSet.has(n) ? 1.0 : 0.0;
+      const p = scores[n];
+      const err = p - y;
+      windowBrier += err * err;
+
+      const pClamp = Math.max(1e-9, Math.min(1.0 - 1e-9, p));
+      totalLogLoss += -(y * Math.log(pClamp) + (1.0 - y) * Math.log(1.0 - pClamp));
+      oofPairs.push({ p: pClamp, y, seq: totalPairs });
+      totalPairs++;
+    }
+
+    const indexed: { n: number; s: number }[] = [];
+    for (let n = 1; n <= 90; n++) indexed.push({ n, s: scores[n] });
+    indexed.sort((a, b) => b.s - a.s || a.n - b.n);
+
+    for (let i = 0; i < 5; i++) {
+      if (targetSet.has(indexed[i].n)) totalHits++;
+    }
+
+    totalBrier += windowBrier / 90.0;
+    numSamples++;
+  }
+
+  const meanBrier = numSamples > 0 ? totalBrier / numSamples : UNIFORM_BRIER_BENCHMARK;
+  const brierSkillScore = Math.max(-1.0, Math.min(1.0, 1.0 - (meanBrier / UNIFORM_BRIER_BENCHMARK)));
+  const meanLogLoss = totalPairs > 0 ? totalLogLoss / totalPairs : 0.0;
+
+  const { alpha: plattAlpha, beta: plattBeta } = fitRegularizedLogisticPlatt(oofPairs);
+
+  let eceAcc = 0.0;
+  const decileBuckets: DecileCalibrationBucket[] = [];
+  if (oofPairs.length >= 10) {
+    oofPairs.sort((a, b) => a.p - b.p || a.seq - b.seq);
+    const nPairs = oofPairs.length;
+    for (let b = 0; b < 10; b++) {
+      const bStart = Math.floor((b * nPairs) / 10);
+      const bEnd = Math.floor(((b + 1) * nPairs) / 10);
+      const cnt = bEnd - bStart;
+      let sumP = 0.0;
+      let sumY = 0.0;
+      for (let i = bStart; i < bEnd; i++) {
+        sumP += oofPairs[i].p;
+        sumY += oofPairs[i].y;
+      }
+      const meanP = cnt > 0 ? sumP / cnt : 0.0;
+      const meanO = cnt > 0 ? sumY / cnt : 0.0;
+      if (cnt > 0) {
+        eceAcc += Math.abs(meanP - meanO) * (cnt / nPairs);
+      }
+      decileBuckets.push({
+        decile: b + 1,
+        meanPredicted: Math.round(meanP * 10000.0) / 10000.0,
+        meanObserved: Math.round(meanO * 10000.0) / 10000.0,
+        count: cnt,
+      });
+    }
+  } else {
+    decileBuckets.push(...emptyDeciles);
+  }
+
+  const holdoutBss = hSize > 0
+    ? evaluateHoldoutBrierSkill(history, tuningEnd, hSize, plattAlpha, plattBeta)
+    : null;
+
+  let bootstrapMean = 0.0;
+  let bootstrapStd = 0.0;
+  if (computeBootstrap && tuningEnd >= 8) {
+    const ranges = buildBlockRanges(tuningEnd);
+    const bssSamples: number[] = [];
+    for (const [bStart, bEnd] of ranges) {
+      if (tuningEnd - (bEnd - bStart) < 8) continue;
+      const subHistory = history.slice(0, bStart).concat(history.slice(bEnd, tuningEnd));
+      const subRep = evaluateWalkForwardTimeline(subHistory, wSize, false);
+      if (subRep.evaluatedWindows > 0) {
+        bssSamples.push(subRep.brierSkillScore);
+      }
+    }
+    if (bssSamples.length > 0) {
+      bootstrapMean = bssSamples.reduce((acc, v) => acc + v, 0.0) / bssSamples.length;
+      if (bssSamples.length > 1) {
+        const variance =
+          bssSamples.reduce((acc, v) => acc + (v - bootstrapMean) * (v - bootstrapMean), 0.0) /
+          (bssSamples.length - 1);
+        bootstrapStd = Math.sqrt(variance);
+      }
+    }
+  }
+
+  const baseSkill = brierSkillScore * 50.0 + 50.0;
+  const avgHits = numSamples > 0 ? totalHits / numSamples : 0.0;
+  const reliability = Math.max(10.0, Math.min(98.0, baseSkill * 0.7 + avgHits * 30.0));
+  const expectedHitsUniform = 25.0 / 90.0;
+  const liftVsRandom = expectedHitsUniform > 0 ? avgHits / expectedHitsUniform : 1.0;
+
+  const bssSe = 1.0 / Math.max(1e-4, Math.sqrt(Math.max(1, numSamples)) * Math.sqrt(90.0));
+  const pHigh = 1.0 / (1.0 + Math.exp(-10.0 * (brierSkillScore - 2.0 * bssSe)));
+  const pMid = 1.0 / (1.0 + Math.exp(-10.0 * (brierSkillScore - bssSe)));
+
+  const qualityLabel = pHigh > 0.6
+    ? 'HAUTE_CALIBRATION_EMPIRIQUE'
+    : pMid > 0.5
+    ? 'CALIBRATION_STOCHASTIQUE_STABLE'
+    : 'DIFFUSION_EQUIPROBABLE_NEUTRE';
+
+  return {
+    brierScore: Math.round(meanBrier * 10000.0) / 10000.0,
+    brierSkillScore: Math.round(brierSkillScore * 10000.0) / 10000.0,
+    plattAlpha: Math.round(plattAlpha * 1000.0) / 1000.0,
+    plattBeta: Math.round(plattBeta * 1000.0) / 1000.0,
+    empiricalReliabilityScore: Math.round(reliability * 10.0) / 10.0,
+    evaluatedWindows: numSamples,
+    calibrationQualityLabel: qualityLabel,
+    logLoss: Math.round(meanLogLoss * 10000.0) / 10000.0,
+    ece: Math.round(eceAcc * 10000.0) / 10000.0,
+    liftVsRandom: Math.round(liftVsRandom * 1000.0) / 1000.0,
+    meanHits: Math.round(avgHits * 1000.0) / 1000.0,
+    holdoutBrierSkillScore: holdoutBss !== null ? Math.round(holdoutBss * 10000.0) / 10000.0 : 0.0,
+    holdoutDraws: hSize,
+    blockBootstrapBssMean: Math.round(bootstrapMean * 10000.0) / 10000.0,
+    blockBootstrapBssStd: Math.round(bootstrapStd * 10000.0) / 10000.0,
+    decileCalibration: decileBuckets,
+  };
+}
+
+/**
+ * Calibration Empirique Out-Of-Fold & Validation Walk-Forward (Rust Core HPC)
+ */
+export function computeWalkForwardCalibrationHpc(
+  drawName: string,
+  windowSize: number = 15,
+  historyOverride?: any[]
+): CalibrationReportHpc {
+  const normName = drawName.trim().toUpperCase();
+  const wSize = Math.max(4, Math.min(30, windowSize));
+
+  const emptyDeciles: DecileCalibrationBucket[] = Array.from({ length: 10 }, (_, i) => ({
+    decile: i + 1,
+    meanPredicted: 0,
+    meanObserved: 0,
+    count: 0,
+  }));
+
+  if (!historyOverride || historyOverride.length === 0) {
+    const store = getOrCreateNativeStoreInstance();
+    if (store && typeof store.compute_walk_forward_calibration === 'function') {
+      try {
+        const rep = store.compute_walk_forward_calibration(normName, wSize);
+        if (rep) {
+          return {
+            brierScore: readWasmField<number>(rep, 'brier_score', UNIFORM_BRIER_BENCHMARK),
+            brierSkillScore: readWasmField<number>(rep, 'brier_skill_score', 0.0),
+            plattAlpha: readWasmField<number>(rep, 'platt_alpha', 1.0),
+            plattBeta: readWasmField<number>(rep, 'platt_beta', 0.0),
+            empiricalReliabilityScore: readWasmField<number>(rep, 'empirical_reliability_score', 50.0),
+            evaluatedWindows: readWasmField<number>(rep, 'evaluated_windows', 0),
+            calibrationQualityLabel: readWasmField<string>(rep, 'calibration_quality_label', 'DIFFUSION_EQUIPROBABLE_NEUTRE'),
+            logLoss: readWasmField<number>(rep, 'log_loss', 0.0),
+            ece: readWasmField<number>(rep, 'ece', 0.0),
+            liftVsRandom: readWasmField<number>(rep, 'lift_vs_random', 1.0),
+            meanHits: readWasmField<number>(rep, 'mean_hits', 0.0),
+            holdoutBrierSkillScore: readWasmField<number>(rep, 'holdout_brier_skill_score', 0.0),
+            holdoutDraws: readWasmField<number>(rep, 'holdout_draws', 0),
+            blockBootstrapBssMean: readWasmField<number>(rep, 'block_bootstrap_bss_mean', 0.0),
+            blockBootstrapBssStd: readWasmField<number>(rep, 'block_bootstrap_bss_std', 0.0),
+            decileCalibration: emptyDeciles,
+          };
+        }
+      } catch {}
+    }
+  }
+
+  let history: FallbackDraw[] = [];
+  if (historyOverride && historyOverride.length > 0) {
+    const raw = historyOverride.map((d: any) => ({
+      timestamp: typeof d.date === 'string' ? parseDateSafely(d.date).getTime() / 1000 : (d.timestamp || 0),
+      winners: (d.gagnants || d.winners || []).slice(0, 5),
+      machine: (d.machine || []).slice(0, 5),
+      mask: 0n,
+    }));
+    history = (raw.length > 1 && raw[0].timestamp >= raw[raw.length - 1].timestamp)
+      ? [...raw].reverse()
+      : [...raw];
+  } else {
+    const timeline = getFallbackTimeline(normName);
+    history = timeline?.history || [];
+  }
+
+  return evaluateWalkForwardTimeline(history, wSize, true);
+}
+
+/**
+ * Optimisation Stacking des Canaux sur Simplexe L2 (Exponentiated Gradient)
+ */
+export function computeStackedChannelWeightsHpc(
+  oofFlat: Float64Array | number[],
+  targetsFlat: Float64Array | number[],
+  numChannels: number,
+  numSamples: number
+): Float64Array {
+  if (getWasmModuleInstance() && typeof getWasmModuleInstance().stack_channel_weights_wasm === 'function') {
+    try {
+      const oofF64 = oofFlat instanceof Float64Array ? oofFlat : new Float64Array(oofFlat);
+      const tgtF64 = targetsFlat instanceof Float64Array ? targetsFlat : new Float64Array(targetsFlat);
+      const res = getWasmModuleInstance().stack_channel_weights_wasm(oofF64, tgtF64, numChannels, numSamples);
+      if (res && res.length === numChannels) {
+        return res instanceof Float64Array ? res : new Float64Array(res);
+      }
+    } catch {}
+  }
+
+  const TOTAL_NUMBERS = 90;
+  const NUMBERS_PER_DRAW = 5;
+  const stride = TOTAL_NUMBERS + 1;
+  const weights = new Float64Array(numChannels);
+  const uniformW = 1.0 / Math.max(1, numChannels);
+  for (let k = 0; k < numChannels; k++) weights[k] = uniformW;
+
+  const validSamples = Math.max(0, numSamples);
+  if (validSamples === 0 || numChannels === 0) {
+    return weights;
+  }
+
+  const eta = 1.0 / Math.sqrt(numChannels);
+  const lambda = 1.0 / (validSamples * numChannels);
+  const EG_MAX_ITER = 60;
+  const EG_TOL = 1e-6;
+
+  let bestLoss = Infinity;
+  let bestWeights = new Float64Array(weights);
+  let prevLoss = Infinity;
+
+  for (let iter = 0; iter < EG_MAX_ITER; iter++) {
+    const sampleProbs: Float64Array[] = [];
+    let totalLogLoss = 0.0;
+    let logLossCount = 0;
+
+    for (let s = 0; s < validSamples; s++) {
+      const sampleBase = s * numChannels * stride;
+      const targetBase = s * stride;
+
+      const logits = new Float64Array(stride);
+      let maxLogit = -Infinity;
+
+      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+        let acc = 0.0;
+        for (let k = 0; k < numChannels; k++) {
+          const idx = sampleBase + k * stride + n;
+          const sVal = idx < oofFlat.length ? (oofFlat as any)[idx] : 0.0;
+          const sSafe = Math.max(1e-12, sVal);
+          const odds = Math.max(1e-12, sSafe / (NUMBERS_PER_DRAW / TOTAL_NUMBERS));
+          acc += weights[k] * Math.log(odds);
+        }
+        logits[n] = acc;
+        if (acc > maxLogit) maxLogit = acc;
+      }
+
+      let sumExp = 0.0;
+      const expZ = new Float64Array(stride);
+      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+        const e = Math.exp(logits[n] - maxLogit);
+        expZ[n] = e;
+        sumExp += e;
+      }
+
+      const probs = new Float64Array(stride);
+      if (sumExp > 1e-12) {
+        for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+          probs[n] = Math.min(1.0, Math.max(0.0, (expZ[n] / sumExp) * NUMBERS_PER_DRAW));
+        }
+      }
+      sampleProbs.push(probs);
+
+      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+        const y = targetBase + n < targetsFlat.length ? (targetsFlat as any)[targetBase + n] : 0.0;
+        const p = Math.max(1e-9, Math.min(1.0 - 1e-9, probs[n]));
+        totalLogLoss += -(y * Math.log(p) + (1.0 - y) * Math.log(1.0 - p));
+        logLossCount++;
+      }
+    }
+
+    const loss = logLossCount > 0 ? totalLogLoss / logLossCount : 0.0;
+    if (loss < bestLoss) {
+      bestLoss = loss;
+      bestWeights = new Float64Array(weights);
+    }
+    if (Number.isFinite(prevLoss) && Math.abs(prevLoss - loss) <= EG_TOL * Math.max(1.0, Math.abs(prevLoss))) {
+      break;
+    }
+    prevLoss = loss;
+
+    const grad = new Float64Array(numChannels);
+    for (let s = 0; s < validSamples; s++) {
+      const sampleBase = s * numChannels * stride;
+      const targetBase = s * stride;
+      const probs = sampleProbs[s];
+
+      const logOdds: Float64Array[] = [];
+      const channelAvg = new Float64Array(numChannels);
+
+      for (let k = 0; k < numChannels; k++) {
+        const kOdds = new Float64Array(stride);
+        for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+          const idx = sampleBase + k * stride + n;
+          const sVal = idx < oofFlat.length ? (oofFlat as any)[idx] : 0.0;
+          const sSafe = Math.max(1e-12, sVal);
+          const odds = Math.max(1e-12, sSafe / (NUMBERS_PER_DRAW / TOTAL_NUMBERS));
+          const lo = Math.log(odds);
+          kOdds[n] = lo;
+          channelAvg[k] += (probs[n] / NUMBERS_PER_DRAW) * lo;
+        }
+        logOdds.push(kOdds);
+      }
+
+      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+        const y = targetBase + n < targetsFlat.length ? (targetsFlat as any)[targetBase + n] : 0.0;
+        const p = Math.max(1e-9, Math.min(1.0 - 1e-9, probs[n]));
+        const coeff = p - y;
+        for (let k = 0; k < numChannels; k++) {
+          grad[k] += coeff * (logOdds[k][n] - channelAvg[k]);
+        }
+      }
+    }
+
+    const norm = validSamples * TOTAL_NUMBERS;
+    for (let k = 0; k < numChannels; k++) {
+      grad[k] /= norm;
+    }
+
+    for (let k = 0; k < numChannels; k++) {
+      const reg = lambda * Math.max(-30.0, Math.log(Math.max(1e-12, weights[k])));
+      const exponent = -eta * (grad[k] + reg);
+      weights[k] *= Math.exp(Math.min(50.0, exponent));
+    }
+
+    let sumW = 0.0;
+    for (let k = 0; k < numChannels; k++) sumW += weights[k];
+    if (sumW > 1e-12) {
+      for (let k = 0; k < numChannels; k++) weights[k] /= sumW;
+    }
+  }
+
+  return bestWeights;
+}

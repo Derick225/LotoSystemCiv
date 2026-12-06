@@ -24,6 +24,7 @@ import {
   type DnaGeneNode,
   type DnaGeneWalkForwardResult,
   type NetworkWalkForwardResult,
+  type EpigenomeDetectionSeverity,
 } from "../../services/prediction/dnaGeneSequenceService";
 import { evaluateDnaGeneSequencerWalkForwardAsync } from "../../services/prediction/epigenomeWalkForwardLauncher";
 import { getDrawNetworkId, INTER_DRAW_NETWORKS } from "../../constants";
@@ -80,6 +81,36 @@ const EXPRESSION_LABELS: Record<
     label: "Neutralisé",
     glyph: "✖",
     toneClass: "text-rose-400",
+  },
+};
+
+const DETECTION_SEVERITY_META: Record<
+  EpigenomeDetectionSeverity,
+  { label: string; glyph: string; toneClass: string; barClass: string }
+> = {
+  NOMINAL: {
+    label: "Nominal",
+    glyph: "●",
+    toneClass: "text-emerald-400",
+    barClass: "bg-emerald-500",
+  },
+  WATCH: {
+    label: "Vigilance",
+    glyph: "◆",
+    toneClass: "text-cyan-400",
+    barClass: "bg-cyan-500",
+  },
+  WARNING: {
+    label: "Alerte",
+    glyph: "▲",
+    toneClass: "text-amber-400",
+    barClass: "bg-amber-500",
+  },
+  CRITICAL: {
+    label: "Critique",
+    glyph: "✖",
+    toneClass: "text-rose-400",
+    barClass: "bg-rose-500",
   },
 };
 
@@ -324,7 +355,16 @@ export const DnaGeneSequencerPanel: React.FC<{
 
   if (!result) return null;
 
-  const { sequenceMetrics, sourcesUsed, regimeContext, codons, epistaticCouplings, auditTrail } = result;
+  const {
+    sequenceMetrics,
+    sourcesUsed,
+    regimeContext,
+    codons,
+    epistaticCouplings,
+    detections,
+    detectionSummary,
+    auditTrail,
+  } = result;
   const provenGenesCount = result.geneSequence.filter((g) => g.hasEmpiricalProof).length;
   const meanEbCredPct =
     result.geneSequence.length > 0
@@ -419,7 +459,7 @@ export const DnaGeneSequencerPanel: React.FC<{
               </span>
             </div>
             <div className="text-xs font-mono text-emerald-400 tabular-nums">
-              Entropie Shannon : {(sequenceMetrics.shannonWeightDiversity * 100).toFixed(1)}%
+              Shannon {(sequenceMetrics.shannonWeightDiversity * 100).toFixed(1)}% · N_eff {sequenceMetrics.effectiveActiveGenes.toFixed(1)}
             </div>
           </div>
 
@@ -435,6 +475,64 @@ export const DnaGeneSequencerPanel: React.FC<{
               {sourcesUsed.forensicReports} post-mortem · {sourcesUsed.autopsyReports} autopsies · {sourcesUsed.dnaLineageGenerations} lignées
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* Détections Épigénomiques & Contrôles d'Intégrité */}
+      <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <h4 className="text-base font-semibold text-white flex items-center gap-2">
+              <AlertTriangle size={16} className={DETECTION_SEVERITY_META[detectionSummary.highestSeverity].toneClass} />
+              Détections Épigénomiques &amp; Contrôles d&apos;Intégrité
+            </h4>
+            <p className="text-xs text-slate-400 mt-1">
+              Sondes continues différentiables sur la symétrie chromosomique, les inversions de lignée, l&apos;épistasie antagoniste et la concentration sans preuve.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs font-mono tabular-nums shrink-0">
+            <span className="text-slate-300">
+              Santé : <span className="font-bold text-white">{detectionSummary.overallHealthScore.toFixed(1)}%</span>
+            </span>
+            <span aria-hidden="true" className="text-slate-600">·</span>
+            <span className={DETECTION_SEVERITY_META[detectionSummary.highestSeverity].toneClass}>
+              {DETECTION_SEVERITY_META[detectionSummary.highestSeverity].glyph}{" "}
+              {DETECTION_SEVERITY_META[detectionSummary.highestSeverity].label} ({detectionSummary.alertCount} alerte(s))
+            </span>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+          {detections.map((det) => {
+            const sevMeta = DETECTION_SEVERITY_META[det.severity];
+            return (
+              <div
+                key={det.id}
+                className="p-4 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-2.5"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="text-xs font-semibold text-white leading-snug">{det.title}</div>
+                  <span className={`text-[11px] font-mono font-semibold whitespace-nowrap shrink-0 ${sevMeta.toneClass}`}>
+                    {sevMeta.glyph} {sevMeta.label}
+                  </span>
+                </div>
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[11px] font-mono tabular-nums text-slate-400">
+                    <span>Sévérité continue</span>
+                    <span className="text-slate-200">{(det.severityScore * 100).toFixed(1)}%</span>
+                  </div>
+                  <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                    <div
+                      className={`h-full ${sevMeta.barClass}`}
+                      style={{ width: `${Math.min(100, Math.max(2, det.severityScore * 100))}%` }}
+                    />
+                  </div>
+                </div>
+                <p className="text-[11px] text-slate-300 leading-relaxed font-mono">{det.detail}</p>
+                <p className="text-[11px] text-slate-400 leading-relaxed">{det.recommendedAction}</p>
+              </div>
+            );
+          })}
         </div>
       </section>
 
@@ -983,6 +1081,40 @@ export const DnaGeneSequencerPanel: React.FC<{
                     </div>
                   </div>
                 </div>
+
+                {walkForward.hedgeCrossover && (() => {
+                  const hc = walkForward.hedgeCrossover;
+                  const meta = DETECTION_SEVERITY_META[hc.severity];
+                  return (
+                    <div className="p-4 bg-slate-950/70 border border-slate-800 rounded-xl flex flex-col md:flex-row md:items-center justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2.5 flex-wrap">
+                          <span className={`text-xs font-mono font-semibold ${meta.toneClass}`}>
+                            {meta.glyph} {meta.label}
+                          </span>
+                          <span className="text-xs font-semibold text-white">{hc.title}</span>
+                          <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                            Sévérité {(hc.severityScore * 100).toFixed(1)}%
+                          </span>
+                        </div>
+                        <p className="text-[11px] font-mono text-slate-300">{hc.detail}</p>
+                        <p className="text-[11px] text-slate-400">{hc.recommendedAction}</p>
+                      </div>
+                      <div className="w-full md:w-44 shrink-0 space-y-1">
+                        <div className="flex justify-between text-[10px] font-mono text-slate-400 tabular-nums">
+                          <span>Écart Hedge OOS</span>
+                          <span>{(hc.severityScore * 100).toFixed(1)}%</span>
+                        </div>
+                        <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full ${meta.barClass}`}
+                            style={{ width: `${Math.min(100, Math.max(2, hc.severityScore * 100))}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="overflow-x-auto border border-slate-800 rounded-xl">
                   <table className="w-full text-left border-collapse">

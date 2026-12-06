@@ -6,7 +6,40 @@ on:
     branches: [main]
 
 jobs:
+  rust-wasm:
+    name: Rust Core & WASM ABI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/loto-core
+            crates/loto-engine
+      - name: Installer wasm-pack
+        run: |
+          if ! command -v wasm-pack >/dev/null 2>&1; then
+            curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+          fi
+      - name: Tests unitaires & golden fixtures Rust
+        run: |
+          cargo test --manifest-path crates/loto-core/Cargo.toml
+          cargo test --manifest-path crates/loto-engine/Cargo.toml
+      - name: Build WASM & vérification ABI stricte
+        run: |
+          npm ci
+          npm run build:wasm
+          npm run verify:wasm -- --strict
+
   quality:
+    name: TypeScript, Tests & Build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,5 +49,6 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
+      - run: npm run verify:wasm
       - run: npm test -- --maxWorkers=1
       - run: npm run build

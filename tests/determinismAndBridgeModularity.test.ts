@@ -167,4 +167,53 @@ describe('Durcissement déterminisme & modularisation bridges WASM', () => {
     });
     expect(wfStep.top5Epi.length).toBe(5);
   });
+
+  it('lotoEngineBridge agit comme façade modulaire (< 100 lignes) et expose tous les bridges de domaine', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const bridgePath = path.resolve(__dirname, '../src/services/wasm/lotoEngineBridge.ts');
+    const lines = fs.readFileSync(bridgePath, 'utf8').split('\n').length;
+    expect(lines).toBeLessThan(100);
+
+    const bridge = await import('../src/services/wasm/lotoEngineBridge');
+    const expectedSymbols = [
+      'computeRobustHurstHpc',
+      'computeFftPowerSpectrumHpc',
+      'computeCrossHawkesKernelHpc',
+      'computeMarkovTransitionHpc',
+      'solveCombinatorialAnnealingHpc',
+      'computeTopologicalLyapunovHpc',
+      'computeCooccurrenceTensorHpc',
+      'computeDominoAdvectionHpc',
+      'computeButterflyLyapunovHpc',
+      'computeGraphHeatKernelHpc',
+      'computeChainReactionResonanceHpc',
+      'computeDifferentiable4PhenomenaFusionHpc',
+      'getStoreNetworkId',
+      'getInterDrawCacheKey',
+      'computeInterDrawCouplingHpc',
+      'computeNetworkDominoHpc',
+      'computeBivariateCrossDyadsHpc',
+      'runAntColonyOptimizationHpc',
+      'computeHybridRegimeWeightsHpc',
+      'computeFrequencyCountsHpc',
+      'getOrCreateNativeStoreInstance',
+      'clearStoreTimeline',
+      'clearAndReloadStore',
+      'bootstrapStoreFromJson',
+      'appendSingleDrawToStore',
+      'getStoreFrequencies',
+      'getStoreCurrentGaps',
+      'getStoreDrawCount',
+      'getStoreTelemetry',
+      'runNativePredictionHpc',
+      'analyzeDrawHistoryHpc',
+      'generateDiversifiedPortfolioHpc',
+      'computeWalkForwardCalibrationHpc',
+      'computeStackedChannelWeightsHpc',
+    ];
+    for (const sym of expectedSymbols) {
+      expect(typeof (bridge as Record<string, unknown>)[sym], `Symbole manquant: ${sym}`).toBe('function');
+    }
+  });
 });

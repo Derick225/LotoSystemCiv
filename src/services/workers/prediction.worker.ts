@@ -27,6 +27,7 @@ self.onmessage = async (e: MessageEvent) => {
     isForensicOptimized,
     useSpatioTemporalHawkes,
     preloadedForensicReports,
+    preloadedDnaLineage,
     userOptions,
     _basePrediction,
     predictionStrategy
@@ -71,7 +72,8 @@ self.onmessage = async (e: MessageEvent) => {
           self.postMessage({ taskId, isProgress: true, progress, message });
         },
         preloadedForensicReports,
-        predictionStrategy
+        predictionStrategy,
+        preloadedDnaLineage
       );
       self.postMessage({ taskId, success: true, result });
     }

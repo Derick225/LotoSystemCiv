@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Copy,
   Cpu,
+  Dna,
   Download,
   FileText,
   Network,
@@ -764,6 +765,83 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+              {/* EpiGenome-SQ Régulation Active */}
+              {prediction.epigenomeSummary && (
+                <div className="bg-slate-900/40 p-6 rounded-[2rem] border border-slate-800/80 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-2">
+                      <Dna size={14} className="text-cyan-400" />
+                      EpiGenome-SQ Régulation Live
+                    </h3>
+                    <span className="text-[11px] font-mono text-cyan-300 tabular-nums">
+                      {prediction.epigenomeSummary.sequenceSignature}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+                    <div className="p-3 bg-slate-950/60 border border-slate-800/70 rounded-xl">
+                      <span className="text-[10px] text-slate-500 block">Modulation γ</span>
+                      <span className="text-white font-bold">
+                        {(prediction.epigenomeSummary.applyFactor * 100).toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="p-3 bg-slate-950/60 border border-slate-800/70 rounded-xl">
+                      <span className="text-[10px] text-slate-500 block">Cohérence Épi.</span>
+                      <span className="text-cyan-300 font-bold">
+                        {prediction.epigenomeSummary.epistaticCoherenceScore.toFixed(1)}%
+                      </span>
+                    </div>
+                    <div className="p-3 bg-slate-950/60 border border-slate-800/70 rounded-xl">
+                      <span className="text-[10px] text-slate-500 block">Santé &amp; Sondes</span>
+                      <span
+                        className={`font-bold ${
+                          prediction.epigenomeSummary.highestSeverity === "NOMINAL"
+                            ? "text-emerald-400"
+                            : prediction.epigenomeSummary.highestSeverity === "WATCH"
+                              ? "text-cyan-400"
+                              : "text-amber-400"
+                        }`}
+                      >
+                        {prediction.epigenomeSummary.overallHealthScore.toFixed(1)}% ({prediction.epigenomeSummary.alertCount} al.)
+                      </span>
+                    </div>
+                    <div className="p-3 bg-slate-950/60 border border-slate-800/70 rounded-xl">
+                      <span className="text-[10px] text-slate-500 block">Gènes Effectifs</span>
+                      <span className="text-slate-200 font-bold">
+                        {prediction.epigenomeSummary.effectiveActiveGenes.toFixed(1)} N_eff
+                      </span>
+                    </div>
+                  </div>
+
+                  {prediction.epigenomeSummary.topCodons.length > 0 && (
+                    <div className="text-[11px] font-mono text-slate-300 space-y-1">
+                      <span className="text-[10px] uppercase tracking-wider text-slate-500 block">
+                        Codons Synergiques Actifs
+                      </span>
+                      <div className="flex flex-wrap gap-3 tabular-nums">
+                        {prediction.epigenomeSummary.topCodons.map((c) => (
+                          <span key={c.id} className="text-emerald-400">
+                            {c.labels.join(" ⊕ ")} (+{(c.synergyLift * 100).toFixed(1)}%)
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {prediction.epigenomeSummary.alertCount > 0 && (
+                    <div className="pt-2 border-t border-slate-800/70 space-y-1 text-[11px] font-mono">
+                      {prediction.epigenomeSummary.detections
+                        .filter((d) => d.severityScore >= 0.25)
+                        .slice(0, 2)
+                        .map((d) => (
+                          <div key={d.id} className="text-amber-300">
+                            ▲ {d.title} ({(d.severityScore * 100).toFixed(0)}%) — {d.detail}
+                          </div>
+                        ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

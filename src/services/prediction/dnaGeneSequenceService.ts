@@ -65,6 +65,8 @@ import {
   type ConformalInterval,
   type CalibrationPairs,
 } from './onlineCalibrationService';
+import { globalCache, CACHE_TTL } from '../cache/CacheService';
+import { hashHistoryContent } from './microSgd';
 
 export type ChromosomalArm =
   | 'STOCHASTIC_INFERENCE'
@@ -126,11 +128,46 @@ export interface DnaGeneCodon {
   description: string;
 }
 
+export type EpigenomeDetectionSeverity =
+  | 'NOMINAL'
+  | 'WATCH'
+  | 'WARNING'
+  | 'CRITICAL';
+
+export type EpigenomeDetectionType =
+  | 'CHROMOSOMAL_ARM_IMBALANCE'
+  | 'LINEAGE_RANK_INVERSION'
+  | 'EPISTATIC_ANTAGONISM_CONFLICT'
+  | 'PROOF_STARVATION_CONCENTRATION'
+  | 'HURST_ENTROPY_REGIME_MISMATCH'
+  | 'HEDGE_REGIME_CROSSOVER';
+
+export interface EpigenomeDetection {
+  id: string;
+  type: EpigenomeDetectionType;
+  title: string;
+  severity: EpigenomeDetectionSeverity;
+  severityScore: number; // [0, 1] continu
+  affectedGenes: AlgoKey[];
+  detail: string;
+  recommendedAction: string;
+}
+
+export interface EpigenomeDetectionSummary {
+  overallHealthScore: number; // [0, 100]
+  maxSeverityScore: number; // [0, 1]
+  highestSeverity: EpigenomeDetectionSeverity;
+  alertCount: number; // nombre de détections >= WATCH (severityScore >= 0.25)
+  dominantAnomalyType: EpigenomeDetectionType | null;
+}
+
 export interface DnaGeneSequenceMetrics {
   kendallTauShiftVsActive: number; // Distance normalisée [0, 1] entre séquence active et optimisée
   kendallTauShiftVsCanonical: number; // Distance normalisée [0, 1] vs ordre canonique
   spearmanFootruleNormalized: number; // [0, 1]
   shannonWeightDiversity: number; // Entropie normalisée des poids [0, 1]
+  herfindahlIndex: number; // Indice de concentration HHI = Σ w_k²
+  effectiveActiveGenes: number; // Nombre effectif de gènes actifs N_eff = 1 / HHI
   epistaticCoherenceScore: number; // [0, 100]
   armDistribution: Record<ChromosomalArm, { weightShare: number; geneCount: number; meanSignal: number }>;
   armBalanceEntropy: number; // [0, 1]
@@ -186,6 +223,8 @@ export interface DnaGeneSynthesisResult {
   epistaticCouplings: EpistaticCoupling[];
   codons: DnaGeneCodon[];
   sequenceMetrics: DnaGeneSequenceMetrics;
+  detections: EpigenomeDetection[];
+  detectionSummary: EpigenomeDetectionSummary;
   initialWeights: AlgoWeights;
   optimizedWeights: AlgoWeights;
   auditTrail: string[];
@@ -1305,18 +1344,24 @@ export function synthesizeDnaGeneSequenceAndWeights(
     optimizedSequenceOrder
   );
 
-  // Diversité de Shannon des poids optimisés
+  // Diversité de Shannon, HHI et nombre effectif de gènes actifs (N_eff)
   let shannonW = 0;
+  let herfindahlIndex = 0;
   let activeCountForEntropy = 0;
   validKeys.forEach((k) => {
     const w = optimizedWeights[k] || 0;
     if (w > 0) {
       activeCountForEntropy++;
       shannonW -= w * Math.log2(w);
+      herfindahlIndex += w * w;
     }
   });
   const maxShannonW = Math.log2(Math.max(2, activeCountForEntropy));
   const shannonWeightDiversity = maxShannonW > 0 ? Math.min(1, shannonW / maxShannonW) : 1;
+  const effectiveActiveGenes =
+    herfindahlIndex > 1e-12
+      ? Math.min(activeCount, Math.max(1, 1.0 / herfindahlIndex))
+      : activeCount;
 
   // Distribution par bras chromosomique
   const armDistribution: DnaGeneSequenceMetrics['armDistribution'] = {
@@ -1364,11 +1409,187 @@ export function synthesizeDnaGeneSequenceAndWeights(
     geneSequence.length > 0
       ? (geneSequence.reduce((s, g) => s + g.ebCredibility, 0) / geneSequence.length) * 100
       : 0;
+
+  // 13. Suite de Détections Épigénomiques Continues (Zéro nombre magique, Zéro seuil binaire)
+  const detections: EpigenomeDetection[] = [];
+
+  // Détecteur 1 : Déséquilibre des Bras Chromosomiques
+  const armEntries = (Object.keys(armDistribution) as ChromosomalArm[]).map((arm) => ({
+    arm,
+    share: armDistribution[arm].weightShare,
+  }));
+  armEntries.sort((a, b) => b.share - a.share);
+  const dominantArm = armEntries[0];
+  const weakestArm = armEntries[armEntries.length - 1];
+  const excessArmGap = Math.max(0, (dominantArm.share - 0.25) / 0.75);
+  const armSeverityScore = parseFloat(
+    Math.min(1, Math.tanh((1.0 - armBalanceEntropy) * 2.0 + excessArmGap * 2.0)).toFixed(4)
+  );
+  const dominantArmGenes = geneSequence
+    .filter((g) => g.chromosomalArm === dominantArm.arm && g.expressionState !== 'SILENCED')
+    .slice(0, 4)
+    .map((g) => g.key);
+  detections.push({
+    id: 'det_chromosomal_arm_imbalance',
+    type: 'CHROMOSOMAL_ARM_IMBALANCE',
+    title: 'Asymétrie des Bras Chromosomiques',
+    severity: classifyEpigenomeSeverity(armSeverityScore),
+    severityScore: armSeverityScore,
+    affectedGenes: dominantArmGenes,
+    detail: `Bras dominant « ${CHROMOSOMAL_ARM_LABELS[dominantArm.arm]} » à ${(dominantArm.share * 100).toFixed(1)}% vs bras minimal à ${(weakestArm.share * 100).toFixed(1)}% (entropie ${(armBalanceEntropy * 100).toFixed(1)}%).`,
+    recommendedAction:
+      armSeverityScore >= 0.25
+        ? 'Rééquilibrer la diversité inter-bras via régularisation orthogonale.'
+        : 'Répartition chromosomique homogène autour des 4 bras fonctionnels.',
+  });
+
+  // Détecteur 2 : Inversion de Rang Chromosomique (Kendall-Tau vs Actif & Lignée ADN)
+  let lineageShiftTau = 0;
+  if (cleanLineage.length > 0) {
+    const latestWithSeq = [...cleanLineage]
+      .reverse()
+      .find((rec) => Array.isArray(rec.sequenceProfile?.orderedGenes) && rec.sequenceProfile!.orderedGenes!.length > 0);
+    if (latestWithSeq?.sequenceProfile?.orderedGenes) {
+      lineageShiftTau = computeNormalizedKendallTauDistance(
+        latestWithSeq.sequenceProfile.orderedGenes as AlgoKey[],
+        optimizedSequenceOrder
+      );
+    }
+  }
+  const maxRankTau = Math.max(kendallTauShiftVsActive, lineageShiftTau);
+  const inversionSeverityScore = parseFloat(
+    Math.min(1, Math.tanh(Math.SQRT2 * maxRankTau)).toFixed(4)
+  );
+  const topShiftedGenes = [...geneSequence]
+    .sort((a, b) => Math.abs(b.rankShift) - Math.abs(a.rankShift))
+    .filter((g) => g.rankShift !== 0)
+    .slice(0, 4)
+    .map((g) => g.key);
+  detections.push({
+    id: 'det_lineage_rank_inversion',
+    type: 'LINEAGE_RANK_INVERSION',
+    title: 'Inversion Hiérarchique de Séquence',
+    severity: classifyEpigenomeSeverity(inversionSeverityScore),
+    severityScore: inversionSeverityScore,
+    affectedGenes: topShiftedGenes,
+    detail: `Décalage Kendall-Tau=${(kendallTauShiftVsActive * 100).toFixed(1)}% vs poids actifs${cleanLineage.length > 0 ? ` · Δ lignée=${(lineageShiftTau * 100).toFixed(1)}%` : ''} (Spearman=${(spearmanFootruleNormalized * 100).toFixed(1)}%).`,
+    recommendedAction:
+      inversionSeverityScore >= 0.25
+        ? 'Contrôler la stabilité OOS avant promotion complète de la nouvelle séquence.'
+        : 'Hiérarchie génomique stable par rapport aux poids actifs et à la lignée.',
+  });
+
+  // Détecteur 3 : Conflit Épistasique Redondant / Antagoniste
+  const antagonistPairs = epistaticCouplings.filter((c) => c.couplingStrength < 0);
+  let antagonismMass = 0;
+  const conflictGeneScores = new Map<AlgoKey, number>();
+  for (const pair of antagonistPairs) {
+    const wA = optimizedWeights[pair.geneA] || 0;
+    const wB = optimizedWeights[pair.geneB] || 0;
+    const contrib = Math.abs(pair.couplingStrength) * Math.sqrt(Math.max(0, wA * wB)) * activeCount;
+    antagonismMass += contrib;
+    conflictGeneScores.set(pair.geneA, (conflictGeneScores.get(pair.geneA) ?? 0) + contrib);
+    conflictGeneScores.set(pair.geneB, (conflictGeneScores.get(pair.geneB) ?? 0) + contrib);
+  }
+  const antagSeverityScore = parseFloat(Math.min(1, Math.tanh(antagonismMass)).toFixed(4));
+  const conflictGenes = Array.from(conflictGeneScores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 4)
+    .map(([k]) => k);
+  const flaggedAntagonists = epistaticCouplings.filter((c) => c.classification === 'REDUNDANT_ANTAGONIST').length;
+  detections.push({
+    id: 'det_epistatic_antagonism_conflict',
+    type: 'EPISTATIC_ANTAGONISM_CONFLICT',
+    title: 'Conflit Épistasique & Redondance',
+    severity: classifyEpigenomeSeverity(antagSeverityScore),
+    severityScore: antagSeverityScore,
+    affectedGenes: conflictGenes,
+    detail: `${flaggedAntagonists} paire(s) antagoniste(s) FDR-significative(s) · masse de collision pondérée=${antagonismMass.toFixed(3)}.`,
+    recommendedAction:
+      antagSeverityScore >= 0.25
+        ? 'Laisser la pénalité quadratique bilinéaire et la décorrélation orthogonale amortir les paires redondantes.'
+        : 'Aucune interférence épistasique destructrice détectée entre canaux actifs.',
+  });
+
+  // Détecteur 4 : Concentration Non Prouvée (Proof-Starvation Concentration)
+  let weightedEbCred = 0;
+  geneSequence.forEach((g) => {
+    weightedEbCred += g.optimizedWeight * g.ebCredibility;
+  });
+  const proofDeficit = Math.max(0, 1.0 - weightedEbCred);
+  const effGeneLossFraction = Math.max(0, (activeCount - effectiveActiveGenes) / Math.max(1, activeCount));
+  const starvationSeverityScore = parseFloat(
+    Math.min(1, Math.tanh(2.0 * proofDeficit * effGeneLossFraction)).toFixed(4)
+  );
+  const unprovenConcentratedGenes = geneSequence
+    .filter((g) => !g.hasEmpiricalProof && g.optimizedWeight > 1.0 / activeCount)
+    .slice(0, 4)
+    .map((g) => g.key);
+  detections.push({
+    id: 'det_proof_starvation_concentration',
+    type: 'PROOF_STARVATION_CONCENTRATION',
+    title: 'Concentration Sans Preuve Empirique',
+    severity: classifyEpigenomeSeverity(starvationSeverityScore),
+    severityScore: starvationSeverityScore,
+    affectedGenes: unprovenConcentratedGenes,
+    detail: `Gènes effectifs N_eff=${effectiveActiveGenes.toFixed(1)}/${activeCount} (HHI=${herfindahlIndex.toFixed(4)}) · déficit de preuve EB=${(proofDeficit * 100).toFixed(1)}%.`,
+    recommendedAction:
+      starvationSeverityScore >= 0.25
+        ? 'Maintenir le rétrécissement Empirical-Bayes vers la distribution neutre tant que Westfall-Young max-T reste muet.'
+        : 'Concentration des poids proportionnelle aux preuves empiriques disponibles.',
+  });
+
+  // Détecteur 5 : Désalignement Régime Stochastique (Hurst / Entropie vs Allocation Bras)
+  const persistenceIndex = Math.max(0, 2.0 * (bounds.hurstExponent - 0.5));
+  const antipersistenceIndex = Math.max(0, 2.0 * (0.5 - bounds.hurstExponent));
+  const memoryArmsShare =
+    armDistribution.SPECTRAL_FRACTAL.weightShare + armDistribution.STOCHASTIC_INFERENCE.weightShare;
+  const cadenceArmShare = armDistribution.TEMPORAL_CADENCE.weightShare;
+  const memoryMismatch = persistenceIndex * Math.max(0, 0.5 - memoryArmsShare) * 2.0;
+  const antiMismatch = antipersistenceIndex * Math.max(0, 0.25 - cadenceArmShare) * 4.0;
+  const sampleReliability = Math.tanh(Math.sqrt(pureHistory.length / (90.0 / 5.0)));
+  const regimeSeverityScore = parseFloat(
+    Math.min(1, Math.tanh((memoryMismatch + antiMismatch) * 2.0 * sampleReliability)).toFixed(4)
+  );
+  detections.push({
+    id: 'det_hurst_entropy_regime_mismatch',
+    type: 'HURST_ENTROPY_REGIME_MISMATCH',
+    title: 'Alignement Régime Hurst / Chromosomes',
+    severity: classifyEpigenomeSeverity(regimeSeverityScore),
+    severityScore: regimeSeverityScore,
+    affectedGenes: [],
+    detail: `H=${bounds.hurstExponent.toFixed(3)}, S=${normalizedEntropy.toFixed(3)} · Bras mémoire/spectral=${(memoryArmsShare * 100).toFixed(1)}%, Cadence=${(cadenceArmShare * 100).toFixed(1)}%.`,
+    recommendedAction:
+      regimeSeverityScore >= 0.25
+        ? 'Activer le blend hybride ou recalibrer les bras selon le régime de Hurst mesuré.'
+        : 'Allocation chromosomique cohérente avec le régime thermodynamique du tirage.',
+  });
+
+  const sortedBySev = [...detections].sort((a, b) => b.severityScore - a.severityScore);
+  const maxSeverityScore = sortedBySev[0]?.severityScore ?? 0;
+  const rmsSeverity =
+    detections.length > 0
+      ? Math.sqrt(detections.reduce((s, d) => s + d.severityScore * d.severityScore, 0) / detections.length)
+      : 0;
+  const detectionSummary: EpigenomeDetectionSummary = {
+    overallHealthScore: parseFloat(Math.max(0, Math.min(100, (1.0 - rmsSeverity) * 100)).toFixed(1)),
+    maxSeverityScore,
+    highestSeverity: classifyEpigenomeSeverity(maxSeverityScore),
+    alertCount: detections.filter((d) => d.severityScore >= 0.25).length,
+    dominantAnomalyType: maxSeverityScore >= 0.25 ? sortedBySev[0].type : null,
+  };
+
+  const deterministicComputedAt =
+    Number.isFinite(causalCutoff) && causalCutoff > 0
+      ? new Date(causalCutoff).toISOString()
+      : new Date(0).toISOString();
+
   const auditTrail: string[] = [
     `Séquençage Génomique EpiGenome-SQ exécuté sur ${drawName} (${pureHistory.length} tirages, H=${bounds.hurstExponent.toFixed(3)}, S=${normalizedEntropy.toFixed(3)}).`,
     `Sources fusionnées : ${usableForensics.length} rapport(s) post-mortem, ${combinedAutopsies.length} autopsie(s) fermée(s), ${genomicEvaluatedCount} gènes d'audit génomique, ${cleanLineage.length} génération(s) ADN.`,
-    `Séquence chromosomique : ${sequenceSignature} (Décalage Kendall-Tau=${(kendallTauShiftVsActive * 100).toFixed(1)}%, Diversité Shannon=${(shannonWeightDiversity * 100).toFixed(1)}%).`,
+    `Séquence chromosomique : ${sequenceSignature} (Décalage Kendall-Tau=${(kendallTauShiftVsActive * 100).toFixed(1)}%, Diversité Shannon=${(shannonWeightDiversity * 100).toFixed(1)}%, N_eff=${effectiveActiveGenes.toFixed(1)}/${activeCount}).`,
     `Rétrécissement Empirical-Bayes : crédibilité moyenne ${meanEbCredPct.toFixed(1)}% (${provenCount}/${K} gène(s) WY max-T) ; ${codons.length} codon(s) épistasique(s) identifié(s).`,
+    `Contrôle intégrité épigénomique : santé ${detectionSummary.overallHealthScore.toFixed(1)}% · ${detectionSummary.alertCount} alerte(s) active(s) (${detectionSummary.highestSeverity}).`,
     wasDamped
       ? `Régulation critique appliquée : Δmax=${(maxDelta * 100).toFixed(2)}% > seuil τ=${(criticalThreshold * 100).toFixed(2)}% (facteur amortissement=${dampingFactor.toFixed(3)}).`
       : `Dérive maîtrisée : Δmax=${(finalDriftMetrics.maxDelta * 100).toFixed(2)}% <= seuil τ=${(criticalThreshold * 100).toFixed(2)}%.`,
@@ -1376,7 +1597,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
 
   return {
     drawName,
-    computedAt: new Date().toISOString(),
+    computedAt: deterministicComputedAt,
     sequenceFingerprint: baseFingerprint,
     sourcesUsed: {
       historyDraws: pureHistory.length,
@@ -1406,6 +1627,8 @@ export function synthesizeDnaGeneSequenceAndWeights(
       kendallTauShiftVsCanonical: parseFloat(kendallTauShiftVsCanonical.toFixed(4)),
       spearmanFootruleNormalized: parseFloat(spearmanFootruleNormalized.toFixed(4)),
       shannonWeightDiversity: parseFloat(shannonWeightDiversity.toFixed(4)),
+      herfindahlIndex: parseFloat(herfindahlIndex.toFixed(6)),
+      effectiveActiveGenes: parseFloat(effectiveActiveGenes.toFixed(2)),
       epistaticCoherenceScore,
       armDistribution,
       armBalanceEntropy,
@@ -1416,10 +1639,163 @@ export function synthesizeDnaGeneSequenceAndWeights(
       dampingFactor: parseFloat(dampingFactor.toFixed(4)),
       sequenceSignature,
     },
+    detections,
+    detectionSummary,
     initialWeights,
     optimizedWeights,
     auditTrail,
   };
+}
+
+export function classifyEpigenomeSeverity(score: number): EpigenomeDetectionSeverity {
+  if (score >= 0.75) return 'CRITICAL';
+  if (score >= 0.50) return 'WARNING';
+  if (score >= 0.25) return 'WATCH';
+  return 'NOMINAL';
+}
+
+function hashAlgoWeightsCompact(weights?: AlgoWeights): string {
+  if (!weights) return 'def';
+  const keys = Object.keys(weights).sort();
+  let h = 0x811c9dc5;
+  for (const k of keys) {
+    const val = (weights as Record<string, number>)[k];
+    if (val !== undefined && val !== 0) {
+      const s = `${k}:${Math.round(val * 10000)}`;
+      for (let i = 0; i < s.length; i++) {
+        h ^= s.charCodeAt(i);
+        h = Math.imul(h, 0x01000193);
+      }
+    }
+  }
+  return (h >>> 0).toString(16);
+}
+
+/**
+ * Découverte causale et mise en cache de la matrice d'épistasie conjointe I(i, j) = Δ(i,j) - Δ(i) - Δ(j)
+ * à partir des transitions historiques vérifiées (pureHistory[t+1..] -> pureHistory[t]).
+ * 100% causale, déterministe et isolée par réseau/tirage (AGENTS.md).
+ */
+export async function computeCausalJointEpistasisMatrix(
+  drawName: string,
+  history: DrawResult[],
+  currentWeights: AlgoWeights,
+  maxTransitions: number = 1
+): Promise<JointChannelEpistasisMatrix | null> {
+  const pureHistory = purifyHistoryForDraw(drawName, history || []);
+  const minTrain = 11;
+  if (pureHistory.length < minTrain + 1) return null;
+
+  const transitionsCount = Math.max(1, Math.min(Math.floor(maxTransitions), pureHistory.length - minTrain));
+  const networkId = getDrawNetworkId(drawName) ?? 'isolated';
+  const normDraw = normalizeDrawName(drawName);
+  const keyParams = `${networkId}_${normDraw}_${pureHistory.length}_${hashHistoryContent(pureHistory)}_w_${hashAlgoWeightsCompact(currentWeights)}_t${transitionsCount}`;
+  const cacheKey = globalCache.generateKey('epigenome_epistasis', drawName, keyParams);
+
+  return globalCache.getOrCompute(
+    cacheKey,
+    async () => {
+      const validKeys = Object.values(AlgoKey);
+      const K = validKeys.length;
+      const accumInteraction = new Float64Array(K * K);
+      const accumSingleDelta = new Float64Array(K);
+      let evaluated = 0;
+
+      for (let t = 0; t < transitionsCount; t++) {
+        const targetDraw = pureHistory[t];
+        const trainHistory = pureHistory.slice(t + 1);
+        const { winners } = extractDrawNumbers(targetDraw);
+        if (winners.length === 0 || trainHistory.length < minTrain) continue;
+
+        const hasMachine = drawHasMachineNumbers(drawName, trainHistory);
+        const safeWeights = normalizeWeights({
+          ...getDefaultWeights(),
+          ...(currentWeights || {}),
+          ...(hasMachine ? {} : { [AlgoKey.MACHINE_TRANSFER]: 0 }),
+        });
+
+        const [features, advancedMetrics] = await Promise.all([
+          extractFeatures(drawName, trainHistory),
+          computeAdvancedMetrics(trainHistory, drawName, {}, false, undefined),
+        ]);
+        const bounds = calculateStatisticalBounds(trainHistory);
+        const ctx: AlgorithmContext = {
+          features,
+          advancedMetrics,
+          history: trainHistory,
+          weights: { ...safeWeights },
+          algoWeights: { ...safeWeights },
+          statisticalBounds: bounds,
+          deterministicSeed: deriveSeedFromHistory(trainHistory),
+          drawName,
+          pluginCache: {},
+        };
+
+        algorithmRegistry.forEach((plugin) => {
+          try {
+            if (typeof plugin.precompute === 'function') {
+              plugin.precompute(ctx);
+            }
+          } catch {
+            // Repli silencieux sur plugin
+          }
+        });
+
+        const algoScores: Record<string, Float32Array> = {};
+        validKeys.forEach((k) => {
+          algoScores[k] = new Float32Array(91);
+        });
+
+        for (let pIdx = 0; pIdx < algorithmRegistry.length; pIdx++) {
+          const plugin = algorithmRegistry[pIdx];
+          if (!hasMachine && plugin.key === AlgoKey.MACHINE_TRANSFER) continue;
+          const arr = algoScores[plugin.key];
+          if (!arr) continue;
+          for (let num = 1; num <= 90; num++) {
+            try {
+              const ev = plugin.evaluate(num, ctx);
+              arr[num] =
+                typeof ev.score === 'number' && Number.isFinite(ev.score)
+                  ? Math.max(0, Math.min(100, ev.score)) / 100.0
+                  : 0;
+            } catch {
+              arr[num] = 0;
+            }
+          }
+        }
+
+        const stepJoint = computeJointChannelAblationMatrix({
+          channelKeys: validKeys,
+          algoScores,
+          weights: safeWeights as unknown as Record<string, number>,
+          actualWinners: winners,
+        });
+        for (let idx = 0; idx < K * K; idx++) {
+          accumInteraction[idx] += stepJoint.interactionFlat[idx];
+        }
+        for (let kIdx = 0; kIdx < K; kIdx++) {
+          accumSingleDelta[kIdx] += stepJoint.singleDelta[kIdx] ?? 0;
+        }
+        evaluated++;
+      }
+
+      if (evaluated === 0) return null;
+      for (let idx = 0; idx < K * K; idx++) {
+        accumInteraction[idx] /= evaluated;
+      }
+      for (let kIdx = 0; kIdx < K; kIdx++) {
+        accumSingleDelta[kIdx] /= evaluated;
+      }
+
+      return {
+        channelKeys: validKeys,
+        interactionFlat: accumInteraction,
+        singleDelta: accumSingleDelta,
+      };
+    },
+    CACHE_TTL.MEDIUM,
+    drawName
+  );
 }
 
 /**
@@ -1436,22 +1812,34 @@ export async function runUnifiedDnaGeneSequencer(
     batchAutopsy?: BatchClosedLoopAutopsyResult | null;
     genomicAudit?: GenomicAuditReport | null;
     forensicReports?: ForensicReport[];
+    dnaLineage?: ModelDnaRecord[];
+    jointEpistasis?: JointChannelEpistasisMatrix | null;
+    autoDiscoverEpistasis?: boolean;
     applyWeights?: boolean;
     isRetroactive?: boolean;
     allowCriticalDrift?: boolean;
   }
 ): Promise<DnaGeneSynthesisResult> {
   const pureHistory = purifyHistoryForDraw(drawName, history || []);
+  const shouldDiscoverEpistasis =
+    options?.jointEpistasis === undefined &&
+    options?.autoDiscoverEpistasis !== false &&
+    pureHistory.length >= 12;
 
-  const [localForensics, dnaLineage, dnaDriftReport] = await Promise.all([
+  const [localForensics, dnaLineage, dnaDriftReport, autoEpistasis] = await Promise.all([
     options?.forensicReports
       ? Promise.resolve(options.forensicReports)
       : import('../postPredictionAnalysisService')
           .then((m) => m.getLocalForensicReports())
           .catch(() => [] as ForensicReport[]),
-    getModelDnaHistory(drawName, 40).catch(() => [] as ModelDnaRecord[]),
+    options?.dnaLineage
+      ? Promise.resolve(options.dnaLineage)
+      : getModelDnaHistory(drawName, 40).catch(() => [] as ModelDnaRecord[]),
     pureHistory.length >= 5
       ? calculateDnaPerformanceDrift(drawName, pureHistory, currentWeights).catch(() => null)
+      : Promise.resolve(null),
+    shouldDiscoverEpistasis
+      ? computeCausalJointEpistasisMatrix(drawName, pureHistory, currentWeights, 1).catch(() => null)
       : Promise.resolve(null),
   ]);
 
@@ -1465,6 +1853,7 @@ export async function runUnifiedDnaGeneSequencer(
     genomicAudit: options?.genomicAudit,
     dnaDriftReport,
     dnaLineage,
+    jointEpistasis: options?.jointEpistasis !== undefined ? options.jointEpistasis : autoEpistasis,
     allowCriticalDrift: options?.allowCriticalDrift,
   });
 
@@ -1651,6 +2040,7 @@ export interface DnaGeneWalkForwardResult {
     deltaHitsVsBaseline: number;
     brierSkillScoreVsBaseline: number;
   };
+  hedgeCrossover?: EpigenomeDetection;
   epigenomeZScoreVsH0: number;
   permutationTest: PairedPermutationTestResult;
   brierPermutationTest: PairedPermutationTestResult;
@@ -1889,10 +2279,16 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
     ...(hasMachine ? {} : { [AlgoKey.MACHINE_TRANSFER]: 0 }),
   });
 
+  const latestHistTs = pureHistory.length > 0 ? parseStrictTimestampMs(pureHistory[0].date) : null;
+  const deterministicEvaluatedAt =
+    latestHistTs !== null && Number.isFinite(latestHistTs) && latestHistTs > 0
+      ? new Date(latestHistTs).toISOString()
+      : new Date(0).toISOString();
+
   if (pureHistory.length < 11 || targetSteps < 2) {
     return {
       drawName,
-      evaluatedAt: new Date().toISOString(),
+      evaluatedAt: deterministicEvaluatedAt,
       status: 'INSUFFICIENT_DATA',
       verdict: 'INSUFFICIENT_DATA',
       evaluatedDrawsCount: 0,
@@ -2115,23 +2511,28 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
       }
     }
 
-    // Calibration nested OOS de la température softmax τ uniquement à partir des pas OOS déjà observés
+    // Calibration nested OOS continue par moyenne pondérée de Boltzmann sur la grille Log-Loss
+    // (η_t = √T_obs : transition lisse C∞ vers τ* sans saut discret d'argmin)
     let tauEpiUsed = 1.0;
     if (pastOosScoredSteps.length >= 1) {
-      let bestTau = 1.0;
-      let bestLoss = Infinity;
-      for (const candTau of tauGrid) {
+      const candMeanLosses = tauGrid.map((candTau) => {
         let totalLoss = 0;
         for (const past of pastOosScoredSteps) {
           const marginals = calibrateScoresSoftmaxMarginals(past.rawEpiScores, candTau);
           totalLoss += computeStepLogLoss(marginals, past.actualSet);
         }
-        if (totalLoss < bestLoss - 1e-12) {
-          bestLoss = totalLoss;
-          bestTau = candTau;
-        }
+        return totalLoss / pastOosScoredSteps.length;
+      });
+      const minMeanLoss = Math.min(...candMeanLosses);
+      const invTemp = Math.sqrt(pastOosScoredSteps.length);
+      let tauNum = 0;
+      let tauDen = 0;
+      for (let tIdx = 0; tIdx < tauGrid.length; tIdx++) {
+        const w = Math.exp(-invTemp * Math.max(0, candMeanLosses[tIdx] - minMeanLoss));
+        tauNum += tauGrid[tIdx] * w;
+        tauDen += w;
       }
-      tauEpiUsed = bestTau;
+      tauEpiUsed = tauDen > 0 ? parseFloat((tauNum / tauDen).toFixed(4)) : 1.0;
     }
 
     const winnersU8 = Uint8Array.from(actualWinners);
@@ -2322,7 +2723,7 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
   if (N === 0) {
     return {
       drawName,
-      evaluatedAt: new Date().toISOString(),
+      evaluatedAt: deterministicEvaluatedAt,
       status: 'INSUFFICIENT_DATA',
       verdict: 'INSUFFICIENT_DATA',
       evaluatedDrawsCount: 0,
@@ -2498,11 +2899,33 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
     verdict = 'UNDERPERFORMS_BASELINE';
   }
 
+  const deltaBrierHedgeAdv = Math.max(
+    0,
+    (meanBrierEpigenome - meanBrierHedge) / Math.max(1e-6, h0BrierScore)
+  );
+  const deltaHitsHedgeAdv = Math.max(0, meanHitsTop5Hedge - meanHitsTop5Epigenome);
+  const hedgeCrossoverScore = parseFloat(
+    Math.min(1, Math.tanh((deltaBrierHedgeAdv + deltaHitsHedgeAdv) * Math.sqrt(N))).toFixed(4)
+  );
+  const hedgeCrossover: EpigenomeDetection = {
+    id: 'det_wf_hedge_regime_crossover',
+    type: 'HEDGE_REGIME_CROSSOVER',
+    title: 'Croisement Hedge + Fixed-Share OOS',
+    severity: classifyEpigenomeSeverity(hedgeCrossoverScore),
+    severityScore: hedgeCrossoverScore,
+    affectedGenes: [],
+    detail: `Hedge Top-5=${meanHitsTop5Hedge.toFixed(3)} vs Epi=${meanHitsTop5Epigenome.toFixed(3)} · Brier Hedge=${meanBrierHedge.toFixed(5)} vs Epi=${meanBrierEpigenome.toFixed(5)} (N=${N}).`,
+    recommendedAction:
+      hedgeCrossoverScore >= 0.25
+        ? 'Basculer temporairement vers le mélange exponentiel Hedge + Fixed-Share ou réduire l’amplitude des mises à jour.'
+        : 'EpiGenome-SQ surclasse ou égalise l’oracle Hedge + Fixed-Share hors-échantillon.',
+  };
+
   const summaryText = `Walk-Forward OOS (N=${N}) : Epi ${meanHitsTop5Epigenome.toFixed(2)} hits/tirage vs Base ${meanHitsTop5Baseline.toFixed(2)} (IC95% [${permutationTest.ciLower95.toFixed(3)} ; ${permutationTest.ciUpper95.toFixed(3)}], p=${permutationTest.pValueTwoSided.toFixed(3)}) · LogLoss=${meanLogLossEpigenome.toFixed(4)} · AUC=${meanAucEpigenome.toFixed(3)} · BSS=${(brierSkillScoreVsBaseline * 100).toFixed(2)}%.`;
 
   return {
     drawName,
-    evaluatedAt: new Date().toISOString(),
+    evaluatedAt: deterministicEvaluatedAt,
     status: 'COMPLETED',
     verdict,
     evaluatedDrawsCount: N,
@@ -2538,6 +2961,7 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
       deltaHitsVsBaseline: parseFloat((meanHitsTop5Hedge - meanHitsTop5Baseline).toFixed(4)),
       brierSkillScoreVsBaseline: parseFloat(hedgeBssVsBase.toFixed(4)),
     },
+    hedgeCrossover,
     epigenomeZScoreVsH0: parseFloat(epigenomeZScoreVsH0.toFixed(3)),
     permutationTest,
     brierPermutationTest,

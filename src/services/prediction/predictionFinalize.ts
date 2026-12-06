@@ -246,7 +246,13 @@ export const finalizePredictionPayload = async (
         shapValues: curr.explainability.shapValues || {},
         topologicalTension: curr.explainability.topologicalTension ?? 0,
         dnaOrbitingIndex: curr.explainability.dnaOrbitingIndex ?? 0,
-        narrativeInterpretation: curr.explainability.narrativeInterpretation
+        narrativeInterpretation: curr.explainability.narrativeInterpretation,
+        ...(curr.explainability.epistaticSynergyBoost !== undefined
+          ? { epistaticSynergyBoost: curr.explainability.epistaticSynergyBoost }
+          : {}),
+        ...(curr.explainability.activeCodonHits !== undefined
+          ? { activeCodonHits: curr.explainability.activeCodonHits }
+          : {}),
       };
     }
   });
@@ -492,6 +498,7 @@ export const finalizePredictionPayload = async (
       maxLiftVsUniform: edgeSummary.maxLiftVsUniform,
     },
     simulationScenarios,
+    epigenomeSummary: context.epigenomeGuidance?.summary,
     hyperparameters: {
       hawkesDecay: TUNING.DEFAULT_HAWKES_DECAY,
       spatialSigma: DOMAIN_SIZE / 60.0,
@@ -501,7 +508,14 @@ export const finalizePredictionPayload = async (
       lyapunovHorizon: Math.min(30, Math.max(5, Math.round(context.validTemporalDepth * 0.75))),
       ...calibratedParams
     },
-    hyperTuningLog: shrinkageApplied ? ["Scenario E : Activation Shrinkage pour resserrer les scores."] : [],
+    hyperTuningLog: [
+      ...(shrinkageApplied ? ["Scenario E : Activation Shrinkage pour resserrer les scores."] : []),
+      ...(context.epigenomeGuidance
+        ? [
+            `EpiGenome-SQ : ${context.epigenomeGuidance.summary.sequenceSignature} (γ=${context.epigenomeGuidance.applyFactor.toFixed(3)}, Cohérence=${context.epigenomeGuidance.summary.epistaticCoherenceScore}%, Santé=${context.epigenomeGuidance.summary.overallHealthScore}%).`,
+          ]
+        : []),
+    ],
     hyperAccuracyGain: 0
   } as Prediction;
 };

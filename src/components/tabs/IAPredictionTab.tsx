@@ -590,6 +590,7 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
         isLocalFallback: true,
         engineType: "local",
         predictionStrategy: predictionData.predictionStrategy ?? "hybrid_inference",
+        epigenomeSummary: predictionData.epigenomeSummary,
       });
       audioEngine.play("success");
       showToast("Inférence Neuro-Vectorielle HPC complétée.", "success");
@@ -649,6 +650,7 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
       aiRationale: pred.aiRationale,
       aiStrategicAdvice: pred.aiStrategicAdvice,
       xapExp: pred.xapExp,
+      epigenomeSummary: pred.epigenomeSummary,
     };
 
     await savePredictionToHistory(drawName, predictionObj);

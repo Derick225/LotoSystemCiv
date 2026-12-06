@@ -1,4 +1,4 @@
-import type { DrawResult, PredictionHistoryItem, MarginalRuptureVector, ConformalRuptureMeta } from "../../../types";
+import type { DrawResult, PredictionHistoryItem, MarginalRuptureVector, ConformalRuptureMeta, EpigenomePredictionSummary } from "../../../types";
 import type { XAPExplanation } from "../../../services/training/DNAOptimizer";
 import type { DrawException } from "../../../services/drawScheduleExceptionService";
 
@@ -67,6 +67,7 @@ export interface InferencePrediction {
   isLocalFallback?: boolean;
   engineType?: "local" | "cloud";
   predictionStrategy?: import("../../../shared/prediction.types").PredictionStrategy;
+  epigenomeSummary?: EpigenomePredictionSummary;
 }
 
 export interface ForensicEntry {

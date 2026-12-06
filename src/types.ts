@@ -230,6 +230,41 @@ export interface Prediction {
   simulationScenarios?: SimulationScenarioItem[];
   pipeline?: 'full' | 'simplified' | 'degraded';
   expectedLift?: number;
+  epigenomeSummary?: EpigenomePredictionSummary;
+}
+
+export interface EpigenomePredictionSummary {
+  sequenceSignature: string;
+  sequenceFingerprint: string;
+  applyFactor: number;
+  weightedMeanEbCredPct: number;
+  epistaticCoherenceScore: number;
+  effectiveActiveGenes: number;
+  shannonDiversityPct: number;
+  overallHealthScore: number;
+  alertCount: number;
+  highestSeverity: 'NOMINAL' | 'WATCH' | 'WARNING' | 'CRITICAL';
+  topGenes: Array<{
+    key: string;
+    label: string;
+    weightPct: number;
+    expressionState: string;
+    ebCredPct: number;
+  }>;
+  topCodons: Array<{
+    id: string;
+    labels: string[];
+    cohesionScore: number;
+    synergyLift: number;
+  }>;
+  detections: Array<{
+    id: string;
+    type: string;
+    title: string;
+    severity: 'NOMINAL' | 'WATCH' | 'WARNING' | 'CRITICAL';
+    severityScore: number;
+    detail: string;
+  }>;
 }
 
 export interface SimulationScenarioItem {

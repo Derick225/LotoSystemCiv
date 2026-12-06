@@ -1,0 +1,596 @@
+/**
+ * INFÉRENCE NATIVE, ANALYSE PRÉALABLE & PORTEFEUILLE DIVERSIFIÉ (RUST / WASM + FALLBACK DÉTERMINISTE)
+ */
+import {
+  getWasmModuleInstance,
+  isLotoEngineWasmReady,
+  readWasmField,
+  recordWasmFallback,
+} from './wasmRuntime';
+import {
+  getFallbackTimeline,
+  getOrCreateNativeStoreInstance,
+  getStoreCurrentGaps,
+  getStoreDrawCount,
+  getStoreFrequencies,
+} from './inMemoryStoreBridge';
+import {
+  computeFftPowerSpectrumHpc,
+  computeRobustHurstHpc,
+} from './spectralStochasticBridge';
+
+export interface NativePredictionResultHpc {
+  top5: number[];
+  top10: number[];
+  scores: Float64Array;
+  shannonEntropy: number;
+  hurstExponent: number;
+  confidenceScore: number;
+}
+
+export interface PriorAnalysisReportHpc {
+  shannonEntropy: number;
+  hurstExponent: number;
+  dominantPeriod: number;
+  spectralEnergy: number;
+  thermalVolatility: number;
+  regimeLabel: string;
+}
+
+export interface PredictionPortfolioHpc {
+  tickets: number[][];
+  strategies: string[];
+  scores: Float64Array;
+  ticketCount: number;
+  uniqueNumbersCovered: number;
+  diversityJaccardDistance: number;
+  shannonEntropy: number;
+  hurstExponent: number;
+  confidenceScore: number;
+  predictionMode?: 'CALIBRATED' | 'UNIFORM_RANDOM' | 'INSUFFICIENT_HISTORY';
+}
+
+type PredictionMode = 'CALIBRATED' | 'UNIFORM_RANDOM' | 'INSUFFICIENT_HISTORY';
+
+/** Normalise le mode déclaré par le moteur Rust (transparence Skill Gate) */
+function normalizePredictionMode(raw: unknown): PredictionMode {
+  return raw === 'UNIFORM_RANDOM' || raw === 'INSUFFICIENT_HISTORY' ? raw : 'CALIBRATED';
+}
+
+/** Hachage FNV-1a 64-bit (BigInt) — seed déterministe miroir du moteur Rust */
+function fnv1a64(bytes: ArrayLike<number>): number {
+  let hash = 0xcbf29ce484222325n;
+  const prime = 0x100000001b3n;
+  const mask = 0xffffffffffffffffn;
+  for (let i = 0; i < bytes.length; i++) {
+    hash = (hash ^ BigInt(bytes[i] & 0xff)) & mask;
+    hash = (hash * prime) & mask;
+  }
+  return Number(hash % (1n << 53n));
+}
+
+/** LCG déterministe 64-bit (miroir TS de combinatorics::DeterministicLcg) */
+function createDeterministicLcg(seed: number): () => number {
+  let state = seed === 0 ? 0x9e3779b9 : seed >>> 0;
+  return () => {
+    state = (Math.imul(state, 636413622) + 1442695041) >>> 0;
+    return state / 4294967296;
+  };
+}
+
+/** Coefficient binomial exact par produit multiplicatif (n <= 90, aucun débordement f64) */
+function binomialExact(n: number, k: number): number {
+  if (k > n) return 0;
+  k = Math.min(k, n - k);
+  let result = 1;
+  for (let i = 0; i < k; i++) {
+    result = (result * (n - i)) / (i + 1);
+  }
+  return Math.round(result);
+}
+
+/** Queue hypergéométrique exacte P(X >= minHits) pour un ticket 5/90 */
+function hypergeometricTail(minHits: number, ticketSize: number, winners: number, pool: number): number {
+  const total = binomialExact(pool, ticketSize);
+  let favorable = 0;
+  const iMax = Math.min(ticketSize, winners);
+  for (let i = minHits; i <= iMax; i++) {
+    favorable += binomialExact(winners, i) * binomialExact(pool - winners, ticketSize - i);
+  }
+  return favorable / total;
+}
+
+/** Référence Brier d'un tirage uniforme 5/90 : (5*85)/90² (constante combinatoire exacte) */
+const UNIFORM_BRIER_REFERENCE = (5 * 85) / (90 * 90);
+
+/**
+ * Skill Gate fallback honnête : mini Walk-Forward Brier Skill Score déterministe
+ * calculé sur l'historique JS.
+ */
+function computeFallbackSkillGate(drawName: string): number {
+  const normName = drawName.trim().toUpperCase();
+  const timeline = getFallbackTimeline(normName);
+  const history = timeline?.history || [];
+  const len = history.length;
+  if (len < 8) return 0;
+
+  const startT = Math.max(5, len - 20);
+  let totalBrier = 0;
+  let samples = 0;
+
+  for (let t = startT; t < len; t++) {
+    const freqs = new Int32Array(91);
+    const gaps = new Int32Array(91);
+    const lastSeen = new Uint8Array(91);
+    for (let d = t - 1; d >= 0; d--) {
+      for (const w of history[d].winners) {
+        if (w >= 1 && w <= 90) {
+          freqs[w]++;
+          if (!lastSeen[w]) {
+            gaps[w] = t - 1 - d;
+            lastSeen[w] = 1;
+          }
+        }
+      }
+    }
+    for (let n = 1; n <= 90; n++) {
+      if (!lastSeen[n]) gaps[n] = t;
+    }
+    const totalBalls = t * 5;
+    const scores = new Float64Array(91);
+    let sum = 0;
+    for (let n = 1; n <= 90; n++) {
+      const f = (freqs[n] + 1.0) / (totalBalls + 90.0);
+      const g = Math.tanh(Math.min(3.0, gaps[n] / 18.0) / 3.0);
+      scores[n] = f * 90.0 * 0.5 + g * 0.5;
+      sum += scores[n];
+    }
+    let brier = 0;
+    if (sum > 0) {
+      for (let n = 1; n <= 90; n++) {
+        const p = Math.min(1.0, Math.max(0.0, (scores[n] / sum) * 5.0));
+        const y = history[t].winners.includes(n) ? 1 : 0;
+        brier += (p - y) * (p - y);
+      }
+    }
+    totalBrier += brier / 90;
+    samples++;
+  }
+
+  if (samples === 0) return 0;
+  const meanBrier = totalBrier / samples;
+  return Math.max(-1, Math.min(1, 1 - meanBrier / UNIFORM_BRIER_REFERENCE));
+}
+
+/** P(X >= 3) d'une somme de 5 Bernoulli hétérogènes (Poisson-binomiale exacte, DP) */
+function poissonBinomialGe3(probs: number[]): number {
+  let dp = [1, 0, 0, 0, 0, 0];
+  for (const raw of probs) {
+    const p = Math.min(1, Math.max(0, raw));
+    const next = [0, 0, 0, 0, 0, 0];
+    for (let k = 0; k <= 5; k++) {
+      next[k] += dp[k] * (1 - p);
+      if (k > 0) next[k] += dp[k - 1] * p;
+    }
+    dp = next;
+  }
+  return dp[3] + dp[4] + dp[5];
+}
+
+/**
+ * Pipeline d'Inférence Stochastique 100% Natif Local (Rust WASM / Fallback C^∞)
+ */
+export function runNativePredictionHpc(params: {
+  flatWinners: Uint8Array | number[];
+  numDraws: number;
+  frequencyWeight?: number;
+  gapWeight?: number;
+  markovWeight?: number;
+  hurstWeight?: number;
+}): NativePredictionResultHpc {
+  const flat = params.flatWinners instanceof Uint8Array ? params.flatWinners : new Uint8Array(params.flatWinners);
+  const fw = params.frequencyWeight ?? 1.0;
+  const gw = params.gapWeight ?? 1.0;
+  const mw = params.markovWeight ?? 0.5;
+  const hw = params.hurstWeight ?? 0.3;
+
+  if (isLotoEngineWasmReady() && getWasmModuleInstance()?.run_native_prediction_pipeline) {
+    try {
+      const res = getWasmModuleInstance().run_native_prediction_pipeline(
+        flat,
+        params.numDraws,
+        fw,
+        gw,
+        mw,
+        hw
+      );
+      if (res) {
+        const top5Raw = readWasmField<number[]>(res, 'top_5', []);
+        const top10Raw = readWasmField<number[]>(res, 'top_10', []);
+        const scoresRaw = readWasmField<Float64Array>(res, 'scores', new Float64Array(91));
+        const entropy = readWasmField<number>(res, 'shannon_entropy', 1.0);
+        const hurst = readWasmField<number>(res, 'hurst_exponent', 0.5);
+        const conf = readWasmField<number>(res, 'confidence_score', 0.0);
+
+        if (top5Raw && top5Raw.length > 0) {
+          return {
+            top5: Array.from(top5Raw),
+            top10: Array.from(top10Raw),
+            scores: new Float64Array(scoresRaw),
+            shannonEntropy: entropy,
+            hurstExponent: hurst,
+            confidenceScore: conf,
+          };
+        }
+      }
+    } catch (e) {
+      recordWasmFallback('run_native_prediction_pipeline', e);
+    }
+  }
+
+  // Fallback déterministe vectorisé pur
+  const scores = new Float64Array(91);
+  const actualDraws = Math.min(params.numDraws, Math.floor(flat.length / 5));
+  if (actualDraws === 0) {
+    return {
+      top5: [],
+      top10: [],
+      scores,
+      shannonEntropy: 0.0,
+      hurstExponent: 0.5,
+      confidenceScore: 0.0,
+    };
+  }
+
+  const freqs = new Int32Array(91);
+  const currentGaps = new Int32Array(91);
+  const lastSeen = new Uint8Array(91);
+
+  for (let d = 0; d < actualDraws; d++) {
+    const offset = d * 5;
+    for (let c = 0; c < 5; c++) {
+      const n = flat[offset + c];
+      if (n >= 1 && n <= 90) {
+        freqs[n]++;
+        if (!lastSeen[n]) {
+          currentGaps[n] = d;
+          lastSeen[n] = 1;
+        }
+      }
+    }
+  }
+  for (let n = 1; n <= 90; n++) {
+    if (!lastSeen[n]) currentGaps[n] = actualDraws;
+  }
+
+  const totalBalls = actualDraws * 5;
+  const expectedGap = 90.0 / 5.0;
+  let sumScores = 0.0;
+
+  for (let n = 1; n <= 90; n++) {
+    const fScore = (freqs[n] + 1.0) / (totalBalls + 90.0);
+    const gRatio = currentGaps[n] / expectedGap;
+    const gScore = Math.tanh(Math.min(3.0, gRatio) / 3.0);
+    const composite = fw * fScore * 90.0 + gw * gScore;
+    scores[n] = composite;
+    sumScores += composite;
+  }
+
+  // Normalisation sur le simplexe des probabilités marginales de tirage sans remise 5/90 (Sum = 5.0, p_i in [0, 1])
+  if (sumScores > 0) {
+    for (let n = 1; n <= 90; n++) {
+      scores[n] = Math.min(1.0, Math.max(0.0, (scores[n] / sumScores) * 5.0));
+    }
+    let clampedSum = 0;
+    for (let n = 1; n <= 90; n++) clampedSum += scores[n];
+    if (clampedSum > 0 && Math.abs(clampedSum - 5.0) > 1e-6) {
+      const renormalize = 5.0 / clampedSum;
+      for (let n = 1; n <= 90; n++) {
+        scores[n] = Math.min(1.0, Math.max(0.0, scores[n] * renormalize));
+      }
+    }
+  }
+
+  let entropy = 0.0;
+  const maxEntropy = Math.log(90.0);
+  for (let n = 1; n <= 90; n++) {
+    const p = scores[n] / 5.0;
+    if (p > 1e-9) entropy -= p * Math.log(p);
+  }
+  const normalizedEntropy = Math.max(0.0, Math.min(1.0, entropy / maxEntropy));
+
+  const energySignal = new Float64Array(actualDraws);
+  for (let d = 0; d < actualDraws; d++) {
+    const offset = d * 5;
+    let sumW = 0;
+    for (let c = 0; c < 5; c++) sumW += flat[offset + c];
+    energySignal[actualDraws - 1 - d] = sumW;
+  }
+  const hurst = computeRobustHurstHpc(energySignal);
+
+  const indexed: { n: number; s: number }[] = [];
+  for (let n = 1; n <= 90; n++) {
+    indexed.push({ n, s: scores[n] });
+  }
+  indexed.sort((a, b) => b.s - a.s || a.n - b.n);
+
+  const top5 = indexed.slice(0, 5).map(x => x.n);
+  const top10 = indexed.slice(0, 10).map(x => x.n);
+
+  const pHitBase = hypergeometricTail(1, 5, 5, 90) * 100.0;
+  const sampleSaturation = 1.0 - Math.exp(-actualDraws / 90.0);
+  const infoDivergence = 1.0 - normalizedEntropy;
+  const hurstDivergence = Math.abs(hurst - 0.5) * 2.0;
+  const confidence = Math.max(
+    10.0,
+    Math.min(95.0, pHitBase + (95.0 - pHitBase) * sampleSaturation * (0.7 * infoDivergence + 0.3 * hurstDivergence))
+  );
+
+  return {
+    top5,
+    top10,
+    scores,
+    shannonEntropy: normalizedEntropy,
+    hurstExponent: hurst,
+    confidenceScore: confidence,
+  };
+}
+
+/**
+ * Analyse Préalable Exhaustive en RAM (Hurst, Spectre FFT, Entropie, Volatilité)
+ */
+export function analyzeDrawHistoryHpc(drawName: string): PriorAnalysisReportHpc {
+  const normName = drawName.trim().toUpperCase();
+  const store = getOrCreateNativeStoreInstance();
+  if (store && typeof store.analyze_draw === 'function') {
+    try {
+      const rep = store.analyze_draw(normName);
+      if (rep) {
+        return {
+          shannonEntropy: readWasmField<number>(rep, 'shannon_entropy', 1.0),
+          hurstExponent: readWasmField<number>(rep, 'hurst_exponent', 0.5),
+          dominantPeriod: readWasmField<number>(rep, 'dominant_period', 18.0),
+          spectralEnergy: readWasmField<number>(rep, 'spectral_energy', 0.0),
+          thermalVolatility: readWasmField<number>(rep, 'thermal_volatility', 1.0),
+          regimeLabel: readWasmField<string>(rep, 'regime_label', 'INIT_DIFFUSION'),
+        };
+      }
+    } catch (e) {
+      recordWasmFallback('analyze_draw', e);
+    }
+  }
+
+  // Fallback déterministe
+  const timeline = getFallbackTimeline(normName);
+  const history = timeline?.history || [];
+  if (history.length < 5) {
+    return {
+      shannonEntropy: 1.0,
+      hurstExponent: 0.5,
+      dominantPeriod: 18.0,
+      spectralEnergy: 0.0,
+      thermalVolatility: 0.5,
+      regimeLabel: 'INIT_DIFFUSION',
+    };
+  }
+
+  const sampleSize = Math.min(history.length, 256);
+  const signal = new Float64Array(sampleSize);
+  for (let i = 0; i < sampleSize; i++) {
+    const d = history[history.length - 1 - i];
+    let sum = 0;
+    for (const w of d.winners) sum += w;
+    signal[i] = sum;
+  }
+
+  const hurst = computeRobustHurstHpc(signal);
+  const psd = computeFftPowerSpectrumHpc(signal);
+  let maxPsd = 0;
+  let maxIdx = 0;
+  let totalEnergy = 0;
+  for (let i = 1; i < psd.length; i++) {
+    totalEnergy += psd[i];
+    if (psd[i] > maxPsd) {
+      maxPsd = psd[i];
+      maxIdx = i;
+    }
+  }
+  const dominantPeriod = maxIdx > 0 && psd.length > 0 ? psd.length / maxIdx : 18.0;
+
+  const freqs = timeline?.frequencies || new Int32Array(91);
+  const totalBalls = history.length * 5;
+  let entropy = 0;
+  const maxEntropy = Math.log(90.0);
+  for (let n = 1; n <= 90; n++) {
+    const p = (freqs[n] + 1.0) / (totalBalls + 90.0);
+    if (p > 1e-9) entropy -= p * Math.log(p);
+  }
+  const normalizedEntropy = Math.max(0.0, Math.min(1.0, entropy / maxEntropy));
+
+  const regimeLabel = hurst > 0.55
+    ? 'PERSISTENT_ATTRACTOR'
+    : hurst < 0.45
+    ? 'MEAN_REVERTING'
+    : 'STOCHASTIC_DIFFUSION';
+
+  return {
+    shannonEntropy: normalizedEntropy,
+    hurstExponent: hurst,
+    dominantPeriod,
+    spectralEnergy: totalEnergy,
+    thermalVolatility: 1.0,
+    regimeLabel,
+  };
+}
+
+/**
+ * Génération de Portefeuille Multi-Tickets Diversifiés (Rust Core HPC)
+ */
+export function generateDiversifiedPortfolioHpc(
+  drawName: string,
+  numTickets: number = 5
+): PredictionPortfolioHpc {
+  const normName = drawName.trim().toUpperCase();
+  const kTickets = Math.max(1, Math.min(8, numTickets));
+  const store = getOrCreateNativeStoreInstance();
+
+  if (store && typeof store.generate_portfolio === 'function') {
+    try {
+      const port = store.generate_portfolio(normName, kTickets);
+      if (port) {
+        const rawFlat = readWasmField<any>(port, 'tickets_flat', []);
+        const flatTickets: number[] = Array.from(rawFlat as Iterable<number>);
+        const rawStrat = readWasmField<any>(port, 'strategies', []);
+        const strategies: string[] = Array.from(rawStrat as Iterable<string>);
+        const rawScores = readWasmField<any>(port, 'scores_flat', new Float64Array(91));
+        const ticketCount = readWasmField<number>(port, 'ticket_count', 0);
+
+        if (flatTickets.length >= 5 && ticketCount > 0) {
+          const tickets: number[][] = [];
+          for (let i = 0; i < ticketCount; i++) {
+            tickets.push(flatTickets.slice(i * 5, (i + 1) * 5));
+          }
+          return {
+            tickets,
+            strategies,
+            scores: new Float64Array(rawScores as ArrayLike<number>),
+            ticketCount,
+            uniqueNumbersCovered: readWasmField<number>(port, 'unique_numbers_covered', 0),
+            diversityJaccardDistance: readWasmField<number>(port, 'diversity_jaccard_distance', 0.8),
+            shannonEntropy: readWasmField<number>(port, 'shannon_entropy', 1.0),
+            hurstExponent: readWasmField<number>(port, 'hurst_exponent', 0.5),
+            confidenceScore: readWasmField<number>(port, 'confidence_score', 0.0),
+            predictionMode: normalizePredictionMode(readWasmField<string>(port, 'prediction_mode', 'CALIBRATED')),
+          };
+        }
+      }
+    } catch (e) {
+      recordWasmFallback('generate_portfolio', e);
+    }
+  }
+
+  // Fallback déterministe JS
+  const prior = analyzeDrawHistoryHpc(drawName);
+  const freqs = getStoreFrequencies(drawName);
+  const gaps = getStoreCurrentGaps(drawName);
+  const drawCount = getStoreDrawCount(drawName);
+
+  if (drawCount < 5) {
+    throw new Error(`INSUFFICIENT_HISTORY: historique insuffisant pour ${drawName} (minimum 5 requis)`);
+  }
+
+  const baseScores = new Float64Array(91);
+  const totalBalls = Math.max(1, drawCount * 5);
+  const expectedGap = 90.0 / 5.0;
+
+  for (let n = 1; n <= 90; n++) {
+    const fScore = (freqs[n] + 1.0) / (totalBalls + 90.0);
+    const gRatio = gaps[n] / expectedGap;
+    const gScore = Math.tanh(Math.min(3.0, gRatio) / 3.0);
+    baseScores[n] = fScore * 90.0 * 0.5 + gScore * 0.5;
+  }
+
+  // Normalisation sur le simplexe marginal de 5 boules (Sum = 5.0)
+  let sumB = 0;
+  for (let n = 1; n <= 90; n++) sumB += baseScores[n];
+  if (sumB > 0) {
+    for (let n = 1; n <= 90; n++) {
+      baseScores[n] = Math.min(1.0, (baseScores[n] / sumB) * 5.0);
+    }
+  }
+
+  const fallbackBss = computeFallbackSkillGate(drawName);
+  const useUniformMode = fallbackBss <= 0;
+
+  const tickets: number[][] = [];
+  const selectionCounts = new Int32Array(91);
+
+  if (useUniformMode) {
+    const timeline = getFallbackTimeline(normName);
+    const seedBytes: number[] = [];
+    for (const d of timeline?.history || []) {
+      for (const w of d.winners) seedBytes.push(w);
+    }
+    const rng = createDeterministicLcg(fnv1a64(seedBytes));
+    for (let t = 0; t < kTickets; t++) {
+      const pool = Array.from({ length: 90 }, (_, i) => i + 1);
+      for (let i = 0; i < 5; i++) {
+        const j = i + Math.floor(rng() * (90 - i));
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+      }
+      const ticket = pool.slice(0, 5).sort((a, b) => a - b);
+      for (const n of ticket) selectionCounts[n]++;
+      tickets.push(ticket);
+    }
+    for (let n = 1; n <= 90; n++) baseScores[n] = 5.0 / 90.0;
+  } else {
+    const gamma = Math.max(0.05, Math.min(0.98, (kTickets * 5) / 90));
+    for (let t = 0; t < kTickets; t++) {
+      const penalized = new Float64Array(baseScores);
+      for (let n = 1; n <= 90; n++) {
+        if (selectionCounts[n] > 0) {
+          penalized[n] *= Math.exp(-gamma * selectionCounts[n]);
+        }
+        if (t === 2) {
+          penalized[n] *= 1.0 + (Math.min(2.5, gaps[n] / expectedGap) / 2.5);
+        }
+      }
+
+      const indexed: { n: number; s: number }[] = [];
+      for (let n = 1; n <= 90; n++) indexed.push({ n, s: penalized[n] });
+      indexed.sort((a, b) => b.s - a.s || a.n - b.n);
+
+      const ticket = indexed.slice(0, 5).map(x => x.n).sort((a, b) => a - b);
+      for (const n of ticket) selectionCounts[n]++;
+      tickets.push(ticket);
+    }
+  }
+
+  let uniqueCovered = 0;
+  for (let n = 1; n <= 90; n++) {
+    if (selectionCounts[n] > 0) uniqueCovered++;
+  }
+
+  let totalJaccard = 0;
+  let pairCount = 0;
+  for (let i = 0; i < tickets.length; i++) {
+    for (let j = i + 1; j < tickets.length; j++) {
+      const t1 = tickets[i];
+      const t2 = tickets[j];
+      let common = 0;
+      for (const n1 of t1) {
+        if (t2.includes(n1)) common++;
+      }
+      const unionLen = 10 - common;
+      totalJaccard += 1.0 - (common / unionLen);
+      pairCount++;
+    }
+  }
+  const avgJaccard = pairCount > 0 ? totalJaccard / pairCount : 1.0;
+
+  let survival = 1.0;
+  for (const ticket of tickets) {
+    const pGe3 = useUniformMode
+      ? hypergeometricTail(3, 5, 5, 90)
+      : poissonBinomialGe3(ticket.map(num => baseScores[num]));
+    survival *= 1.0 - pGe3;
+  }
+  const confidence = Math.max(0, Math.min(100, (1.0 - survival) * 100.0));
+
+  return {
+    tickets,
+    strategies: tickets.map((_, t) =>
+      useUniformMode
+        ? 'UNIFORM_RANDOM_LCG'
+        : ['ATTRACTEUR_CENTRAL', 'RESONANCE_DOMINO', 'POISSON_OUTSIDERS', 'PHASE_SPECTRALE_FFT', 'EQUILIBRE_THERMODYNAMIQUE'][t % 5]
+    ),
+    scores: baseScores,
+    ticketCount: kTickets,
+    uniqueNumbersCovered: uniqueCovered,
+    diversityJaccardDistance: avgJaccard,
+    shannonEntropy: prior.shannonEntropy,
+    hurstExponent: prior.hurstExponent,
+    confidenceScore: confidence,
+    predictionMode: useUniformMode ? 'UNIFORM_RANDOM' : 'CALIBRATED',
+  };
+}

@@ -1,4 +1,5 @@
 import { SpectralMetric, FractalMetric, VolatilityMetric, SymbioticContext, NumberRegularity } from '../../types';
+import type { EpigenomeScoringContext } from './epigenomeLiveAdapter';
 
 export interface StatisticalBounds {
   median: number;
@@ -48,6 +49,7 @@ export interface EnhancedMetrics {
   
   // NOUVEAU : Bornes statistiques dynamiques pour remplacer les nombres magiques
   statisticalBounds?: StatisticalBounds;
+  epigenomeContext?: EpigenomeScoringContext | null;
   
   [key: string]: unknown;
 }
