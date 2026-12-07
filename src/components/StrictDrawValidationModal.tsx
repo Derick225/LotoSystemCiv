@@ -34,10 +34,10 @@ import {
 } from "../services/prediction/strictValidationService";
 import {
   enforceStrictWeightsProof,
-  saveAlgoWeights,
   AlgoWeightProofItem,
   AlgoWeightsProofReport,
 } from "../services/prediction/weightsManager";
+import { applyOptimizedWeights } from "../services/prediction/optimizationController";
 
 interface StrictDrawValidationModalProps {
   isOpen: boolean;
@@ -140,9 +140,20 @@ export const StrictDrawValidationModal: React.FC<StrictDrawValidationModalProps>
     audioEngine.play("click");
     try {
       const updatedWeights = enforceStrictWeightsProof(drawName, history, liveParams?.activeWeights);
-      await saveAlgoWeights(drawName, updatedWeights);
-      const updatedParams = await extractDrawAlgorithmicParameters(drawName, history, false, {
+      const optRes = await applyOptimizedWeights({
+        drawName,
         weights: updatedWeights,
+        origin: "FORENSIC_AUTOPSY",
+        history,
+        allowCriticalDrift: true,
+        causalAuditTrail: [
+          `Correction stricte par preuve empirique appliquée sur ${drawName}`,
+          "Neutralisation des surpondérations algorithmiques non confirmées sous l'espérance H0",
+        ],
+        reason: "Correction stricte par preuve empirique",
+      });
+      const updatedParams = await extractDrawAlgorithmicParameters(drawName, history, false, {
+        weights: optRes.appliedWeights,
         temporalDepth,
         isForensicOptimized,
         useSpatioTemporalHawkes,

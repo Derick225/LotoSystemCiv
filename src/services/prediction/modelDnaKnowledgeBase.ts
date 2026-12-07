@@ -1,6 +1,6 @@
 import { AlgoWeights } from '../../types';
 import { AlgoKey } from '../../shared/prediction.types';
-import { getDefaultWeights, normalizeWeights, saveAlgoWeights } from './weightsManager';
+import { getDefaultWeights, normalizeWeights } from './weightsManager';
 import { getDeterministicUUID } from '../../utils/mathUtils';
 
 export type ModelDnaOrigin =
@@ -495,11 +495,8 @@ export const rollbackToModelDnaVersion = async (
   const target = history.find(r => r.id === recordId);
   if (!target) return null;
 
-  // Persister les poids restaurés pour le tirage
-  await saveAlgoWeights(drawName, target.weights);
-
-  // Créer un enregistrement de restauration
-  const rollbackRecord = await recordModelDnaVersion({
+  const { applyOptimizedWeights } = await import('./optimizationController');
+  const optRes = await applyOptimizedWeights({
     drawName,
     version: target.version,
     origin: target.origin,
@@ -507,11 +504,13 @@ export const rollbackToModelDnaVersion = async (
     sequenceProfile: target.sequenceProfile,
     performance: target.performance,
     regimeContext: target.regimeContext,
+    allowCriticalDrift: true,
     causalAuditTrail: [
       ...(target.causalAuditTrail || []),
       `Restauration déterministe vers la version ${target.version} (${target.dnaFingerprint})`,
     ],
+    reason: `Restauration ADN ${target.version} (${target.dnaFingerprint})`,
   });
 
-  return rollbackRecord;
+  return optRes.dnaRecord;
 };

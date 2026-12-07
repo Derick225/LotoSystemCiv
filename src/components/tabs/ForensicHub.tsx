@@ -169,7 +169,6 @@ export const ForensicHub: React.FC<{
   const navigateToModule = useNexusStore((state) => state.navigateToModule);
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const setGlobalWeights = useNexusStore((state) => state.setGlobalWeights);
   const addAgentLog = useNexusStore((state) => state.addAgentLog);
   const activeSubTab = useNexusStore((state) => state.activeSubTab);
 
@@ -625,7 +624,6 @@ export const ForensicHub: React.FC<{
       });
 
       if (synthesis.applied) {
-        setGlobalWeights(synthesis.optimizedWeights);
         addAgentLog({
           id: `retro_epigenome_${Date.now()}`,
           timestamp: new Date(),
@@ -659,7 +657,7 @@ export const ForensicHub: React.FC<{
     } finally {
       setIsBatchApplying(false);
     }
-  }, [reports, drawName, history, globalWeights, getReportHits, setGlobalWeights, addAgentLog, showToast]);
+  }, [reports, drawName, history, globalWeights, getReportHits, addAgentLog, showToast]);
 
   const handleExportReports = useCallback(() => {
     if (reports.length === 0) return;

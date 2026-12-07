@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useCallback } from "react";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
 import {
   runAlternativeRealitiesSimulation,
   BacktestReport,
@@ -36,9 +36,13 @@ export const ParallelSimulationTab: React.FC = React.memo(() => {
   const history = useNexusStore((state) => state.history);
   const drawName = useNexusStore((state) => state.drawName);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const temporalDepth = useNexusStore((state) => state.temporalDepth);
-  const isForensicOptimized = useNexusStore((state) => state.isForensicOptimized);
-  const useSpatioTemporalHawkes = useNexusStore((state) => state.useSpatioTemporalHawkes);
+  const {
+    temporalDepth,
+    isForensicOptimized,
+    useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
+  } = useUnifiedEngineConfig();
   const [reports, setReports] = useState<{
     flat: BacktestReport;
     martingale: BacktestReport;
@@ -65,7 +69,7 @@ export const ParallelSimulationTab: React.FC = React.memo(() => {
         initialBankroll,
         unitBet,
         undefined,
-        { temporalDepth, isForensicOptimized, useSpatioTemporalHawkes },
+        { temporalDepth, isForensicOptimized, useSpatioTemporalHawkes, adversarialMode, forcedOutsiderCount },
       );
       audioEngine.play("success");
       setReports(results);
@@ -75,7 +79,7 @@ export const ParallelSimulationTab: React.FC = React.memo(() => {
     } finally {
       setLoading(false);
     }
-  }, [drawName, history, globalWeights, depth, initialBankroll, unitBet, temporalDepth, isForensicOptimized, useSpatioTemporalHawkes]);
+  }, [drawName, history, globalWeights, depth, initialBankroll, unitBet, temporalDepth, isForensicOptimized, useSpatioTemporalHawkes, adversarialMode, forcedOutsiderCount]);
 
   const bestStrategy = useMemo(() => {
     if (!reports) return null;

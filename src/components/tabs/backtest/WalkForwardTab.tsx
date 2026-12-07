@@ -5,6 +5,7 @@ import {
   MonteCarloResult,
 } from "../../../services/backtest/framework";
 import { BettingStrategy } from "../../../services/backtest/engine";
+import { useUnifiedEngineConfig } from "../../../store/useNexusStore";
 import {
   Play,
   RefreshCw,
@@ -35,6 +36,13 @@ interface WalkForwardTabProps {
 
 export const WalkForwardTab: React.FC<WalkForwardTabProps> = React.memo(
   ({ drawName, history, globalWeights }) => {
+    const {
+      temporalDepth,
+      isForensicOptimized,
+      useSpatioTemporalHawkes,
+      adversarialMode,
+      forcedOutsiderCount,
+    } = useUnifiedEngineConfig();
     // Walk Forward Advanced State
     const [wfResults, setWfResults] = useState<Record<string, WalkForwardMetric> | null>(null);
     const [wfRunning, setWfRunning] = useState(false);
@@ -80,6 +88,13 @@ export const WalkForwardTab: React.FC<WalkForwardTabProps> = React.memo(
             if (isMounted.current) setWfProgress(p);
           },
           payoutModel,
+          {
+            temporalDepth,
+            isForensicOptimized,
+            useSpatioTemporalHawkes,
+            adversarialMode,
+            forcedOutsiderCount,
+          },
         );
 
         if (isMounted.current) {
@@ -102,6 +117,11 @@ export const WalkForwardTab: React.FC<WalkForwardTabProps> = React.memo(
       initialBankroll,
       unitBet,
       payoutModel,
+      temporalDepth,
+      isForensicOptimized,
+      useSpatioTemporalHawkes,
+      adversarialMode,
+      forcedOutsiderCount,
     ]);
 
     const handleRunMonteCarlo = useCallback(() => {

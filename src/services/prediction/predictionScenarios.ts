@@ -9,6 +9,7 @@ import { LCG } from "../../utils/mathUtils";
 import { ScoredNumber } from "./scoringEngine";
 import { AlgoKey } from "../../shared/prediction.types";
 import { PLATT_SCORE_STANDARDIZATION } from "./calibrationConstants";
+import { buildAppliedInferenceConfig, PREDICTION_SOURCE_LABELS } from "./engineConfig";
 
 export const HONEST_NOTE = "Indicateur interne de cohérence du moteur — ne reflète PAS une probabilité de gain.";
 const TICKET_SIZE = 5;
@@ -251,6 +252,18 @@ export const handleScenarioADegradedPrediction = (context: PredictionRuntimeCont
     },
     hyperTuningLog: [`Ajustement continu : dataset à profondeur adaptative (${historyLength} tirages)`],
     hyperAccuracyGain: 0,
+    sourceModule: 'nexus_auto',
+    sourceLabel: PREDICTION_SOURCE_LABELS.nexus_auto,
+    appliedInferenceConfig: buildAppliedInferenceConfig({
+      temporalDepth: context.temporalDepth,
+      isForensicOptimized: context.isForensicOptimized,
+      useSpatioTemporalHawkes: context.useSpatioTemporalHawkes,
+      adversarialMode: context.adversarialMode,
+      forcedOutsiderCount: context.forcedOutsiderCount,
+      useCloudEngine: context.useCloudEngine,
+      skipTraining: context.skipTraining,
+      predictionStrategy: context.predictionStrategy ?? 'optimal_selection',
+    }),
   } as Prediction;
 };
 

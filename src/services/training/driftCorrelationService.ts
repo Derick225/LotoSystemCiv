@@ -1,5 +1,6 @@
 import { getLocalForensicReports } from '../postPredictionAnalysisService';
-import { getAlgoWeights, saveAlgoWeights, normalizeWeights } from '../prediction/weightsManager';
+import { getAlgoWeights, normalizeWeights } from '../prediction/weightsManager';
+import { applyOptimizedWeights } from '../prediction/optimizationController';
 
 export interface DriftCorrelation {
     algoName: string;
@@ -71,6 +72,15 @@ export const applyDriftCorrelationsToNeuralEngine = async (drawName: string): Pr
 
     if (hasChanges) {
         const finalWeights = normalizeWeights(updatedWeights);
-        await saveAlgoWeights(drawName, finalWeights);
+        await applyOptimizedWeights({
+            drawName,
+            weights: finalWeights,
+            origin: 'FORENSIC_AUTOPSY',
+            allowCriticalDrift: false,
+            causalAuditTrail: correlations
+                .slice(0, 6)
+                .map((c) => `Corrélation de dérive ${c.algoName}: sévérité=${c.driftSeverity.toFixed(3)}, mult=${c.proposedWeightMultiplier.toFixed(3)}`),
+            reason: 'Réalignement automatique des corrélations de dérive',
+        });
     }
 };

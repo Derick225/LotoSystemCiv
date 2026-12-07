@@ -26,8 +26,8 @@ import { formatPercent, type InferencePrediction } from "./types";
 interface IAPredictionInferencePanelProps {
   skipTraining: boolean;
   onToggleSkipTraining: (skip: boolean) => void;
-  forcedOutsiderCount: number;
-  onChangeForcedOutsiderCount: (count: number) => void;
+  forcedOutsiderCount: number | null;
+  onChangeForcedOutsiderCount: (count: number | null) => void;
   loading: boolean;
   error: string | null;
   prediction: InferencePrediction | null;
@@ -35,10 +35,12 @@ interface IAPredictionInferencePanelProps {
   hasGlobalRegime: boolean;
   isCopiedInference: boolean;
   isExportingPDF: boolean;
+  isActiveInStore?: boolean;
   onRunAIPrediction: () => void;
   onCopyTicket: (numbers: number[]) => void;
   onExportJSON: (pred: InferencePrediction) => void;
   onExportPDF: (pred: InferencePrediction) => void;
+  onPromoteToActive?: (pred: InferencePrediction) => void;
   onSaveToForensicLog: (pred: InferencePrediction) => Promise<void>;
 }
 
@@ -54,10 +56,12 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
   hasGlobalRegime,
   isCopiedInference,
   isExportingPDF,
+  isActiveInStore = false,
   onRunAIPrediction,
   onCopyTicket,
   onExportJSON,
   onExportPDF,
+  onPromoteToActive,
   onSaveToForensicLog,
 }) => {
   return (
@@ -132,29 +136,52 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
             </div>
           </div>
 
-          {/* Slider: Outsider Count */}
+          {/* Slider: Outsider Count (Auto Θ or explicit 0..4) */}
           <div className="space-y-2">
-            <div className="flex justify-between items-center text-[11px] font-black uppercase tracking-wider text-slate-300">
+            <div className="flex justify-between items-center gap-2 text-[11px] font-black uppercase tracking-wider text-slate-300">
               <span>Couverture d'Outsiders</span>
-              <span className="text-indigo-400 font-black font-mono bg-indigo-500/10 px-2 py-0.5 rounded-md border border-indigo-500/20">
-                {forcedOutsiderCount} Numéro
-                {forcedOutsiderCount > 1 ? "s" : ""}
-              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    audioEngine.play("click");
+                    onChangeForcedOutsiderCount(
+                      forcedOutsiderCount === null ? 1 : null,
+                    );
+                  }}
+                  className={`px-2 py-0.5 rounded-md border text-[9px] font-mono font-bold transition-colors cursor-pointer ${
+                    forcedOutsiderCount === null
+                      ? "bg-cyan-500/20 text-cyan-300 border-cyan-500/40"
+                      : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                  }`}
+                  title="Basculer entre le quota adaptatif thermodynamique Auto (Θ) et un quota manuel"
+                >
+                  Auto (Θ)
+                </button>
+                <span className="text-indigo-400 font-black font-mono tabular-nums bg-indigo-500/10 px-2 py-0.5 rounded-md border border-indigo-500/20">
+                  {forcedOutsiderCount === null
+                    ? "Adaptatif"
+                    : `${forcedOutsiderCount} Numéro${forcedOutsiderCount > 1 ? "s" : ""}`}
+                </span>
+              </div>
             </div>
             <input
               type="range"
               min={0}
               max={4}
-              value={forcedOutsiderCount}
+              value={forcedOutsiderCount ?? 1}
               onChange={(e) => {
                 onChangeForcedOutsiderCount(parseInt(e.target.value, 10));
               }}
-              className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+              className={`w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500 ${
+                forcedOutsiderCount === null ? "opacity-60" : ""
+              }`}
               style={{ minHeight: "44px" }}
             />
             <span className="text-[10px] text-slate-500 block leading-normal">
-              Injection de candidats marginaux d'écart topologique majeur
-              pour élargir le spectre de réussite géométrique globale.
+              {forcedOutsiderCount === null
+                ? "Quota d'outsiders ajusté continûment selon l'entropie et l'exposant de Hurst."
+                : "Injection de candidats marginaux d'écart topologique majeur pour élargir le spectre de réussite géométrique globale."}
             </span>
           </div>
         </div>
@@ -239,9 +266,17 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
 
                 <div className="flex justify-between items-center mb-6">
                   <div className="space-y-1">
-                    <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-1.5">
+                    <h3 className="text-[10px] font-black uppercase tracking-widest text-slate-400 flex items-center gap-2">
                       <Target size={12} className="text-indigo-400" />
-                      Sélection Directe Prédictive • Inférence Hybride
+                      <span>
+                        Sélection Directe Prédictive •{" "}
+                        {prediction.sourceLabel || "IA Hybride HPC"}
+                      </span>
+                      {isActiveInStore && (
+                        <span className="text-[9px] font-mono text-emerald-400">
+                          ● Actif dans Nexus
+                        </span>
+                      )}
                     </h3>
                     <p className="text-[11px] text-slate-500">
                       Stratégie Ruptures de Phase & Régime Fractal (Diversité orthogonale & exploration adaptative)
@@ -328,6 +363,24 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                     <FileText size={14} className="text-indigo-400" />
                     <span>{isExportingPDF ? "Génération PDF..." : "Exporter PDF"}</span>
                   </button>
+
+                  {onPromoteToActive && (
+                    <button
+                      onClick={() => onPromoteToActive(prediction)}
+                      className={`px-5 py-3 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-300 flex items-center justify-center gap-2 shadow-md cursor-pointer border ${
+                        isActiveInStore
+                          ? "bg-emerald-950/60 text-emerald-300 border-emerald-500/40"
+                          : "bg-cyan-950/60 hover:bg-cyan-900/70 text-cyan-200 border-cyan-500/40"
+                      }`}
+                    >
+                      <Target size={14} />
+                      <span>
+                        {isActiveInStore
+                          ? "Prédiction Active"
+                          : "Définir comme prédiction active"}
+                      </span>
+                    </button>
+                  )}
 
                   <button
                     onClick={() => onSaveToForensicLog(prediction)}

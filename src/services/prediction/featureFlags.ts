@@ -34,6 +34,20 @@ const DEFAULT_FLAGS: FeatureFlags = {
 // Cache mémoire synchrone pour les opérations non asynchrones à l'initialisation
 let memoryCache: FeatureFlags = { ...DEFAULT_FLAGS };
 
+type FeatureFlagSyncListener = (flags: FeatureFlags) => void;
+let featureFlagSyncListener: FeatureFlagSyncListener | null = null;
+
+export const registerFeatureFlagSyncHandler = (listener: FeatureFlagSyncListener) => {
+  featureFlagSyncListener = listener;
+};
+
+const notifyFeatureFlagListeners = (validated: FeatureFlags) => {
+  featureFlagSyncListener?.(validated);
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('lotopro_feature_flags_updated', { detail: validated }));
+  }
+};
+
 /**
  * Charge de manière asynchrone les drapeaux depuis IndexedDB (idb-keyval).
  */
@@ -42,12 +56,14 @@ export const getFeatureFlagsAsync = async (): Promise<FeatureFlags> => {
     const stored = await get(STORAGE_KEY);
     if (!stored) {
       memoryCache = { ...DEFAULT_FLAGS };
+      featureFlagSyncListener?.(memoryCache);
       return memoryCache;
     }
     
     const parsed = typeof stored === 'string' ? JSON.parse(stored) : stored;
     const validated = FeatureFlagsSchema.parse({ ...DEFAULT_FLAGS, ...parsed });
     memoryCache = validated;
+    featureFlagSyncListener?.(validated);
     return validated;
   } catch (e) {
     console.warn('[FEATURE_FLAGS] Échec de la récupération depuis IDB, utilisation des défauts :', e);
@@ -71,11 +87,13 @@ export const saveFeatureFlags = async (flags: FeatureFlags): Promise<void> => {
   try {
     const validated = FeatureFlagsSchema.parse(flags);
     memoryCache = validated;
-    await set(STORAGE_KEY, validated);
-    
-    if (typeof window !== 'undefined') {
-      // Notification même onglet
-      window.dispatchEvent(new CustomEvent('lotopro_feature_flags_updated', { detail: validated }));
+    notifyFeatureFlagListeners(validated);
+
+    if (typeof indexedDB !== 'undefined') {
+      await set(STORAGE_KEY, validated);
+    }
+
+    if (typeof window !== 'undefined' && typeof localStorage !== 'undefined') {
       // Notification inter-onglets via localStorage standard
       localStorage.setItem(SYNC_LOCAL_STORAGE_KEY, JSON.stringify({ timestamp: Date.now(), flags: validated }));
     }

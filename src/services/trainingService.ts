@@ -1,7 +1,6 @@
 import { fetchResults } from "./lotteryService";
 import {
   generateMasterPrediction,
-  saveAlgoWeights,
   getAlgoWeights,
   hashWeights,
 } from "./prediction/predictionFacade";
@@ -454,9 +453,21 @@ export const applyOnlineLearning = async (
     userFeedbackScore
   );
 
-  await saveAlgoWeights(drawName, updatedWeights);
-  onWeightsUpdated?.(updatedWeights);
-  return updatedWeights;
+  const { applyOptimizedWeights } = await import("./prediction/optimizationController");
+  const optRes = await applyOptimizedWeights({
+    drawName,
+    weights: updatedWeights,
+    origin: "SGD_CYBERNETIC",
+    history: purifiedHistory,
+    allowCriticalDrift: false,
+    causalAuditTrail: [
+      `Apprentissage en ligne exécuté sur ${drawName} (N=${purifiedHistory.length}, profondeur=${temporalDepth})`,
+      typeof userFeedbackScore === "number" ? `Score feedback opérateur: ${userFeedbackScore}` : "Sans feedback explicite",
+    ],
+    reason: "Mise à jour Online Learning",
+  });
+  onWeightsUpdated?.(optRes.appliedWeights);
+  return optRes.appliedWeights;
 };
 
 /**

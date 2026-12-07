@@ -39,7 +39,7 @@ import { NeuralFeedbackPanel } from "../NeuralFeedbackPanel";
 import { TrainingEvolutionDrawer } from "../TrainingEvolutionDrawer";
 import type { AlgoWeights, DrawResult, TrainingReport } from "../../types";
 import { ExportService } from "../../services/exportService";
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS } from "../../shared/prediction.types";
+import { AlgoKey, ACTIVE_ALGO_COUNT, DEFAULT_ALGO_WEIGHTS } from "../../shared/prediction.types";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import {
   ComposedChart,
@@ -74,7 +74,6 @@ import {
 
 export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
   const { showToast } = useToast();
-  const refreshData = useNexusStore((state) => state.refreshData);
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
 
@@ -444,7 +443,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       ],
       reason: "Application du meilleur génome issu de l'entraînement",
     });
-    await refreshData(drawName, true);
 
     setOriginalWeights(response.appliedWeights);
     addLog(response.message);
@@ -465,7 +463,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       causalAuditTrail: [`Réinitialisation aux poids canoniques par défaut sur ${drawName}`],
       reason: "Réinitialisation manuelle de l'ADN algorithmique",
     });
-    await refreshData(drawName, true);
 
     setOriginalWeights(response.appliedWeights);
     setLiveWeights(response.appliedWeights);
@@ -495,7 +492,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
         causalAuditTrail: [`Profil ADN externe importé (fichier JSON) sur ${drawName}`],
         reason: "Import manuel d'un profil ADN externe",
       });
-      await refreshData(drawName, true);
 
       setOriginalWeights(response.appliedWeights);
       setLiveWeights(response.appliedWeights);
@@ -673,7 +669,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       causalAuditTrail: [`Calibrage manuel des poids appliqué sur ${drawName}`],
       reason: "Ajustement fin manuel des gènes de l'ADN",
     });
-    await refreshData(drawName, true);
 
     setOriginalWeights(response.appliedWeights);
     setLiveWeights(response.appliedWeights);
@@ -791,7 +786,7 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
           <button
             onClick={() => setIsFineTuningOpen(true)}
             className="px-3.5 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold transition-all border border-slate-700 flex items-center gap-1.5 cursor-pointer"
-            title="Ajustement fin manuel des 17 gènes de l'ADN"
+            title={`Ajustement fin manuel des ${ACTIVE_ALGO_COUNT} gènes de l'ADN`}
           >
             <SlidersHorizontal size={14} className="text-emerald-400" />
             <span className="hidden sm:inline">Ajustement Fin</span>

@@ -50,12 +50,27 @@ import type {
   CalibrationData,
   DrawResult,
   Prediction,
+  PredictionSourceModule,
 } from "../types";
+import {
+  PREDICTION_SOURCE_LABELS,
+  toEngineOutsiderQuota,
+} from "../services/prediction/engineConfig";
 import { deriveSeedFromHistory } from "../utils/deterministicSeed";
 import { AppError, logError } from "../utils/AppError";
 import { logger } from "../utils/logger";
 import { useAutonomousAgent } from "../hooks/useAutonomousAgent";
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
+
+const DERIVED_SOURCE_MODULES = new Set<PredictionSourceModule>([
+  "orchestration",
+  "combinations",
+  "clustering",
+  "meta_platinum",
+  "scenario_adopted",
+  "what_if",
+  "manual",
+]);
 
 export interface DnaGeneChecksumSnapshot {
   genesChecksum: string;
@@ -104,7 +119,7 @@ export interface DnaGeneIntegrityInput {
   temporalDepth?: number;
   predictionStrategy?: PredictionStrategy;
   adversarialMode?: boolean;
-  forcedOutsiderCount?: number;
+  forcedOutsiderCount?: number | null;
   isForensicOptimized?: boolean;
   useSpatioTemporalHawkes?: boolean;
   useCloudEngine?: boolean;
@@ -263,6 +278,7 @@ export const buildPredictionBaselineSignature = ({
   useSpatioTemporalHawkes = true,
   useCloudEngine = false,
   skipTraining = false,
+  sourceModule,
 }: {
   drawName: string;
   history: DrawResult[];
@@ -270,11 +286,12 @@ export const buildPredictionBaselineSignature = ({
   temporalDepth?: number;
   predictionStrategy?: PredictionStrategy;
   adversarialMode?: boolean;
-  forcedOutsiderCount?: number;
+  forcedOutsiderCount?: number | null;
   isForensicOptimized?: boolean;
   useSpatioTemporalHawkes?: boolean;
   useCloudEngine?: boolean;
   skipTraining?: boolean;
+  sourceModule?: PredictionSourceModule;
 }): DnaGeneBaselineSignature => {
   const purifiedHistory = purifyHistoryForDraw(drawName, history || []);
   const networkId = getDrawNetworkId(drawName);
@@ -291,7 +308,7 @@ export const buildPredictionBaselineSignature = ({
   const normalized = normalizeWeights(sanitizedWeights);
   const weightsFingerprint = computeModelDnaFingerprint(drawName, normalized);
 
-  const baselineInputStr = [
+  const baselineParts = [
     `draw=${normalizeDrawName(drawName)}`,
     `net=${networkId || "isolated"}`,
     `seed=${deterministicSeed}`,
@@ -305,7 +322,11 @@ export const buildPredictionBaselineSignature = ({
     `hawkes=${useSpatioTemporalHawkes ? 1 : 0}`,
     `cloud=${useCloudEngine ? 1 : 0}`,
     `skip=${skipTraining ? 1 : 0}`,
-  ].join("|");
+  ];
+  if (sourceModule && DERIVED_SOURCE_MODULES.has(sourceModule)) {
+    baselineParts.push(`src=${sourceModule}`);
+  }
+  const baselineInputStr = baselineParts.join("|");
 
   return {
     drawName,
@@ -331,8 +352,8 @@ export const verifyPredictionDnaGeneIntegrity = async (
     history,
     weights,
     temporalDepth = 100,
-    predictionStrategy = prediction.predictionStrategy ?? "optimal_selection",
-    adversarialMode = prediction.adversarialApplied ?? false,
+    predictionStrategy,
+    adversarialMode,
     forcedOutsiderCount,
     isForensicOptimized = false,
     useSpatioTemporalHawkes = true,
@@ -342,20 +363,48 @@ export const verifyPredictionDnaGeneIntegrity = async (
     recomputeBaseline = false,
   } = input;
 
+  const applied = prediction.appliedInferenceConfig;
+  const effectiveTemporalDepth = applied?.temporalDepth ?? temporalDepth;
+  const effectivePredictionStrategy =
+    applied?.predictionStrategy ??
+    predictionStrategy ??
+    prediction.predictionStrategy ??
+    "optimal_selection";
+  const effectiveAdversarialMode =
+    applied?.adversarialMode ??
+    adversarialMode ??
+    prediction.adversarialApplied ??
+    false;
+  const effectiveForcedOutsiderCount =
+    applied && "forcedOutsiderCount" in applied
+      ? applied.forcedOutsiderCount
+      : forcedOutsiderCount;
+  const effectiveIsForensicOptimized =
+    applied?.isForensicOptimized ?? isForensicOptimized;
+  const effectiveUseSpatioTemporalHawkes =
+    applied?.useSpatioTemporalHawkes ?? useSpatioTemporalHawkes;
+  const effectiveUseCloudEngine =
+    applied?.useCloudEngine ?? useCloudEngine;
+  const effectiveSkipTraining = applied?.skipTraining ?? skipTraining;
+  const isDerivedPrediction = Boolean(
+    prediction.sourceModule && DERIVED_SOURCE_MODULES.has(prediction.sourceModule),
+  );
+
   const rawHistory = Array.isArray(history) ? history : [];
   const purifiedHistory = purifyHistoryForDraw(drawName, rawHistory);
   const baseline = buildPredictionBaselineSignature({
     drawName,
     history: purifiedHistory,
     weights,
-    temporalDepth,
-    predictionStrategy,
-    adversarialMode,
-    forcedOutsiderCount,
-    isForensicOptimized,
-    useSpatioTemporalHawkes,
-    useCloudEngine,
-    skipTraining,
+    temporalDepth: effectiveTemporalDepth,
+    predictionStrategy: effectivePredictionStrategy,
+    adversarialMode: effectiveAdversarialMode,
+    forcedOutsiderCount: effectiveForcedOutsiderCount,
+    isForensicOptimized: effectiveIsForensicOptimized,
+    useSpatioTemporalHawkes: effectiveUseSpatioTemporalHawkes,
+    useCloudEngine: effectiveUseCloudEngine,
+    skipTraining: effectiveSkipTraining,
+    sourceModule: prediction.sourceModule,
   });
   const actualChecksum = computePredictionDnaGeneChecksum(prediction);
   const discrepancies: string[] = [];
@@ -489,63 +538,64 @@ export const verifyPredictionDnaGeneIntegrity = async (
   let status: DnaGeneIntegrityStatus =
     discrepancies.length > 0 ? "INVARIANT_VIOLATION" : "VERIFIED";
 
-  if (recomputeBaseline && purifiedHistory.length > 0) {
+  if (recomputeBaseline && purifiedHistory.length > 0 && !isDerivedPrediction) {
     const resolvedWeights = weights || (await getAlgoWeights(drawName));
+    const effectiveEngineOutsider = toEngineOutsiderQuota(effectiveForcedOutsiderCount);
     let baselinePred: Prediction;
     if (prediction.pipeline === "degraded" || purifiedHistory.length < 12) {
       const ctx = buildPredictionRequestContext(
         drawName,
         purifiedHistory,
-        temporalDepth,
+        effectiveTemporalDepth,
         resolvedWeights,
         undefined,
         undefined,
-        skipTraining,
-        adversarialMode,
-        forcedOutsiderCount,
-        isForensicOptimized,
+        effectiveSkipTraining,
+        effectiveAdversarialMode,
+        effectiveForcedOutsiderCount,
+        effectiveIsForensicOptimized,
         undefined,
         undefined,
-        useSpatioTemporalHawkes,
-        useCloudEngine,
-        predictionStrategy,
+        effectiveUseSpatioTemporalHawkes,
+        effectiveUseCloudEngine,
+        effectivePredictionStrategy,
       );
       baselinePred = handleScenarioADegradedPrediction(ctx);
     } else if (prediction.pipeline === "simplified") {
       const ctx = buildPredictionRequestContext(
         drawName,
         purifiedHistory,
-        temporalDepth,
+        effectiveTemporalDepth,
         resolvedWeights,
         undefined,
         undefined,
-        skipTraining,
-        adversarialMode,
-        forcedOutsiderCount,
-        isForensicOptimized,
+        effectiveSkipTraining,
+        effectiveAdversarialMode,
+        effectiveForcedOutsiderCount,
+        effectiveIsForensicOptimized,
         undefined,
         undefined,
-        useSpatioTemporalHawkes,
-        useCloudEngine,
-        predictionStrategy,
+        effectiveUseSpatioTemporalHawkes,
+        effectiveUseCloudEngine,
+        effectivePredictionStrategy,
       );
       baselinePred = await runLocalSimplifiedPipeline(ctx);
     } else {
       baselinePred = await generateMasterPredictionCore(
         drawName,
         purifiedHistory,
-        temporalDepth,
+        effectiveTemporalDepth,
         resolvedWeights,
         undefined,
         undefined,
-        skipTraining,
-        adversarialMode,
-        forcedOutsiderCount,
-        isForensicOptimized,
-        useSpatioTemporalHawkes,
+        effectiveSkipTraining,
+        effectiveAdversarialMode,
+        effectiveEngineOutsider,
+        effectiveIsForensicOptimized,
+        effectiveUseSpatioTemporalHawkes,
         undefined,
         undefined,
-        predictionStrategy,
+        effectivePredictionStrategy,
       );
     }
 
@@ -631,11 +681,14 @@ export const NexusEngine: React.FC = () => {
   const useSpatioTemporalHawkes = useNexusStore(
     (s) => s.useSpatioTemporalHawkes,
   );
+  const adversarialMode = useNexusStore((s) => s.adversarialMode);
+  const forcedOutsiderCount = useNexusStore((s) => s.forcedOutsiderCount);
   const useCloudEngine = useNexusStore((s) => s.useCloudEngine);
   const setHistoryData = useNexusStore((s) => s.setHistoryData);
   const setAnalyticsData = useNexusStore((s) => s.setAnalyticsData);
   const setLoading = useNexusStore((s) => s.setLoading);
   const setLastPrediction = useNexusStore((s) => s.setLastPrediction);
+  const setActivePrediction = useNexusStore((s) => s.setActivePrediction);
   const setSmartInsights = useNexusStore((s) => s.setSmartInsights);
   const setCalibration = useNexusStore((s) => s.setCalibration);
   const setEmpiricalCalibration = useNexusStore(
@@ -784,8 +837,8 @@ export const NexusEngine: React.FC = () => {
         );
         if (mounted) setSmartInsights(insights);
 
-        // Clé de version complète (tirage + historique + poids + profondeur + options moteur)
-        const currentDataKey = `${drawName}_${history.length}_${history[0]?.date || ""}_${hashWeights(globalWeights)}_${temporalDepth}_${isForensicOptimized ? 1 : 0}_${useSpatioTemporalHawkes ? 1 : 0}_${useCloudEngine ? 1 : 0}`;
+        // Clé de version complète (tirage + historique + poids + profondeur + options moteur unifiées)
+        const currentDataKey = `${drawName}_${history.length}_${history[0]?.date || ""}_${hashWeights(globalWeights)}_${temporalDepth}_${isForensicOptimized ? 1 : 0}_${useSpatioTemporalHawkes ? 1 : 0}_${adversarialMode ? 1 : 0}_${forcedOutsiderCount ?? "auto"}_${useCloudEngine ? 1 : 0}`;
         const currentPred = useNexusStore.getState().lastPrediction;
 
         // Génération automatique si aucune prédiction active ou si la configuration/données ont évolué
@@ -807,27 +860,34 @@ export const NexusEngine: React.FC = () => {
             },
             analytics.symbioticContext || undefined,
             false,
-            false,
-            undefined,
+            adversarialMode,
+            toEngineOutsiderQuota(forcedOutsiderCount),
             isForensicOptimized,
             undefined,
             undefined,
             useSpatioTemporalHawkes,
             useCloudEngine,
           );
+          const taggedPrediction: Prediction = {
+            ...prediction,
+            sourceModule: "nexus_auto",
+            sourceLabel: PREDICTION_SOURCE_LABELS.nexus_auto,
+          };
           if (
             mounted &&
             normalizeDrawName(useNexusStore.getState().drawName) ===
               normalizeDrawName(drawName)
           ) {
             const integrityReport = await verifyPredictionDnaGeneIntegrity({
-              prediction,
+              prediction: taggedPrediction,
               drawName,
               history,
               weights: globalWeights,
               temporalDepth,
               predictionStrategy:
-                prediction.predictionStrategy ?? "optimal_selection",
+                taggedPrediction.predictionStrategy ?? "optimal_selection",
+              adversarialMode,
+              forcedOutsiderCount,
               isForensicOptimized,
               useSpatioTemporalHawkes,
               useCloudEngine,
@@ -851,7 +911,12 @@ export const NexusEngine: React.FC = () => {
                 impact: integrityReport.discrepancyReasons[0],
               });
             }
-            if (mounted) setLastPrediction(prediction);
+            if (mounted) {
+              setActivePrediction(taggedPrediction, {
+                sourceModule: "nexus_auto",
+                sourceLabel: PREDICTION_SOURCE_LABELS.nexus_auto,
+              });
+            }
           }
         }
       } catch (e: unknown) {
@@ -880,9 +945,11 @@ export const NexusEngine: React.FC = () => {
     temporalDepth,
     isForensicOptimized,
     useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
     useCloudEngine,
     addAgentLog,
-    setLastPrediction,
+    setActivePrediction,
     setSmartInsights,
   ]);
 
@@ -916,13 +983,29 @@ export const NexusEngine: React.FC = () => {
         drawName,
         history,
         weights: globalWeights,
-        temporalDepth,
+        temporalDepth:
+          lastPrediction.appliedInferenceConfig?.temporalDepth ?? temporalDepth,
         predictionStrategy:
-          lastPrediction.predictionStrategy ?? "optimal_selection",
-        adversarialMode: lastPrediction.adversarialApplied ?? false,
-        isForensicOptimized,
-        useSpatioTemporalHawkes,
-        useCloudEngine,
+          lastPrediction.appliedInferenceConfig?.predictionStrategy ??
+          lastPrediction.predictionStrategy ??
+          "optimal_selection",
+        adversarialMode:
+          lastPrediction.appliedInferenceConfig?.adversarialMode ??
+          lastPrediction.adversarialApplied ??
+          adversarialMode,
+        forcedOutsiderCount:
+          lastPrediction.appliedInferenceConfig &&
+          "forcedOutsiderCount" in lastPrediction.appliedInferenceConfig
+            ? lastPrediction.appliedInferenceConfig.forcedOutsiderCount
+            : forcedOutsiderCount,
+        isForensicOptimized:
+          lastPrediction.appliedInferenceConfig?.isForensicOptimized ??
+          isForensicOptimized,
+        useSpatioTemporalHawkes:
+          lastPrediction.appliedInferenceConfig?.useSpatioTemporalHawkes ??
+          useSpatioTemporalHawkes,
+        useCloudEngine:
+          lastPrediction.appliedInferenceConfig?.useCloudEngine ?? useCloudEngine,
         baselineRegistry: deterministicBaselineRegistryRef.current,
       });
 
@@ -978,6 +1061,8 @@ export const NexusEngine: React.FC = () => {
     temporalDepth,
     isForensicOptimized,
     useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
     useCloudEngine,
     addAgentLog,
     setLastPrediction,

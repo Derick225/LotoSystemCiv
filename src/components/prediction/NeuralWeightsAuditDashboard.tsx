@@ -7,6 +7,7 @@ import {
   normalizeWeights,
   computeEmpiricalBayesProofCredibility,
 } from "../../services/prediction/weightsManager";
+import { applyOptimizedWeights } from "../../services/prediction/optimizationController";
 import { exportService } from "../../services/exportService";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { drawHasMachineNumbers } from "../../constants";
@@ -309,7 +310,6 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
   const drawName = useNexusStore((state) => state.drawName);
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const updateGlobalWeights = useNexusStore((state) => state.updateGlobalWeights);
   const regime = useNexusStore((state) => state.regime);
   const lastPrediction = useNexusStore((state) => state.lastPrediction);
 
@@ -497,8 +497,22 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
         (normalized as any)[AlgoKey.MACHINE_TRANSFER] = 0.0;
       }
 
-      await updateGlobalWeights(normalized, drawName);
-      showToast(`Poids neuronaux appliqués et persistés pour "${drawName}".`, "success");
+      const optRes = await applyOptimizedWeights({
+        drawName,
+        weights: normalized,
+        origin: "MANUAL_CALIBRATION",
+        allowCriticalDrift: true,
+        history: isolatedHistory,
+        causalAuditTrail: [
+          `Calibration manuelle Expert validée dans NeuralWeightsAuditDashboard (${drawName})`,
+          `Canaux verrouillés : ${Object.values(lockedKeys).filter(Boolean).length}`,
+        ],
+        reason: "Calibration manuelle Expert (Audit Dashboard)",
+      });
+      showToast(
+        `Poids neuronaux appliqués et persistés pour "${drawName}" (${optRes.fingerprint}).`,
+        "success"
+      );
       if (onApplySuccess) onApplySuccess();
       if (onClose && isModal) onClose();
     } catch (e) {

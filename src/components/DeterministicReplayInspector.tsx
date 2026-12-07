@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
-import { useNexusStore } from "../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../store/useNexusStore";
+import { toEngineOutsiderQuota } from "../services/prediction/engineConfig";
 import {
   Play,
   Pause,
@@ -53,9 +54,13 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const temporalDepth = useNexusStore((state) => state.temporalDepth);
-  const isForensicOptimized = useNexusStore((state) => state.isForensicOptimized);
-  const useSpatioTemporalHawkes = useNexusStore((state) => state.useSpatioTemporalHawkes);
+  const {
+    temporalDepth,
+    isForensicOptimized,
+    useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
+  } = useUnifiedEngineConfig();
 
   const cleanHistory = useMemo(() => {
     return purifyHistoryForDraw(drawName, history);
@@ -124,8 +129,8 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
           undefined,
           undefined,
           true,
-          false,
-          0,
+          adversarialMode,
+          toEngineOutsiderQuota(forcedOutsiderCount),
           isForensicOptimized,
           undefined,
           undefined,

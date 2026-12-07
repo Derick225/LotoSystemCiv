@@ -10,6 +10,7 @@ import { AlgoKey } from '../shared/prediction.types';
 import { computeMarkowitzKellyPortfolio } from './prediction/markowitzKellyPortfolioService';
 import { computeSpatioTemporalHawkes2D } from './prediction/spatioTemporalHawkes2DService';
 import { updateEntropyKalmanRegime } from './prediction/stochasticKalmanRegimeService';
+import { toEngineOutsiderQuota } from './prediction/engineConfig';
 
 // ═══════════════════════════════════════════════════════════════
 // CONSTANTS & MATHEMATICAL FOUNDATIONS
@@ -317,7 +318,10 @@ export async function generatePlatinumPredictionCore(
     temporalDepth?: number,
     useSpatioTemporalHawkes: boolean = true,
     preloadedForensicReports?: ForensicReport[],
-    customWeights?: AlgoWeights
+    customWeights?: AlgoWeights,
+    isForensicOptimized: boolean = false,
+    adversarialMode: boolean = false,
+    forcedOutsiderCount?: number | null,
 ): Promise<PlatinumResult> {
     // 0. ISOLATION ABSOLUE DU TIRAGE
     const history = purifyHistoryForDraw(drawName, rawHistory);
@@ -346,9 +350,9 @@ export async function generatePlatinumPredictionCore(
         metrics,
         symbioticContext || undefined,
         false,
-        false,
-        undefined,
-        false,
+        adversarialMode,
+        toEngineOutsiderQuota(forcedOutsiderCount),
+        isForensicOptimized,
         useSpatioTemporalHawkes ?? true,
         (p, msg) => { onProgress?.(Math.round(p * 0.65), msg); },
         preloadedForensicReports
@@ -1137,6 +1141,9 @@ export interface PlatinumRuntimeOptions {
     temporalDepth?: number;
     useSpatioTemporalHawkes?: boolean;
     weights?: AlgoWeights;
+    isForensicOptimized?: boolean;
+    adversarialMode?: boolean;
+    forcedOutsiderCount?: number | null;
 }
 
 export async function generatePlatinumPrediction(
@@ -1152,6 +1159,9 @@ export async function generatePlatinumPrediction(
     const temporalDepth = runtimeOptions?.temporalDepth ?? 100;
     const useSpatioTemporalHawkes = runtimeOptions?.useSpatioTemporalHawkes ?? true;
     const customWeights = runtimeOptions?.weights;
+    const isForensicOptimized = runtimeOptions?.isForensicOptimized ?? false;
+    const adversarialMode = runtimeOptions?.adversarialMode ?? false;
+    const forcedOutsiderCount = runtimeOptions?.forcedOutsiderCount;
 
     if (typeof Worker !== 'undefined') {
         try {
@@ -1200,6 +1210,9 @@ export async function generatePlatinumPrediction(
                     _basePrediction,
                     temporalDepth,
                     useSpatioTemporalHawkes,
+                    isForensicOptimized,
+                    adversarialMode,
+                    forcedOutsiderCount,
                     weightsToUse: customWeights,
                     preloadedForensicReports: forensicReports
                 });
@@ -1220,6 +1233,9 @@ export async function generatePlatinumPrediction(
         temporalDepth,
         useSpatioTemporalHawkes,
         undefined,
-        customWeights
+        customWeights,
+        isForensicOptimized,
+        adversarialMode,
+        forcedOutsiderCount
     );
 }

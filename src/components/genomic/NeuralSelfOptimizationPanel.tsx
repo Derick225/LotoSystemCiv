@@ -48,7 +48,6 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const setGlobalWeights = useNexusStore((state) => state.setGlobalWeights);
   const addAgentLog = useNexusStore((state) => state.addAgentLog);
 
   // Hyperparamètres éditables
@@ -139,7 +138,7 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
       const { applyOptimizedWeights } = await import(
         "../../services/prediction/optimizationController"
       );
-      const optRes = await applyOptimizedWeights({
+      await applyOptimizedWeights({
         drawName,
         weights: optimizationResult.optimizedWeights,
         origin: "SGD_CYBERNETIC",
@@ -155,8 +154,6 @@ export const NeuralSelfOptimizationPanel: React.FC<NeuralSelfOptimizationPanelPr
         reason: `Rétropropagation Neurale Walk-Forward (${optimizationResult.epochsCompleted} époques)`,
         history,
       });
-
-      setGlobalWeights(optRes.appliedWeights, drawName);
 
       addAgentLog({
         id: `neural_backprop_apply_${Date.now()}`,

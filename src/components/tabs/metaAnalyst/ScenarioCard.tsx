@@ -1,18 +1,20 @@
 import React from "react";
 import { motion } from "framer-motion";
-import { Dna, Save } from "lucide-react";
+import { Dna, Save, Target } from "lucide-react";
 import type { PlatinumScenario } from "../../../types";
 import { NumberBall } from "../../NumberBall";
 
 interface ScenarioCardProps {
   scenario: PlatinumScenario;
   isSelected: boolean;
+  isActiveInStore?: boolean;
   onClick: () => void;
   onSave: () => void;
+  onActivate?: () => void;
 }
 
 export const ScenarioCard = React.memo<ScenarioCardProps>(
-  ({ scenario, isSelected, onClick, onSave }) => {
+  ({ scenario, isSelected, isActiveInStore = false, onClick, onSave, onActivate }) => {
     return (
       <motion.div
         layout
@@ -45,7 +47,7 @@ export const ScenarioCard = React.memo<ScenarioCardProps>(
             >
               Rang {scenario.risk}
             </span>
-            <span className="text-xs font-bold text-white flex items-baseline gap-1">
+            <span className="text-xs font-bold text-white flex items-baseline gap-1 font-mono tabular-nums">
               {scenario.relativeIndex.toFixed(0)}
               <span className="text-[9px] font-mono text-slate-500 uppercase tracking-wider">
                 densité
@@ -64,7 +66,7 @@ export const ScenarioCard = React.memo<ScenarioCardProps>(
             typeof scenario.portfolioDiversityPct === "number" ||
             scenario.strategyLiftHint) && (
             <div className="mb-3 px-2.5 py-2 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-1">
-              <div className="flex items-center justify-between text-[10px] font-mono">
+              <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
                 {typeof scenario.regimeFit === "number" && (
                   <span className="text-slate-300">
                     Fit régime{" "}
@@ -96,7 +98,7 @@ export const ScenarioCard = React.memo<ScenarioCardProps>(
               </div>
               <div className="flex flex-wrap gap-1 pt-1">
                 {scenario.genomicProfile.mrrBoost && (
-                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-mono font-bold">
+                  <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 font-mono font-bold tabular-nums">
                     MRR +{(scenario.genomicProfile.mrrBoost * 100 - 100).toFixed(0)}%
                   </span>
                 )}
@@ -118,16 +120,33 @@ export const ScenarioCard = React.memo<ScenarioCardProps>(
           </div>
 
           {isSelected && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                onSave();
-              }}
-              className="w-full py-2.5 rounded-lg text-[10px] font-black uppercase tracking-widest text-white shadow-lg transition-all active:scale-95 flex items-center justify-center gap-2"
-              style={{ backgroundColor: scenario.color }}
-            >
-              <Save size={12} /> Sauvegarder
-            </button>
+            <div className={onActivate ? "grid grid-cols-2 gap-2" : "block"}>
+              {onActivate && (
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onActivate();
+                  }}
+                  className={`w-full py-2.5 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-all active:scale-95 flex items-center justify-center gap-1.5 ${
+                    isActiveInStore
+                      ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                      : "bg-slate-900 border-white/15 text-slate-200 hover:border-white/30 hover:bg-slate-700"
+                  }`}
+                >
+                  <Target size={12} /> {isActiveInStore ? "Actif" : "Activer"}
+                </button>
+              )}
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onSave();
+                }}
+                className="w-full py-2.5 rounded-lg text-[10px] font-black uppercase tracking-widest text-white shadow-lg transition-all active:scale-95 flex items-center justify-center gap-1.5"
+                style={{ backgroundColor: scenario.color }}
+              >
+                <Save size={12} /> Sauvegarder
+              </button>
+            </div>
           )}
         </div>
       </motion.div>

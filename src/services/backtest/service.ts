@@ -4,6 +4,7 @@ import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { generateMasterPrediction } from "../prediction/predictionFacade";
 import { detectGameRegime } from "../mathService";
 import { getAlgoWeights, normalizeWeights } from "../prediction/weightsManager";
+import { toEngineOutsiderQuota } from "../prediction/engineConfig";
 import { drawHasMachineNumbers } from "../../constants";
 import { AlgoKey } from "../../shared/prediction.types";
 import { getMirrorNumber, getComplement90 } from "../../config/networks";
@@ -134,6 +135,8 @@ export interface BacktestTrainingOptions {
   temporalDepth?: number;
   isForensicOptimized?: boolean;
   useSpatioTemporalHawkes?: boolean;
+  adversarialMode?: boolean;
+  forcedOutsiderCount?: number | null;
 }
 
 export const runBacktestTraining = async (
@@ -213,6 +216,8 @@ export const runBacktestTraining = async (
   const isForensicOptimized = options?.isForensicOptimized ?? false;
   const useSpatioTemporalHawkes = options?.useSpatioTemporalHawkes ?? false;
   const temporalDepth = options?.temporalDepth ?? 100;
+  const adversarialMode = options?.adversarialMode ?? false;
+  const forcedOutsiderQuota = toEngineOutsiderQuota(options?.forcedOutsiderCount);
 
   let foldScores: number[] = [];
   const windowScores: number[] = [];
@@ -238,8 +243,8 @@ export const runBacktestTraining = async (
       undefined,
       undefined,
       skipTraining,
-      false,
-      0,
+      adversarialMode,
+      forcedOutsiderQuota,
       isForensicOptimized,
       undefined,
       undefined,

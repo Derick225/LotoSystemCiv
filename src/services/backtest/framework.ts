@@ -5,6 +5,7 @@ import { AlgoKey } from "../../shared/prediction.types";
 import { getPayoutMultiplier, drawHasMachineNumbers } from "../../constants";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { normalizeWeights } from "../prediction/weightsManager";
+import { toEngineOutsiderQuota } from "../prediction/engineConfig";
 
 // Walk-forward framework: prediction strategies, metrics, calibration, and Monte Carlo aggregation.
 // Coefficient binomial exact (arrondi entier : les valeurs restent bien sous Number.MAX_SAFE_INTEGER ici).
@@ -157,6 +158,8 @@ export interface BacktestRuntimeOptions {
   temporalDepth?: number;
   isForensicOptimized?: boolean;
   useSpatioTemporalHawkes?: boolean;
+  adversarialMode?: boolean;
+  forcedOutsiderCount?: number | null;
 }
 
 export class BacktestingFramework {
@@ -248,6 +251,8 @@ export class BacktestingFramework {
     const isForensicOptimized = runtimeOptions.isForensicOptimized ?? false;
     const useSpatioTemporalHawkes = runtimeOptions.useSpatioTemporalHawkes ?? false;
     const temporalDepth = Math.max(depth + 10, runtimeOptions.temporalDepth ?? cleanHistory.length);
+    const defaultAdversarialMode = runtimeOptions.adversarialMode ?? false;
+    const forcedOutsiderQuota = toEngineOutsiderQuota(runtimeOptions.forcedOutsiderCount);
 
     // Execute Walk-Forward iterations
     for (let i = 0; i < testingWindow.length; i++) {
@@ -299,8 +304,8 @@ export class BacktestingFramework {
               undefined,
               undefined,
               true,
-              s.adversarial || false,
-              0,
+              s.adversarial !== undefined ? s.adversarial : defaultAdversarialMode,
+              forcedOutsiderQuota,
               isForensicOptimized,
               undefined,
               undefined,

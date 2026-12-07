@@ -21,7 +21,7 @@ import {
   ArrowUpRight,
   Zap,
 } from "lucide-react";
-import { useNexusStore } from "../../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../../store/useNexusStore";
 import {
   ResponsiveContainer,
   AreaChart,
@@ -45,9 +45,13 @@ interface SingleBacktestTabProps {
 
 export const SingleBacktestTab: React.FC<SingleBacktestTabProps> = React.memo(
   ({ drawName, history, globalWeights }) => {
-    const temporalDepth = useNexusStore((state) => state.temporalDepth);
-    const isForensicOptimized = useNexusStore((state) => state.isForensicOptimized);
-    const useSpatioTemporalHawkes = useNexusStore((state) => state.useSpatioTemporalHawkes);
+    const {
+      temporalDepth,
+      isForensicOptimized,
+      useSpatioTemporalHawkes,
+      adversarialMode,
+      forcedOutsiderCount,
+    } = useUnifiedEngineConfig();
     const [simulating, setSimulating] = useState(false);
     const [progress, setProgress] = useState(0);
     const [report, setReport] = useState<BacktestReport | null>(null);
@@ -88,7 +92,7 @@ export const SingleBacktestTab: React.FC<SingleBacktestTabProps> = React.memo(
           initialBankroll,
           unitBet,
           payoutModel,
-          { temporalDepth, isForensicOptimized, useSpatioTemporalHawkes },
+          { temporalDepth, isForensicOptimized, useSpatioTemporalHawkes, adversarialMode, forcedOutsiderCount },
         );
 
         if (isMounted.current) {
@@ -114,6 +118,8 @@ export const SingleBacktestTab: React.FC<SingleBacktestTabProps> = React.memo(
       temporalDepth,
       isForensicOptimized,
       useSpatioTemporalHawkes,
+      adversarialMode,
+      forcedOutsiderCount,
     ]);
 
     // Enhanced Risk Metrics & Underwater Drawdown Series

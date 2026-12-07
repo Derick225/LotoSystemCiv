@@ -13,7 +13,10 @@ import { saveTicket } from "../../services/userPreferencesService";
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
 import type { Prediction } from "../../types";
 import { useToast } from "../ui/Toast";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
+import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
+import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
+import { normalizeDrawName } from "../../constants";
 import {
   Calculator,
   Zap,
@@ -28,6 +31,7 @@ import {
   Layers,
   ShieldCheck,
   RefreshCw,
+  Target,
 } from "lucide-react";
 import type { AntColonyPath } from "../../types";
 import { TicketXRay } from "../TicketXRay";
@@ -59,6 +63,8 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
   const nexusLoading = useNexusStore((state) => state.loading);
 
   const lastPrediction = useNexusStore((state) => state.lastPrediction);
+  const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
+  const engineConfig = useUnifiedEngineConfig();
 
   // Mode Switcher
   const [mode, setMode] = useState<"auto" | "manual">("auto");
@@ -384,13 +390,27 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
     }
   };
 
-  const handleSaveTicket = async (t: GeneratedTicket) => {
-    audioEngine.play("click");
-    await saveTicket({
-      numbers: t.numbers,
-      drawName: drawName,
-      strategy: `Architecte v3 (Score ${t.nexusScore})`,
-    });
+  const buildCombinationPrediction = async (
+    t: GeneratedTicket,
+  ): Promise<Prediction> => {
+    const sourceLabel = `${PREDICTION_SOURCE_LABELS.combinations} · AC ${t.ac}`;
+    if (history.length >= 5) {
+      try {
+        return await refinalizePredictionSelection({
+          drawName,
+          history,
+          selection: t.numbers,
+          basePrediction: lastPrediction,
+          weights: globalWeights,
+          config: engineConfig,
+          sourceModule: "combinations",
+          sourceLabel,
+          analysisOverride: `Architecte Combinatoire v3 (Score ${t.nexusScore}, AC ${t.ac}, Σ ${t.sum}, ${t.parity})`,
+        });
+      } catch (err) {
+        console.warn("Re-finalisation combinatoire ignorée, repli local:", err);
+      }
+    }
 
     const breakdown: Record<number, Record<string, number>> = {};
     (t?.numbers || []).forEach((num) => {
@@ -401,14 +421,48 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
       };
     });
 
-    const predictionObj: Prediction = {
+    return {
+      drawName,
       suggestedNumbers: t.numbers,
       candidates: t.numbers,
       confidence: t.nexusScore,
       analysis: `Architecte v3 (Score ${t.nexusScore})`,
-      breakdown: breakdown,
+      breakdown,
+      sourceModule: "combinations",
+      sourceLabel,
+      appliedInferenceConfig: { ...engineConfig },
       timestamp: Date.now(),
     };
+  };
+
+  const handleActivateTicket = async (t: GeneratedTicket) => {
+    audioEngine.play("click");
+    try {
+      const pred = await buildCombinationPrediction(t);
+      setActivePrediction(pred, {
+        sourceModule: "combinations",
+        sourceLabel: `${PREDICTION_SOURCE_LABELS.combinations} · AC ${t.ac}`,
+      });
+      audioEngine.play("success");
+      showToast("Combinaison définie comme prédiction active.", "success");
+    } catch (err) {
+      audioEngine.play("error");
+      showToast(
+        "Erreur d'activation : " + (err instanceof Error ? err.message : String(err)),
+        "error",
+      );
+    }
+  };
+
+  const handleSaveTicket = async (t: GeneratedTicket) => {
+    audioEngine.play("click");
+    await saveTicket({
+      numbers: t.numbers,
+      drawName: drawName,
+      strategy: `Architecte v3 (Score ${t.nexusScore})`,
+    });
+
+    const predictionObj = await buildCombinationPrediction(t);
     await savePredictionToHistory(drawName, predictionObj);
 
     audioEngine.play("success");
@@ -890,15 +944,51 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
                                     ))}
                                   </div>
                                 </div>
-                                <button
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    handleSaveTicket(t);
-                                  }}
-                                  className="p-2 bg-slate-100 dark:bg-slate-700 rounded-full text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-all"
-                                >
-                                  <Save size={14} />
-                                </button>
+                                <div className="flex items-center gap-1.5">
+                                  {(() => {
+                                    const activeSameDraw =
+                                      lastPrediction &&
+                                      (!lastPrediction.drawName ||
+                                        normalizeDrawName(lastPrediction.drawName) ===
+                                          normalizeDrawName(drawName));
+                                    const isActive =
+                                      Boolean(activeSameDraw) &&
+                                      lastPrediction!.suggestedNumbers.length === t.numbers.length &&
+                                      t.numbers.every((n) =>
+                                        lastPrediction!.suggestedNumbers.includes(n),
+                                      );
+                                    return (
+                                      <button
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          handleActivateTicket(t);
+                                        }}
+                                        title={
+                                          isActive
+                                            ? "Prédiction active dans le store"
+                                            : "Définir comme prédiction active"
+                                        }
+                                        className={`p-2 rounded-lg border transition-all ${
+                                          isActive
+                                            ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-500"
+                                            : "bg-slate-100 dark:bg-slate-700 border-slate-200 dark:border-slate-600 text-slate-400 hover:text-emerald-500"
+                                        }`}
+                                      >
+                                        <Target size={14} />
+                                      </button>
+                                    );
+                                  })()}
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSaveTicket(t);
+                                    }}
+                                    title="Sauvegarder et autopsier"
+                                    className="p-2 bg-slate-100 dark:bg-slate-700 border border-slate-200 dark:border-slate-600 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-indigo-50 dark:hover:bg-indigo-900/30 transition-all"
+                                  >
+                                    <Save size={14} />
+                                  </button>
+                                </div>
                               </div>
 
                               {/* Quick Stats */}

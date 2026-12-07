@@ -3,12 +3,18 @@ import {
   getFullOrchestrationAnalysis,
   analyzeShortTermMimicry,
 } from "../../services/orchestrationService";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
+import {
+  toEngineOutsiderQuota,
+  PREDICTION_SOURCE_LABELS,
+} from "../../services/prediction/engineConfig";
+import { normalizeDrawName } from "../../constants";
 import type {
   OrchestrationMetrics,
   DrawResult,
   MimicryMetric,
   ScoreComposition,
+  Prediction,
 } from "../../types";
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
 import { NumberBall } from "../NumberBall";
@@ -324,7 +330,9 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
   const history = useNexusStore((state) => state.history);
   const nexusLoading = useNexusStore((state) => state.loading);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const temporalDepth = useNexusStore((state) => state.temporalDepth);
+  const lastPrediction = useNexusStore((state) => state.lastPrediction);
+  const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
+  const engineConfig = useUnifiedEngineConfig();
   const { showToast } = useToast();
 
   const [metrics, setMetrics] = useState<
@@ -337,9 +345,8 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
   const [mimicryData, setMimicryData] = useState<MimicryMetric[]>([]);
   const [loading, setLoading] = useState(true);
   const [generatedTicket, setGeneratedTicket] = useState<number[] | null>(null);
-  const [currentPrediction, setCurrentPrediction] = useState<
-    import("../../types").Prediction | null
-  >(null);
+  const [currentPrediction, setCurrentPrediction] =
+    useState<Prediction | null>(null);
 
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -396,31 +403,79 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
         .map((c) => c.number)
         .sort((a, b) => a - b);
 
-      const { generateMasterPrediction } =
+      const { generateMasterPrediction, refinalizePredictionSelection } =
         await import("../../services/prediction/predictionFacade");
       const prediction = await generateMasterPrediction(
         drawName,
         history,
-        temporalDepth,
+        engineConfig.temporalDepth,
         globalWeights,
+        undefined,
+        undefined,
+        false,
+        engineConfig.adversarialMode,
+        toEngineOutsiderQuota(engineConfig.forcedOutsiderCount),
+        engineConfig.isForensicOptimized,
+        undefined,
+        undefined,
+        engineConfig.useSpatioTemporalHawkes,
+        engineConfig.useCloudEngine,
       );
 
-      const harmonizedPrediction = {
-        ...prediction,
-        suggestedNumbers: ticketNumbers,
-        candidates: metrics.topCandidates.map((c) => c.number),
-      };
+      let harmonizedPrediction: Prediction;
+      try {
+        harmonizedPrediction = await refinalizePredictionSelection({
+          drawName,
+          history,
+          selection: ticketNumbers,
+          basePrediction: prediction,
+          weights: globalWeights,
+          config: engineConfig,
+          sourceModule: "orchestration",
+          sourceLabel: PREDICTION_SOURCE_LABELS.orchestration,
+          candidates: metrics.topCandidates.map((c) => c.number),
+        });
+      } catch (refinalizeErr) {
+        console.warn("Re-finalisation Orchestration ignorée, repli local:", refinalizeErr);
+        harmonizedPrediction = {
+          ...prediction,
+          drawName,
+          suggestedNumbers: ticketNumbers,
+          candidates: metrics.topCandidates
+            .map((c) => c.number)
+            .filter((n) => !ticketNumbers.includes(n))
+            .slice(0, 10),
+          sourceModule: "orchestration",
+          sourceLabel: PREDICTION_SOURCE_LABELS.orchestration,
+          appliedInferenceConfig: { ...engineConfig },
+        };
+      }
 
       setGeneratedTicket(ticketNumbers);
       setCurrentPrediction(harmonizedPrediction);
+      setActivePrediction(harmonizedPrediction, {
+        sourceModule: "orchestration",
+        sourceLabel: PREDICTION_SOURCE_LABELS.orchestration,
+      });
       audioEngine.play("success");
-      showToast("Synthèse Harmonique terminée.", "success");
+      showToast("Synthèse Harmonique terminée et définie comme prédiction active.", "success");
     } catch (e) {
       console.error(e);
       showToast("Erreur lors de la génération.", "error");
     } finally {
       setIsGenerating(false);
     }
+  };
+
+  const handlePromoteToActive = () => {
+    audioEngine.play("click");
+    if (!currentPrediction) return;
+    setActivePrediction(currentPrediction, {
+      sourceModule: "orchestration",
+      sourceLabel: PREDICTION_SOURCE_LABELS.orchestration,
+    });
+    audioEngine.play("success");
+    showToast("Ticket d'orchestration défini comme prédiction active.", "success");
   };
 
   const handleSaveTicket = async () => {
@@ -434,7 +489,13 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
       drawName,
       strategy: "Orchestration Elite",
     });
-    await savePredictionToHistory(drawName, currentPrediction);
+    await savePredictionToHistory(drawName, {
+      ...currentPrediction,
+      drawName,
+      sourceModule: currentPrediction.sourceModule || "orchestration",
+      sourceLabel:
+        currentPrediction.sourceLabel || PREDICTION_SOURCE_LABELS.orchestration,
+    });
 
     audioEngine.play("success");
     showToast("Ticket sauvegardé et autopsié.", "success");
@@ -807,13 +868,58 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
               id="generated-ticket-view"
               className="bg-white/5 rounded-3xl p-6 border border-emerald-500/30 flex flex-col items-center gap-8"
             >
+              <div className="w-full flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-slate-300 border-b border-white/10 pb-3">
+                <span>
+                  Source :{" "}
+                  <strong className="text-emerald-400">
+                    {currentPrediction?.sourceLabel || PREDICTION_SOURCE_LABELS.orchestration}
+                  </strong>
+                </span>
+                <span>
+                  Confiance recalibrée :{" "}
+                  <strong className="text-white">
+                    {typeof currentPrediction?.confidence === "number"
+                      ? `${currentPrediction.confidence}%`
+                      : "n/d"}
+                  </strong>
+                  {typeof currentPrediction?.expectedLift === "number"
+                    ? ` · Lift ${currentPrediction.expectedLift.toFixed(2)}×`
+                    : ""}
+                </span>
+              </div>
+
               <div className="flex gap-4 scale-110 md:scale-125">
                 {generatedTicket.map((n, _i) => (
                   <NumberBall key={n} number={n} size="md" isAttractor />
                 ))}
               </div>
 
-              <div className="flex gap-4" data-html2canvas-ignore>
+              <div className="flex flex-wrap justify-center gap-3" data-html2canvas-ignore>
+                {(() => {
+                  const isActiveInStore =
+                    Boolean(lastPrediction) &&
+                    (!lastPrediction!.drawName ||
+                      normalizeDrawName(lastPrediction!.drawName) ===
+                        normalizeDrawName(drawName)) &&
+                    lastPrediction!.sourceModule === "orchestration" &&
+                    lastPrediction!.suggestedNumbers.length === generatedTicket.length &&
+                    generatedTicket.every((n) =>
+                      lastPrediction!.suggestedNumbers.includes(n),
+                    );
+                  return (
+                    <button
+                      onClick={handlePromoteToActive}
+                      className={`px-6 py-3 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 border transition-all ${
+                        isActiveInStore
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : "bg-slate-800 hover:bg-slate-700 border-slate-600 text-slate-200"
+                      }`}
+                    >
+                      <Target size={14} />
+                      {isActiveInStore ? "Prédiction Active" : "Définir comme prédiction active"}
+                    </button>
+                  );
+                })()}
                 <button
                   onClick={handleSaveTicket}
                   className="px-8 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 shadow-lg transition-all"
@@ -831,7 +937,7 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
               <div className="w-full max-w-2xl">
                 <TicketXRay
                   numbers={generatedTicket}
-                  score={metrics.globalScore}
+                  score={currentPrediction?.confidence ?? metrics.globalScore}
                   showTitle={false}
                 />
               </div>

@@ -7,7 +7,13 @@ import {
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
 import { binomialUpperTail, benjaminiHochberg } from "../../utils/mathUtils";
 import { saveTicket } from "../../services/userPreferencesService";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
+import {
+  toEngineOutsiderQuota,
+  PREDICTION_SOURCE_LABELS,
+} from "../../services/prediction/engineConfig";
+import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
+import { normalizeDrawName } from "../../constants";
 import type { PlatinumResult, PlatinumScenario, Prediction } from "../../types";
 import { AlgoKey, ScoreBreakdown } from "../../shared/prediction.types";
 import { useToast } from "../ui/Toast";
@@ -43,10 +49,16 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
   const regularity = useNexusStore((state) => state.regularity);
   const symbioticContext = useNexusStore((state) => state.symbioticContext);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const temporalDepth = useNexusStore((state) => state.temporalDepth);
-  const useSpatioTemporalHawkes = useNexusStore(
-    (state) => state.useSpatioTemporalHawkes
-  );
+  const lastPrediction = useNexusStore((state) => state.lastPrediction);
+  const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
+  const engineConfig = useUnifiedEngineConfig();
+
+  const activeStorePrediction =
+    lastPrediction &&
+    (!lastPrediction.drawName ||
+      normalizeDrawName(lastPrediction.drawName) === normalizeDrawName(drawName))
+      ? lastPrediction
+      : null;
 
   const [result, setResult] = useState<PlatinumResult | null>(null);
   const [loading, setLoading] = useState(false);
@@ -111,6 +123,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
     audioEngine.play("loading");
 
     try {
+      const outsiderQuota = toEngineOutsiderQuota(engineConfig.forcedOutsiderCount);
       const data = await generatePlatinumPrediction(
         drawName,
         history,
@@ -123,15 +136,33 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
           setLoadingStep(message);
         },
         {
-          temporalDepth,
-          useSpatioTemporalHawkes,
+          temporalDepth: engineConfig.temporalDepth,
+          useSpatioTemporalHawkes: engineConfig.useSpatioTemporalHawkes,
           weights: globalWeights,
+          isForensicOptimized: engineConfig.isForensicOptimized,
+          adversarialMode: engineConfig.adversarialMode,
+          forcedOutsiderCount: outsiderQuota ?? null,
         }
       );
 
       setResult(data);
       setSelectedScenarioId("alpha");
       savePlatinumHistory(data);
+
+      const primaryScenario =
+        data.scenarios.find((s) => s.id === "alpha") || data.scenarios[0];
+      if (primaryScenario) {
+        try {
+          const activePred = await buildScenarioPrediction(primaryScenario, data);
+          setActivePrediction(activePred, {
+            sourceModule: "meta_platinum",
+            sourceLabel: `${PREDICTION_SOURCE_LABELS.meta_platinum} · ${primaryScenario.name}`,
+          });
+        } catch (err) {
+          console.warn("Impossible de promouvoir le scénario principal Platinum:", err);
+        }
+      }
+
       audioEngine.play("success");
       showToast("Convergence Tensorielle atteinte.", "success");
     } catch (e: unknown) {
@@ -199,9 +230,13 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
             );
           },
           {
-            temporalDepth,
-            useSpatioTemporalHawkes,
+            temporalDepth: engineConfig.temporalDepth,
+            useSpatioTemporalHawkes: engineConfig.useSpatioTemporalHawkes,
             weights: globalWeights,
+            isForensicOptimized: engineConfig.isForensicOptimized,
+            adversarialMode: engineConfig.adversarialMode,
+            forcedOutsiderCount:
+              toEngineOutsiderQuota(engineConfig.forcedOutsiderCount) ?? null,
           }
         );
 
@@ -294,6 +329,89 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
     }
   };
 
+  const buildScenarioPrediction = async (
+    scenario: PlatinumScenario,
+    sourceResult: PlatinumResult | null = result
+  ): Promise<Prediction> => {
+    const sourceLabel = `${PREDICTION_SOURCE_LABELS.meta_platinum} · ${scenario.name}`;
+    const scenarioTitle = `Platinum ${scenario.name}`;
+
+    if (history.length >= 5) {
+      try {
+        return await refinalizePredictionSelection({
+          drawName,
+          history,
+          selection: scenario.numbers,
+          weights: globalWeights,
+          config: engineConfig,
+          sourceModule: "meta_platinum",
+          sourceLabel,
+          candidates: scenario.numbers,
+          analysisOverride: scenario.description,
+          scenarioName: scenarioTitle,
+        });
+      } catch (err) {
+        console.warn("Re-finalisation Platinum ignorée, repli local:", err);
+      }
+    }
+
+    const breakdown: Record<number, ScoreBreakdown> = {};
+    const safeScenarioNums = Array.isArray(scenario?.numbers)
+      ? scenario.numbers
+      : [];
+    const channels = Object.entries(sourceResult?.channelScores ?? {}) as [
+      AlgoKey,
+      number[],
+    ][];
+    if (channels.length > 0) {
+      safeScenarioNums.forEach((num) => {
+        const entry: ScoreBreakdown = {};
+        channels.forEach(([key, values]) => {
+          const v = values?.[num];
+          if (typeof v === "number") entry[key] = Number(v.toFixed(2));
+        });
+        breakdown[num] = entry;
+      });
+    }
+
+    return {
+      drawName,
+      suggestedNumbers: scenario.numbers,
+      candidates: scenario.numbers,
+      confidence: sourceResult?.confidence ?? 50,
+      analysis: scenario.description,
+      breakdown,
+      scenarioName: scenarioTitle,
+      sourceModule: "meta_platinum",
+      sourceLabel,
+      appliedInferenceConfig: { ...engineConfig },
+      timestamp: Date.now(),
+    };
+  };
+
+  const handleActivateScenario = async (scenario: PlatinumScenario) => {
+    audioEngine.play("click");
+    try {
+      const pred = await buildScenarioPrediction(scenario);
+      setActivePrediction(pred, {
+        sourceModule: "meta_platinum",
+        sourceLabel: `${PREDICTION_SOURCE_LABELS.meta_platinum} · ${scenario.name}`,
+      });
+      audioEngine.play("success");
+      showToast(
+        `Scénario « ${scenario.name} » défini comme prédiction active.`,
+        "success"
+      );
+    } catch (err) {
+      audioEngine.play("error");
+      showToast(
+        "Impossible d'activer ce scénario : " +
+          (err instanceof Error ? err.message : String(err)),
+        "error"
+      );
+    }
+  };
+
   const handleSave = async (scenario: PlatinumScenario) => {
     audioEngine.play("click");
     await saveTicket({
@@ -303,34 +421,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
     });
 
     if (result) {
-      const breakdown: Record<number, ScoreBreakdown> = {};
-      const safeScenarioNums = Array.isArray(scenario?.numbers)
-        ? scenario.numbers
-        : [];
-      const channels = Object.entries(result.channelScores ?? {}) as [
-        AlgoKey,
-        number[],
-      ][];
-      if (channels.length > 0) {
-        safeScenarioNums.forEach((num) => {
-          const entry: ScoreBreakdown = {};
-          channels.forEach(([key, values]) => {
-            const v = values?.[num];
-            if (typeof v === "number") entry[key] = Number(v.toFixed(2));
-          });
-          breakdown[num] = entry;
-        });
-      }
-
-      const predictionObj: Prediction = {
-        suggestedNumbers: scenario.numbers,
-        candidates: scenario.numbers,
-        confidence: result.confidence,
-        analysis: scenario.description,
-        breakdown,
-        scenarioName: `Platinum ${scenario.name}`,
-        timestamp: Date.now(),
-      };
+      const predictionObj = await buildScenarioPrediction(scenario);
       await savePredictionToHistory(drawName, predictionObj, undefined, {
         spectral,
         fractal,
@@ -542,6 +633,8 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
           onRunAnalysis={runAnalysis}
           onSelectScenario={handleScenarioClick}
           onSaveScenario={handleSave}
+          onActivateScenario={handleActivateScenario}
+          activeStoreScenarioName={activeStorePrediction?.scenarioName ?? null}
           onExportScenario={handleExportScenario}
           onSwitchToGenome={() => setActiveView("GENOME")}
         />

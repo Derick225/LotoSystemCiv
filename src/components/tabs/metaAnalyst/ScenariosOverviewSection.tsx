@@ -40,6 +40,8 @@ interface ScenariosOverviewSectionProps {
   onRunAnalysis: () => void;
   onSelectScenario: (id: string) => void;
   onSaveScenario: (scenario: PlatinumScenario) => void;
+  onActivateScenario?: (scenario: PlatinumScenario) => void;
+  activeStoreScenarioName?: string | null;
   onExportScenario: (scenario: PlatinumScenario) => void;
   onSwitchToGenome: () => void;
 }
@@ -58,6 +60,8 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
   onRunAnalysis,
   onSelectScenario,
   onSaveScenario,
+  onActivateScenario,
+  activeStoreScenarioName,
   onExportScenario,
   onSwitchToGenome,
 }) => {
@@ -296,8 +300,15 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                   key={scenario.id}
                   scenario={scenario}
                   isSelected={selectedScenarioId === scenario.id}
+                  isActiveInStore={Boolean(
+                    activeStoreScenarioName &&
+                      activeStoreScenarioName === `Platinum ${scenario.name}`
+                  )}
                   onClick={() => onSelectScenario(scenario.id)}
                   onSave={() => onSaveScenario(scenario)}
+                  onActivate={
+                    onActivateScenario ? () => onActivateScenario(scenario) : undefined
+                  }
                 />
               ))}
             </div>

@@ -38,6 +38,8 @@ export interface SurvivalSimulationOptions {
   temporalDepth?: number;
   isForensicOptimized?: boolean;
   useSpatioTemporalHawkes?: boolean;
+  adversarialMode?: boolean;
+  forcedOutsiderCount?: number | null;
 }
 
 /**
@@ -92,6 +94,8 @@ export const runSurvivalSimulation = async (
         temporalDepth: options?.temporalDepth,
         isForensicOptimized: options?.isForensicOptimized,
         useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+        adversarialMode: options?.adversarialMode,
+        forcedOutsiderCount: options?.forcedOutsiderCount,
       } as SimulationConfig);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -162,6 +166,8 @@ export const runSurvivalSimulation = async (
         temporalDepth: options?.temporalDepth,
         isForensicOptimized: options?.isForensicOptimized,
         useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+        adversarialMode: options?.adversarialMode,
+        forcedOutsiderCount: options?.forcedOutsiderCount,
       },
       transferList
     );

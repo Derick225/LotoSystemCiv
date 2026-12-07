@@ -1540,9 +1540,58 @@ export const getAlgoWeights = async (drawName: string): Promise<AlgoWeights> => 
 
 const pendingWeightsRemoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
-export const saveAlgoWeights = async (drawName: string, weights: AlgoWeights) => {
+/**
+ * Sanitise et normalise canoniquement les poids d'un tirage :
+ * - Complète tous les canaux actifs (`AlgoKey`),
+ * - Force à zéro les canaux retirés (`RETIRED_ALGO_WEIGHT_KEYS`),
+ * - Force à zéro `MACHINE_TRANSFER` pour Fortune Thursday et tout tirage sans machine,
+ * - Applique la normalisation L1 continue avec plancher/plafond topologique.
+ */
+export const sanitizeWeightsForDraw = (
+  drawName: string,
+  weights: Partial<AlgoWeights> | AlgoWeights,
+  history: DrawResult[] = []
+): AlgoWeights => {
+  const hasMachine = drawHasMachineNumbers(drawName, history);
+  const candidate: AlgoWeights = { ...getDefaultWeights(), ...(weights as AlgoWeights) };
+  RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
+    candidate[rk] = 0;
+  });
+  if (!hasMachine) {
+    candidate[AlgoKey.MACHINE_TRANSFER] = 0;
+  }
+  return normalizeWeights(candidate);
+};
+
+/**
+ * Comparaison d'équivalence numérique indépendante de l'ordre des clés (`Object.values(AlgoKey)`).
+ */
+export const areWeightsEquivalent = (
+  a?: Partial<AlgoWeights> | null,
+  b?: Partial<AlgoWeights> | null,
+  epsilon: number = 1e-6
+): boolean => {
+  if (!a || !b) return false;
+  const activeKeys = Object.values(AlgoKey);
+  for (const key of activeKeys) {
+    const va = (a as Record<string, unknown>)[key];
+    const vb = (b as Record<string, unknown>)[key];
+    if (typeof va !== 'number' || typeof vb !== 'number') return false;
+    if (Math.abs(va - vb) > epsilon) return false;
+  }
+  return true;
+};
+
+export const saveAlgoWeights = async (
+  drawName: string,
+  weights: AlgoWeights,
+  options?: { skipEvent?: boolean }
+): Promise<AlgoWeights> => {
   const hasMachine = drawHasMachineNumbers(drawName);
-  const weightsToSave = { ...weights };
+  const weightsToSave = { ...getDefaultWeights(), ...weights };
+  RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
+    weightsToSave[rk] = 0;
+  });
   if (!hasMachine) {
     weightsToSave[AlgoKey.MACHINE_TRANSFER] = 0;
   }
@@ -1555,12 +1604,14 @@ export const saveAlgoWeights = async (drawName: string, weights: AlgoWeights) =>
       const payload = { weights: normalized, updatedAt: new Date().toISOString() };
       await set(`nexus_config_${drawName}`, payload);
 
-      // Diffuse l'événement pour notifier tous les composants, le store et les onglets en temps réel
-      window.dispatchEvent(
-        new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
-          detail: { drawName, weights: normalized },
-        })
-      );
+      if (!options?.skipEvent) {
+        // Diffuse l'événement pour notifier tous les composants, le store et les onglets en temps réel
+        window.dispatchEvent(
+          new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
+            detail: { drawName, weights: normalized },
+          })
+        );
+      }
     }
     // Debounce de 2.5 secondes sur l'écriture Supabase (table unique model_weights_config)
     // Réservé strictement aux comptes administrateurs vérifiés (B.6 : éviter les conflits d'écrivains et les erreurs RLS)
@@ -1594,6 +1645,7 @@ export const saveAlgoWeights = async (drawName: string, weights: AlgoWeights) =>
       pendingWeightsRemoteTimers.set(drawName, timer);
     }
   } catch (e) { /* Silenced */ }
+  return normalized;
 };
 
 export const applyForensicCalibration = (
@@ -1700,9 +1752,19 @@ export const applyBayesianForensicFeedback = async (
     newWeights[AlgoKey.MACHINE_TRANSFER] = 0;
   }
   const finalNormalized = normalizeWeights(newWeights);
-  await saveAlgoWeights(drawName, finalNormalized);
-  
-  return finalNormalized;
+  const { applyOptimizedWeights } = await import('./optimizationController');
+  const optRes = await applyOptimizedWeights({
+    drawName,
+    weights: finalNormalized,
+    origin: 'FORENSIC_AUTOPSY',
+    allowCriticalDrift: false,
+    reason: `Rétroaction bayésienne opérateur (${userRating})`,
+    causalAuditTrail: [
+      `Rétroaction bayésienne RLHF : note "${userRating}" sur rapport ${report.id || report.date || drawName}`,
+    ],
+  });
+
+  return optRes.appliedWeights;
 };
 
 export interface CalibratedHyperparameters {

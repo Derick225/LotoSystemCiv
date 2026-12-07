@@ -16,7 +16,11 @@ export {
   getStoreStateSafely,
 } from "./predictionScenarios";
 export type { SimulationScenarioItem } from "./predictionScenarios";
-export { evaluatePredictionStability, finalizePredictionPayload } from "./predictionFinalize";
+export {
+  evaluatePredictionStability,
+  finalizePredictionPayload,
+  refinalizePredictionSelection,
+} from "./predictionFinalize";
 export {
   generateMasterPrediction,
   generateMasterPredictionCore,

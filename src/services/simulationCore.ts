@@ -5,6 +5,7 @@ import { purifyHistoryForDraw } from "../utils/arrayUtils";
 import { getPayoutMultiplier, drawHasMachineNumbers } from "../constants";
 import { AlgoKey } from "../shared/prediction.types";
 import { normalizeWeights } from "./prediction/weightsManager";
+import { toEngineOutsiderQuota } from "./prediction/engineConfig";
 import { extractMathProofMetadata, MathematicalProofMetadata } from "./forensic/forensicProofStandard";
 
 export type BettingStrategy = "FLAT" | "MARTINGALE" | "KELLY" | "CONFIDENCE_SMART";
@@ -44,6 +45,8 @@ export interface SimulationConfig {
   temporalDepth?: number;
   isForensicOptimized?: boolean;
   useSpatioTemporalHawkes?: boolean;
+  adversarialMode?: boolean;
+  forcedOutsiderCount?: number | null;
 }
 
 
@@ -75,6 +78,8 @@ export async function runSimulationCore(config: SimulationConfig) {
   const isForensicOptimized = config.isForensicOptimized ?? false;
   const useSpatioTemporalHawkes = config.useSpatioTemporalHawkes ?? false;
   const temporalDepth = config.temporalDepth ?? 100;
+  const adversarialMode = config.adversarialMode ?? false;
+  const forcedOutsiderQuota = toEngineOutsiderQuota(config.forcedOutsiderCount);
 
   const simWindow = history.slice(0, depth).reverse();
   const INITIAL_BANKROLL = initialBankroll || 50000;
@@ -132,8 +137,8 @@ export async function runSimulationCore(config: SimulationConfig) {
       undefined,
       undefined,
       true, // skipTraining
-      false,
-      0,
+      adversarialMode,
+      forcedOutsiderQuota,
       isForensicOptimized,
       undefined,
       undefined,

@@ -49,7 +49,6 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const setGlobalWeights = useNexusStore((state) => state.setGlobalWeights);
   const addAgentLog = useNexusStore((state) => state.addAgentLog);
 
   // Hook des données médico-légales réelles
@@ -131,7 +130,6 @@ export const ForensicAuditLogsView: React.FC<ForensicAuditLogsViewProps> = ({
         return;
       }
 
-      setGlobalWeights(synthesis.optimizedWeights);
       const updatedAudit = await runSystematicDnaAudit(
         drawName,
         history,

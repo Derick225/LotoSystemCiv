@@ -1,12 +1,11 @@
 import { useState, useCallback, useMemo, useRef, useEffect, useDeferredValue } from 'react';
-import { useNexusStore } from '../store/useNexusStore';
+import { useNexusStore, useUnifiedEngineConfig } from '../store/useNexusStore';
 import { generateMasterPrediction, getStrategyName, getAlgoWeights, normalizeWeights, generateEmpiricalCalibration } from '../services/prediction/predictionFacade';
+import { PREDICTION_SOURCE_LABELS, toEngineOutsiderQuota } from '../services/prediction/engineConfig';
 import { savePredictionToHistory, getLatestPredictionForDraw } from '../services/predictionHistoryService';
 import { calculateShannonEntropy, detectGameRegime, calculateVolatility } from '../services/mathService';
 import { getLocalForensicReports } from '../services/postPredictionAnalysisService';
-import { DEFAULT_ALGO_WEIGHTS, AlgoKey } from '../shared/prediction.types';
-import { DNAOptimizer } from '../services/training/DNAOptimizer';
-import { useFeatureFlags } from '../services/prediction/featureFlags';
+import { DEFAULT_ALGO_WEIGHTS } from '../shared/prediction.types';
 import { useToast } from '../components/ui/Toast';
 import { audioEngine } from '../utils/audioEngine';
 
@@ -19,26 +18,30 @@ export const usePredictionGenerator = (drawName: string) => {
     const { showToast } = useToast();
     const rawHistory = useNexusStore(state => state.history);
     const history = useDeferredValue(rawHistory);
-    const temporalDepth = useNexusStore(state => state.temporalDepth);
+    const unifiedConfig = useUnifiedEngineConfig();
+    const {
+        temporalDepth,
+        isForensicOptimized,
+        useSpatioTemporalHawkes,
+        adversarialMode,
+        forcedOutsiderCount,
+    } = unifiedConfig;
     const setLastPrediction = useNexusStore(state => state.setLastPrediction);
+    const setActivePrediction = useNexusStore(state => state.setActivePrediction);
     const setEmpiricalCalibration = useNexusStore(state => state.setEmpiricalCalibration);
     const globalWeights = useNexusStore(state => state.globalWeights);
-    const updateGlobalWeights = useNexusStore(state => state.updateGlobalWeights);
     const spectral = useNexusStore(state => state.spectral);
     const correlationMatrix = useNexusStore(state => state.correlationMatrix);
     const regularity = useNexusStore(state => state.regularity);
     const volatility = useNexusStore(state => state.volatility);
     const symbioticContext = useNexusStore(state => state.symbioticContext);
     const fractal = useNexusStore(state => state.fractal);
-    const isForensicOptimized = useNexusStore(state => state.isForensicOptimized);
-    const useSpatioTemporalHawkes = useNexusStore(state => state.useSpatioTemporalHawkes);
 
     const [isComputing, setIsComputing] = useState(false);
     const [computingStep, setComputingStep] = useState<string>("");
     const [computingProgress, setComputingProgress] = useState<number>(0);
     const [activeDNA, setActiveDNA] = useState<string>("Standard");
     const [quantumMode, setQuantumMode] = useState(false);
-    const { flags } = useFeatureFlags();
     const [chaosIndex, setChaosIndex] = useState(0);
     const lastInferenceStateRef = useRef<string | null>(null);
 
@@ -283,8 +286,8 @@ export const usePredictionGenerator = (drawName: string) => {
                 metrics,
                 activeSymbioticContext || undefined,
                 false,
-                flags.adversarialMode,
-                undefined,
+                adversarialMode,
+                toEngineOutsiderQuota(forcedOutsiderCount),
                 isForensicOptimized,
                 (progress, step) => {
                     setComputingProgress(progress);
@@ -295,14 +298,24 @@ export const usePredictionGenerator = (drawName: string) => {
                 false, // Pure Local Execution (Zéro Cloud) pour Oracle Base
                 'optimal_selection'
             );
+
+            const taggedPrediction: Prediction = {
+                ...res,
+                drawName,
+                sourceModule: 'oracle_base',
+                sourceLabel: PREDICTION_SOURCE_LABELS.oracle_base,
+            };
             
             const activeStoreDraw = useNexusStore.getState().drawName;
             if (!activeStoreDraw || normalizeDrawName(activeStoreDraw) === normalizeDrawName(drawName)) {
-                setLastPrediction(res);
+                setActivePrediction(taggedPrediction, {
+                    sourceModule: 'oracle_base',
+                    sourceLabel: PREDICTION_SOURCE_LABELS.oracle_base,
+                });
             }
             
             try {
-                await savePredictionToHistory(drawName, res, undefined, metrics, activeHistory);
+                await savePredictionToHistory(drawName, taggedPrediction, undefined, metrics, activeHistory);
             } catch (dbErr) {
                 console.warn("[Oracle Base] Local execution success: Prediction not committed to distant repository (network isolated).", dbErr);
             }
@@ -319,7 +332,7 @@ export const usePredictionGenerator = (drawName: string) => {
             setIsComputing(false);
             setComputingStep("");
         }
-    }, [isIsolated, storeDrawName, drawName, activeHistory, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, globalWeights, quantumMode, flags.adversarialMode, resolvedNoiseLevel, setLastPrediction, showToast]);
+    }, [isIsolated, storeDrawName, drawName, activeHistory, temporalDepth, isForensicOptimized, useSpatioTemporalHawkes, adversarialMode, forcedOutsiderCount, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, globalWeights, quantumMode, resolvedNoiseLevel, resolveWeights, setActivePrediction, showToast]);
 
     const handleOptimizeWeights = async () => {
         // Self-learning optimization retired

@@ -94,9 +94,6 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
   const isForensicOptimized = useNexusStore(
     (state) => state.isForensicOptimized,
   );
-  const updateGlobalWeights = useNexusStore(
-    (state) => state.updateGlobalWeights,
-  );
 
   const drawHistory = useMemo(() => {
     return purifyHistoryForDraw(drawName, history);
@@ -386,7 +383,7 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
     if (!sandboxWeights || !walkForwardSummary?.canPromote) return;
     setIsCalibrating(true);
     try {
-      const optRes = await applyOptimizedWeights({
+      await applyOptimizedWeights({
         drawName,
         weights: sandboxWeights,
         origin: "SGD_CYBERNETIC",
@@ -401,7 +398,6 @@ export const ForensicTimeMachine: React.FC<ForensicTimeMachineProps> = ({
         reason: `Promotion Time Machine OOS (N=${walkForwardSummary.len})`,
         history: drawHistory,
       });
-      updateGlobalWeights(optRes.appliedWeights, drawName);
       setSandboxWeights(null);
       audioEngine.play("success");
       showToast("Poids promus via la passerelle ADN sécurisée.", "success");

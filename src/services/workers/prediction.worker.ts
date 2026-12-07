@@ -52,7 +52,10 @@ self.onmessage = async (e: MessageEvent) => {
         temporalDepth,
         useSpatioTemporalHawkes,
         preloadedForensicReports,
-        weightsToUse
+        weightsToUse,
+        isForensicOptimized,
+        adversarialMode,
+        forcedOutsiderCount
       );
       self.postMessage({ taskId, success: true, result });
     } else {

@@ -20,7 +20,6 @@ export const useAutonomousAgent = () => {
     const isAutonomousAgentActive = useNexusStore(s => s.isAutonomousAgentActive);
     const drawName = useNexusStore(s => s.drawName);
     const addAgentLog = useNexusStore(s => s.addAgentLog);
-    const updateGlobalWeights = useNexusStore(s => s.updateGlobalWeights);
     const markAutonomousDrawProcessed = useNexusStore(s => s.markAutonomousDrawProcessed);
 
     // Utilisation de Ref pour éviter les problèmes de Stale Closure et le retraitement en boucle
@@ -165,7 +164,6 @@ export const useAutonomousAgent = () => {
                     }
 
                     const targetWeights: AlgoWeights = closedLoopResult.optimizedWeights;
-                    await updateGlobalWeights(targetWeights, drawName);
 
                     const adnImpact = (Object.entries(targetWeights) as [string, number][])
                         .filter(([_, w]) => w > 0)
@@ -234,5 +232,5 @@ export const useAutonomousAgent = () => {
             window.removeEventListener('TRIGGER_AUTONOMOUS_AUTOTUNE', handleForceTrigger);
             logAction("Agent autonome hors-ligne.", "WARNING");
         };
-    }, [isAutonomousAgentActive, drawName, addAgentLog, updateGlobalWeights, markAutonomousDrawProcessed]);
+    }, [isAutonomousAgentActive, drawName, addAgentLog, markAutonomousDrawProcessed]);
 };

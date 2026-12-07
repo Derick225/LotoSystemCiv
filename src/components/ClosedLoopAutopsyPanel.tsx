@@ -61,7 +61,6 @@ export const ClosedLoopAutopsyPanel: React.FC<{ drawName: string }> = ({
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const setGlobalWeights = useNexusStore((state) => state.setGlobalWeights);
 
   const [selectedDrawIndex, setSelectedDrawIndex] = useState<number>(0);
   const [report, setReport] = useState<ClosedLoopAutopsyReport | null>(null);
@@ -134,7 +133,7 @@ export const ClosedLoopAutopsyPanel: React.FC<{ drawName: string }> = ({
     try {
       setIsApplying(true);
       audioEngine.play("click");
-      const optRes = await applyOptimizedWeights({
+      await applyOptimizedWeights({
         drawName,
         weights: batchResult.recommendedWeights,
         history: drawHistory,
@@ -150,7 +149,6 @@ export const ClosedLoopAutopsyPanel: React.FC<{ drawName: string }> = ({
         ],
         reason: `Consensus multi-tirages (${batchResult.batchSize} tirages)`,
       });
-      setGlobalWeights(optRes.appliedWeights, drawName);
       setApplied(true);
       showToast(`Poids stabilisés par consensus multi-tirages appliqués avec succès (${batchResult.batchSize} tirages)`, "success");
       audioEngine.play("success");
@@ -208,7 +206,6 @@ export const ClosedLoopAutopsyPanel: React.FC<{ drawName: string }> = ({
           "info"
         );
       } else {
-        setGlobalWeights(result.optimizedWeights, drawName);
         setApplied(true);
         showToast(
           `ADN Recalibré ! Nouvelle version ${result.dnaRecord.version} enregistrée`,
@@ -240,7 +237,6 @@ export const ClosedLoopAutopsyPanel: React.FC<{ drawName: string }> = ({
       );
       setEpigenomeResult(synthesis);
       if (synthesis.applied) {
-        setGlobalWeights(synthesis.optimizedWeights, drawName);
         setApplied(true);
         audioEngine.play("success");
         showToast(
@@ -354,7 +350,6 @@ export const ClosedLoopAutopsyPanel: React.FC<{ drawName: string }> = ({
         );
       }
       const res = await reinjectScenarioIntoState(scenario, drawHistory);
-      setGlobalWeights(res.weights, drawName);
       showToast(res.message, "success");
       audioEngine.play("success");
     } catch (err: any) {

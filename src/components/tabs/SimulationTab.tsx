@@ -16,6 +16,8 @@ import { KellyCalculator } from "../KellyCalculator";
 import { BankrollRiskMonitor } from "../BankrollRiskMonitor";
 import { audioEngine } from "../../utils/audioEngine";
 import { ShieldCheck, Scale } from "lucide-react";
+import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
+import { normalizeDrawName } from "../../constants";
 
 export const SimulationTab: React.FC<{ drawName: string }> = React.memo(
   ({ drawName }) => {
@@ -25,9 +27,17 @@ export const SimulationTab: React.FC<{ drawName: string }> = React.memo(
     const activeSubTab = useNexusStore((state) => state.activeSubTab);
     const lastPrediction = useNexusStore((state) => state.lastPrediction);
     const activePrediction =
-      lastPrediction && (!lastPrediction.drawName || lastPrediction.drawName === drawName)
+      lastPrediction &&
+      (!lastPrediction.drawName ||
+        normalizeDrawName(lastPrediction.drawName) === normalizeDrawName(drawName))
         ? lastPrediction
         : null;
+    const activeSourceLabel = activePrediction
+      ? activePrediction.sourceLabel ||
+        (activePrediction.sourceModule
+          ? PREDICTION_SOURCE_LABELS[activePrediction.sourceModule]
+          : PREDICTION_SOURCE_LABELS.oracle_base)
+      : undefined;
     const [mode, setMode] = useState<
       "single" | "comparative" | "walkforward" | "replay" | "whatif" | "kelly"
     >("single");
@@ -156,7 +166,26 @@ export const SimulationTab: React.FC<{ drawName: string }> = React.memo(
         </div>
 
         {/* Tab Content Router */}
-        <div className="relative">
+        <div className="relative space-y-6">
+          {(mode === "replay" || mode === "whatif" || mode === "kelly") &&
+            activePrediction && (
+              <div className="px-4 py-2.5 rounded-xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums text-slate-300">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck size={14} className="text-emerald-400 shrink-0" />
+                  <span className="text-slate-400">Prédiction active :</span>
+                  <strong className="text-white">{activeSourceLabel}</strong>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="text-emerald-300 font-bold">
+                    [{activePrediction.suggestedNumbers.join(" · ")}]
+                  </span>
+                  <span className="text-slate-400">
+                    Conf. <strong className="text-white">{activePrediction.confidence}%</strong>
+                  </span>
+                </div>
+              </div>
+            )}
+
           {mode === "single" && (
             <div className="animate-slide-up">
               <SingleBacktestTab
@@ -203,6 +232,7 @@ export const SimulationTab: React.FC<{ drawName: string }> = React.memo(
                 drawName={drawName}
                 recommendedNumbers={activePrediction?.suggestedNumbers}
                 empiricalSkill={activePrediction?.empiricalSkill}
+                sourceLabel={activeSourceLabel}
               />
             </div>
           )}

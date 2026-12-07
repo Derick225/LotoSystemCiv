@@ -20,7 +20,6 @@ import {
   type CausalDnaCategory,
 } from '../../../services/prediction/dnaAuditLogService';
 import { applyOptimizedWeights } from '../../../services/prediction/optimizationController';
-import { useNexusStore } from '../../../store/useNexusStore';
 import { audioEngine } from '../../../utils/audioEngine';
 import {
   CATEGORY_META,
@@ -44,7 +43,6 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
   activeWeights,
 }) => {
   const { showToast } = useToast();
-  const updateGlobalWeights = useNexusStore((state) => state.updateGlobalWeights);
   const [windowSize, setWindowSize] = useState<number>(20);
   const [sortBy, setSortBy] = useState<'dominance' | 'lift' | 'activation'>('dominance');
   const [applyingCalibration, setApplyingCalibration] = useState<boolean>(false);
@@ -85,7 +83,6 @@ export const MultiDrawDnaRetroAuditPanel: React.FC<MultiDrawDnaRetroAuditPanelPr
         reason: `Recalibration Rétro-Audit ${summary.evaluatedDrawsCount}T (Top10 ${summary.top10CaptureRatePct.toFixed(1)}%)`,
       });
 
-      await updateGlobalWeights(optResult.appliedWeights, drawName);
       audioEngine.play('success');
       setLastAppliedInfo({
         fingerprint: optResult.fingerprint,

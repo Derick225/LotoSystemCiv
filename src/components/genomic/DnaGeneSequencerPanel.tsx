@@ -154,7 +154,6 @@ export const DnaGeneSequencerPanel: React.FC<{
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const setGlobalWeights = useNexusStore((state) => state.setGlobalWeights);
   const addAgentLog = useNexusStore((state) => state.addAgentLog);
 
   const { reports } = useForensicData(drawName);
@@ -286,7 +285,6 @@ export const DnaGeneSequencerPanel: React.FC<{
         return;
       }
 
-      setGlobalWeights(applied.optimizedWeights);
       addAgentLog({
         id: `epigenome_sq_${Date.now()}`,
         timestamp: new Date(),

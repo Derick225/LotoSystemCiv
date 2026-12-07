@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useMemo } from "react";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
 import { NumberBall } from "../NumberBall";
 import { useToast } from "../ui/Toast";
 import { NeuralHeatmapGrid } from "../NeuralHeatmapGrid";
@@ -18,10 +18,12 @@ import { NeuralWeightsAuditDashboard } from "../prediction/NeuralWeightsAuditDas
 import { OracleScenarioMatrixDeck } from "../prediction/OracleScenarioMatrixDeck";
 import { exportService } from "../../services/exportService";
 import { evaluateAlgoEmpiricalProof } from "../../services/prediction/weightsManager";
-import { getPrimaryInterDrawFamily, drawHasMachineNumbers } from "../../constants";
+import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
+import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
+import { getPrimaryInterDrawFamily, drawHasMachineNumbers, normalizeDrawName } from "../../constants";
 import { ACTIVE_ALGO_COUNT, RETIRED_ALGO_COUNT, TOTAL_ALGO_COUNT } from "../../shared/prediction.types";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
-import { Prediction } from "../../types";
+import { AlgoWeights, Prediction } from "../../types";
 import {
   Activity,
   Target,
@@ -53,11 +55,16 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
   const history = React.useDeferredValue(rawHistory);
   const rawLastPrediction = useNexusStore((state) => state.lastPrediction);
   const lastPrediction = React.useDeferredValue(rawLastPrediction);
-  const setLastPrediction = useNexusStore((state) => state.setLastPrediction);
+  const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
+  const engineConfig = useUnifiedEngineConfig();
 
   // Isolation stricte de la prédiction au nom du tirage actif (ZÉRO POLLUTION INTER-TIRAGES)
   const activePrediction = useMemo(() => {
-    if (lastPrediction && (!lastPrediction.drawName || lastPrediction.drawName === drawName)) {
+    if (
+      lastPrediction &&
+      (!lastPrediction.drawName ||
+        normalizeDrawName(lastPrediction.drawName) === normalizeDrawName(drawName))
+    ) {
       return lastPrediction;
     }
     return null;
@@ -155,21 +162,23 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
       ? Math.max(0, Math.min(100, value))
       : 0;
 
-  // Adoption directe d'un scénario alternatif comme vecteur principal
+  // Adoption directe d'un scénario alternatif comme vecteur principal recalibré
   const handleAdoptScenarioTicket = useCallback(
     (numbers: number[], scenarioName: string) => {
       if (!activePrediction) return;
       const adoptedNums = [...numbers].sort((a, b) => a - b);
       // Éviter les doublons entre vecteur adopté et orbitales secondaires
-      const remainingCandidates = (activePrediction.candidates || [])
-        .filter((c) => !adoptedNums.includes(c));
+      const remainingCandidates = (activePrediction.candidates || []).filter(
+        (c) => !adoptedNums.includes(c)
+      );
 
       // Trouver le score de cohérence propre au scénario adopté
       const matchingScenario = (activePrediction.simulationScenarios || []).find(
         (s) => s.scenarioName === scenarioName || s.scenarioId === scenarioName
       );
       const scenarioConfidence =
-        typeof matchingScenario?.coherenceScore === "number" && Number.isFinite(matchingScenario.coherenceScore)
+        typeof matchingScenario?.coherenceScore === "number" &&
+        Number.isFinite(matchingScenario.coherenceScore)
           ? matchingScenario.coherenceScore
           : activePrediction.confidence;
 
@@ -177,19 +186,81 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
       const baseAnalysis = (activePrediction.analysis || "")
         .replace(/\s*\[Scénario Actif\s*:[^\]]+\]/g, "")
         .trim();
+      const analysisOverride = `${baseAnalysis} [Scénario Actif : ${scenarioName}]`.trim();
+      const sourceLabel = `${PREDICTION_SOURCE_LABELS.scenario_adopted} · ${scenarioName}`;
+      const sample =
+        activeHistory.length > 0
+          ? activeHistory
+          : purifyHistoryForDraw(drawName, history);
 
-      const updatedPrediction: Prediction = {
-        ...activePrediction,
-        drawName: activePrediction.drawName || drawName,
-        suggestedNumbers: adoptedNums,
-        candidates: remainingCandidates,
-        confidence: scenarioConfidence,
-        scenarioName,
-        analysis: `${baseAnalysis} [Scénario Actif : ${scenarioName}]`,
-      };
-      setLastPrediction(updatedPrediction);
+      void (async () => {
+        let updatedPrediction: Prediction;
+        if (sample.length >= 5) {
+          try {
+            updatedPrediction = await refinalizePredictionSelection({
+              drawName,
+              history: sample,
+              selection: adoptedNums,
+              basePrediction: activePrediction,
+              weights: {
+                ...globalWeights,
+                ...(optimizedWeights || {}),
+                ...(activePrediction.walkForwardCalibration?.channelWeights || {}),
+              } as AlgoWeights,
+              config: engineConfig,
+              sourceModule: "scenario_adopted",
+              sourceLabel,
+              candidates: remainingCandidates,
+              analysisOverride,
+              scenarioName,
+            });
+          } catch (err) {
+            console.warn("Re-finalisation scénario adopté ignorée, repli local:", err);
+            updatedPrediction = {
+              ...activePrediction,
+              drawName: activePrediction.drawName || drawName,
+              suggestedNumbers: adoptedNums,
+              candidates: remainingCandidates,
+              confidence: scenarioConfidence,
+              scenarioName,
+              sourceModule: "scenario_adopted",
+              sourceLabel,
+              analysis: analysisOverride,
+            };
+          }
+        } else {
+          updatedPrediction = {
+            ...activePrediction,
+            drawName: activePrediction.drawName || drawName,
+            suggestedNumbers: adoptedNums,
+            candidates: remainingCandidates,
+            confidence: scenarioConfidence,
+            scenarioName,
+            sourceModule: "scenario_adopted",
+            sourceLabel,
+            analysis: analysisOverride,
+          };
+        }
+
+        setActivePrediction(updatedPrediction, {
+          sourceModule: "scenario_adopted",
+          sourceLabel,
+        });
+        audioEngine.play("success");
+        showToast(`Scénario « ${scenarioName} » adopté et recalibré.`, "success");
+      })();
     },
-    [activePrediction, drawName, setLastPrediction]
+    [
+      activePrediction,
+      activeHistory,
+      drawName,
+      history,
+      optimizedWeights,
+      globalWeights,
+      engineConfig,
+      setActivePrediction,
+      showToast,
+    ]
   );
 
   const handleTriggerForensicReport = useCallback(async () => {
@@ -226,7 +297,11 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
           : undefined,
         resolvedNoiseLevel,
         resolvedLearningRate,
-        appliedWeights: (optimizedWeights || globalWeights) as Record<string, number>,
+        appliedWeights: (
+          activePrediction.walkForwardCalibration?.channelWeights ||
+          optimizedWeights ||
+          globalWeights
+        ) as Record<string, number>,
         empiricalProofs: proofs as any,
         breakdown: activePrediction.breakdown as any,
         analysis: activePrediction.analysis,
@@ -438,18 +513,24 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
             <Activity size={24} />
           </div>
           <div>
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="text-xl font-black text-slate-900 dark:text-white uppercase tracking-tight">
                 Convergence Absolue
               </h2>
               {activePrediction?.scenarioName && (
-                <span className="px-2 py-0.5 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[10px] font-black uppercase border border-indigo-500/20">
+                <span className="px-2 py-0.5 rounded-md bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 text-[10px] font-black uppercase border border-indigo-500/20">
                   {activePrediction.scenarioName}
                 </span>
               )}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400 font-medium">
-              Oracle Base • Confiance: {activePrediction ? `${activePrediction.confidence}%` : "n/d (calcul en cours)"} • Réseau : {interDrawFamily.name}
+            <p className="text-xs text-slate-500 dark:text-slate-400 font-medium font-mono tabular-nums">
+              {activePrediction
+                ? activePrediction.sourceLabel ||
+                  (activePrediction.sourceModule
+                    ? PREDICTION_SOURCE_LABELS[activePrediction.sourceModule]
+                    : "Oracle Base")
+                : "Oracle Base"}{" "}
+              • Confiance : {activePrediction ? `${activePrediction.confidence}%` : "n/d"} • Réseau : {interDrawFamily.name}
             </p>
           </div>
         </div>

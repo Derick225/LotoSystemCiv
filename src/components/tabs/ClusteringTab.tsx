@@ -47,7 +47,9 @@ import {
   GitMerge,
   Link,
 } from "lucide-react";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
+import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
+import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
 import { audioEngine } from "../../utils/audioEngine";
 
 interface ClusteringTabProps {
@@ -100,6 +102,9 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const nexusLoading = useNexusStore((state) => state.loading);
+  const globalWeights = useNexusStore((state) => state.globalWeights);
+  const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
+  const engineConfig = useUnifiedEngineConfig();
 
   const [points, setPoints] = useState<ClusterPoint[]>([]);
   const [summary, setSummary] = useState<
@@ -254,7 +259,9 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
         };
       });
 
-      const predictionObj: Prediction = {
+      const sourceLabel = `${PREDICTION_SOURCE_LABELS.clustering} · ${clusterType}`;
+      let predictionObj: Prediction = {
+        drawName,
         suggestedNumbers: bestTicket,
         candidates: bestTicket,
         confidence:
@@ -263,13 +270,39 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
             : 0,
         analysis: `Cluster Generation (${clusterType})`,
         breakdown: breakdown,
+        sourceModule: "clustering",
+        sourceLabel,
+        appliedInferenceConfig: { ...engineConfig },
         timestamp: Date.now(),
       };
+
+      if (history.length >= 5) {
+        try {
+          predictionObj = await refinalizePredictionSelection({
+            drawName,
+            history,
+            selection: bestTicket,
+            weights: globalWeights,
+            config: engineConfig,
+            sourceModule: "clustering",
+            sourceLabel,
+            candidates: pool.filter((n) => !bestTicket.includes(n)).slice(0, 10),
+            analysisOverride: `Profils & Clustering (${clusterType}, AC:${bestAC})`,
+          });
+        } catch (err) {
+          console.warn("Re-finalisation Clustering ignorée, repli local:", err);
+        }
+      }
+
       await savePredictionToHistory(drawName, predictionObj);
+      setActivePrediction(predictionObj, {
+        sourceModule: "clustering",
+        sourceLabel,
+      });
 
       audioEngine.play("success");
       showToast(
-        `Ticket ${clusterType} généré et autopsié (AC:${bestAC}).`,
+        `Ticket ${clusterType} généré, activé et autopsié (AC:${bestAC}).`,
         "success",
       );
     }

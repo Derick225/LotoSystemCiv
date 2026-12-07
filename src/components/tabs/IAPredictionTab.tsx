@@ -1,5 +1,9 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
+import {
+  PREDICTION_SOURCE_LABELS,
+  toEngineOutsiderQuota,
+} from "../../services/prediction/engineConfig";
 import {
   BrainCircuit,
   Sparkles,
@@ -26,7 +30,7 @@ import { getAlgoWeights, adjustWeightsForRegime, normalizeWeights } from "../../
 import { ExportService } from "../../services/exportService";
 import type { NeuralPredictionPdfPayload } from "../../services/export/pdf";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
-import { drawHasMachineNumbers } from "../../constants";
+import { drawHasMachineNumbers, normalizeDrawName } from "../../constants";
 import { StrictDrawValidationModal } from "../StrictDrawValidationModal";
 import { ConfirmModal } from "../ui/ConfirmModal";
 import { IAPredictionInferencePanel } from "./iaPrediction/IAPredictionInferencePanel";
@@ -52,11 +56,16 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
   const history = useNexusStore((state) => state.history);
   const globalRegime = useNexusStore((state) => state.regime);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const temporalDepth = useNexusStore((state) => state.temporalDepth);
-  const isForensicOptimized = useNexusStore((state) => state.isForensicOptimized);
-  const useSpatioTemporalHawkes = useNexusStore((state) => state.useSpatioTemporalHawkes);
-  const forcedOutsiderCount = useNexusStore((state) => state.forcedOutsiderCount);
+  const {
+    temporalDepth,
+    isForensicOptimized,
+    useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
+  } = useUnifiedEngineConfig();
   const setForcedOutsiderCount = useNexusStore((state) => state.setForcedOutsiderCount);
+  const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
+  const lastPrediction = useNexusStore((state) => state.lastPrediction);
 
   const [activeMode, setActiveMode] = useState<
     "inference" | "backtest" | "audit_log"
@@ -392,7 +401,6 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
   };
 
   const [skipTraining, setSkipTraining] = useState<boolean>(false);
-  const adversarialMode = false;
 
   const [loading, setLoading] = useState(false);
   const [prediction, setPrediction] = useState<InferencePrediction | null>(null);
@@ -411,18 +419,22 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
     setBacktestError(null);
   }, [drawName]);
 
-  // Continuous deterministic fallback weight generator (AGENTS.md compliant: continuous mapping, zero magic numbers)
-  const generateSmartLocalWeightsFallback = (
+  // Continuous deterministic post-inference rationale & strategic narrative (AGENTS.md compliant)
+  const buildPostInferenceNarrative = (
     targetDrawName: string,
     regime: string,
     hurst: number,
     entropy: number,
     volatility: number,
-    currentWeights?: AlgoWeights,
+    finalWeights: AlgoWeights,
+    predictionData: Prediction,
   ) => {
-    const baseWeights: AlgoWeights = currentWeights && Object.keys(currentWeights).length > 0
-      ? { ...currentWeights }
-      : (globalWeights && Object.keys(globalWeights).length > 0 ? { ...globalWeights } : { ...DEFAULT_ALGO_WEIGHTS });
+    const baseWeights: AlgoWeights =
+      finalWeights && Object.keys(finalWeights).length > 0
+        ? { ...finalWeights }
+        : globalWeights && Object.keys(globalWeights).length > 0
+          ? { ...globalWeights }
+          : { ...DEFAULT_ALGO_WEIGHTS };
 
     const adjustedWeights = adjustWeightsForRegime(baseWeights, {
       regime,
@@ -433,18 +445,28 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
 
     const hDiff = hurst - 0.5;
     const eDiff = entropy - 3.0;
-
-    // Pente continue tempérée (AGENTS.md : pas de bifurcation abrupte)
     const persistenceProb = 1.0 / (1.0 + Math.exp(-6.0 * hDiff));
     const antipersistenceProb = 1.0 - persistenceProb;
     const neutralityProb = Math.exp(-18.0 * Math.pow(hDiff, 2));
 
-    let rationale = `[CONVERGENCE CYBERNÉTIQUE LOCALE] L'analyse du tirage ${targetDrawName} (Régime: ${regime}) montre un exposant de Hurst de ${hurst.toFixed(4)} et une entropie de ${entropy.toFixed(4)}. `;
+    const sortedChannels = Object.entries(baseWeights)
+      .filter(([, w]) => typeof w === "number" && Number.isFinite(w) && w > 0)
+      .sort((a, b) => b[1] - a[1]);
+    const topChannelsSummary = sortedChannels
+      .slice(0, 3)
+      .map(([k, w]) => `${k.replace(/_/g, " ")} (${(w * 100).toFixed(1)}%)`)
+      .join(", ");
+
+    let rationale = `[CONVERGENCE CYBERNÉTIQUE LOCALE] L'inférence pour ${targetDrawName} (Régime: ${regime}) produit le vecteur [${predictionData.suggestedNumbers.join(", ")}] avec une confiance marginale de ${predictionData.confidence}%${typeof predictionData.expectedLift === "number" ? ` (lift ${predictionData.expectedLift.toFixed(2)}x)` : ""}. Exposant de Hurst=${hurst.toFixed(4)}, Entropie=${entropy.toFixed(4)}. `;
+
+    if (topChannelsSummary) {
+      rationale += `Canaux directeurs calibrés : ${topChannelsSummary}. `;
+    }
 
     if (neutralityProb > 0.5) {
-      rationale += `Le régime présente une dérive stochastique neutre (mélange équilibré de ${(persistenceProb * 100).toFixed(1)}% d'inertie et ${(antipersistenceProb * 100).toFixed(1)}% de transition). `;
+      rationale += `Le régime présente une dérive stochastique neutre (${(persistenceProb * 100).toFixed(1)}% inertie vs ${(antipersistenceProb * 100).toFixed(1)}% transition). `;
     } else {
-      rationale += `Le paysage d'inférence est dominé par une composante de ${(persistenceProb * 100).toFixed(1)}% de stabilité d'inertie persistante et ${(antipersistenceProb * 100).toFixed(1)}% de transition stochastique. `;
+      rationale += `Le paysage d'inférence est porté par ${(persistenceProb * 100).toFixed(1)}% d'inertie persistante et ${(antipersistenceProb * 100).toFixed(1)}% de transition stochastique. `;
     }
 
     const chaosProb = 1.0 / (1.0 + Math.exp(-4.0 * eDiff));
@@ -452,15 +474,24 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
     const eNeutralityProb = Math.exp(-10.0 * Math.pow(eDiff, 2));
 
     if (eNeutralityProb > 0.6) {
-      rationale += `L'entropie se maintient à un équilibre thermodynamique stable. `;
+      rationale += `L'entropie demeure à l'équilibre thermodynamique. `;
     } else {
-      rationale += `L'empreinte entropique indique un niveau de désordre structurel de ${(chaosProb * 100).toFixed(1)}% (chaos spectral) vs ${(orderProb * 100).toFixed(1)}% de motifs géométriques ordonnés. `;
+      rationale += `Empreinte entropique : ${(chaosProb * 100).toFixed(1)}% de dispersion spectrale vs ${(orderProb * 100).toFixed(1)}% d'ordre géométrique. `;
+    }
+
+    if (predictionData.epigenomeSummary) {
+      const epi = predictionData.epigenomeSummary;
+      rationale += `Régulation EpiGenome-SQ active [${epi.sequenceSignature}] : modulation γ=${(epi.applyFactor * 100).toFixed(1)}%, cohérence épistatique=${epi.epistaticCoherenceScore.toFixed(1)}%. `;
     }
 
     const volProb = 1.0 / (1.0 + Math.exp(-0.2 * (volatility - 20.0)));
-    rationale += `La volatilité mesurée contribue continûment à hauteur de ${(volProb * 100).toFixed(1)}% à l'amplification spectrale globale. `;
+    rationale += `Contribution de volatilité : ${(volProb * 100).toFixed(1)}%.`;
 
-    const strategicAdvice = `Favoriser continûment un ratio d'exposition de ${(persistenceProb * 100).toFixed(0)}% de numéros chauds d'inertie (historique récent) et ${(antipersistenceProb * 100).toFixed(0)}% d'écarts longs parvenus à maturité (rupture de phase).`;
+    const liftNote =
+      predictionData.empiricalSkill && predictionData.empiricalSkill.shrinkage > 0.02
+        ? ` Rétention OOS λ=${(predictionData.empiricalSkill.shrinkage * 100).toFixed(1)}% (lift ×${predictionData.empiricalSkill.liftVsUniform.toFixed(2)}).`
+        : " Distribution prudente proche de l'équiprobabilité H0 5/90.";
+    const strategicAdvice = `Ratio d'exposition continu : ${(persistenceProb * 100).toFixed(0)}% d'inertie récente / ${(antipersistenceProb * 100).toFixed(0)}% de rupture de phase sur [${predictionData.suggestedNumbers.join("-")}].${liftNote}`;
 
     return {
       weights: adjustedWeights as Record<string, number>,
@@ -468,6 +499,71 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
       strategicAdvice,
     };
   };
+
+  const toStorePrediction = useCallback(
+    (pred: InferencePrediction): Prediction => {
+      const breakdown: Record<number, Record<string, number>> = pred.breakdown
+        ? { ...pred.breakdown }
+        : {};
+      if (Object.keys(breakdown).length === 0) {
+        (pred.suggestedNumbers || []).forEach((num) => {
+          const xapItem = pred.xapExp?.find((x) => x.number === num);
+          breakdown[num] = {
+            ...(xapItem ? { xap: xapItem.contributionPercentage } : {}),
+            ...(typeof pred.confidence === "number" ? { confidence: pred.confidence } : {}),
+            ...(typeof pred.stabilityScore === "number" ? { stability: pred.stabilityScore } : {}),
+          };
+        });
+      }
+
+      return {
+        drawName: pred.drawName || drawName,
+        suggestedNumbers: pred.suggestedNumbers,
+        candidates: pred.candidates,
+        marginalRuptureVectors: pred.marginalRuptureVectors,
+        conformalMeta: pred.conformalMeta,
+        confidence: pred.confidence,
+        expectedLift: pred.expectedLift,
+        analysis: pred.analysis || "Inférence Moteur Neural IA XAP",
+        breakdown,
+        numberProbabilities: pred.numberProbabilities,
+        walkForwardCalibration: pred.walkForwardCalibration,
+        empiricalSkill: pred.empiricalSkill,
+        timestamp: pred.timestamp ?? Date.now(),
+        stabilityScore: pred.stabilityScore,
+        realityAlignment: pred.realityAlignment,
+        diversityMetrics:
+          pred.diversityMetrics ??
+          (pred.diversityScore !== undefined
+            ? {
+                meanSimilarity: 0,
+                diversityScore: pred.diversityScore,
+                penalty: 0,
+                isMonoculture: false,
+                pairwiseSimilarities: [],
+                dominantAlgo: null,
+              }
+            : undefined),
+        adversarialApplied: pred.adversarialApplied,
+        challengedNumbers: pred.challengedNumbers,
+        adversarialSurvivalScore: pred.adversarialSurvivalScore,
+        adversarialRisks: pred.adversarialRisks,
+        engineType: "local",
+        predictionStrategy: pred.predictionStrategy ?? "hybrid_inference",
+        mathModelSummary: pred.mathModelSummary,
+        isLocalFallback: true,
+        aiWeights: pred.aiWeights,
+        aiRationale: pred.aiRationale,
+        aiStrategicAdvice: pred.aiStrategicAdvice,
+        xapExp: pred.xapExp,
+        epigenomeSummary: pred.epigenomeSummary,
+        sourceModule: pred.sourceModule ?? "ia_hybride",
+        sourceLabel: pred.sourceLabel ?? PREDICTION_SOURCE_LABELS.ia_hybride,
+        appliedInferenceConfig: pred.appliedInferenceConfig,
+      };
+    },
+    [drawName],
+  );
 
   const runAIPrediction = async () => {
     const cleanHistory = purifyHistoryForDraw(drawName, history);
@@ -525,17 +621,6 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
         hpcWeights[k] = hpcRes.optimizedWeights[idx] ?? activeBaseWeights[k];
       });
 
-      const localFb = generateSmartLocalWeightsFallback(
-        drawName,
-        regimeStr,
-        hurstVal,
-        entropyVal,
-        volatilityVal,
-        hpcWeights,
-      );
-      const aiRationale = localFb.rationale;
-      const aiStrategicAdvice = localFb.strategicAdvice;
-
       const { generateMasterPrediction } =
         await import("../../services/prediction/predictionFacade");
 
@@ -548,7 +633,7 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
         undefined,
         skipTraining,
         adversarialMode,
-        forcedOutsiderCount,
+        toEngineOutsiderQuota(forcedOutsiderCount),
         isForensicOptimized,
         undefined,
         undefined,
@@ -557,23 +642,44 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
         "hybrid_inference",
       );
 
-      const aiWeights: Record<string, number> =
+      const calibratedWeights: AlgoWeights =
         predictionData.walkForwardCalibration?.channelWeights
-          ? { ...predictionData.walkForwardCalibration.channelWeights }
+          ? ({
+              ...hpcWeights,
+              ...predictionData.walkForwardCalibration.channelWeights,
+            } as AlgoWeights)
           : { ...hpcWeights };
 
-      setPrediction({
+      const postNarrative = buildPostInferenceNarrative(
+        drawName,
+        regimeStr,
+        hurstVal,
+        entropyVal,
+        volatilityVal,
+        calibratedWeights,
+        predictionData,
+      );
+
+      const nextPrediction: InferencePrediction = {
+        drawName: predictionData.drawName || drawName,
+        timestamp: predictionData.timestamp ?? Date.now(),
         suggestedNumbers: predictionData.suggestedNumbers,
         candidates: predictionData.candidates,
         marginalRuptureVectors: predictionData.marginalRuptureVectors,
         conformalMeta: predictionData.conformalMeta,
         confidence: predictionData.confidence,
+        expectedLift: predictionData.expectedLift,
         analysis:
           predictionData.analysis ||
           "Inférence hybride locale complétée à partir de la matrice d'alignement.",
         mathModelSummary:
           "Inférence Hybride HPC — Ruptures de Phase & Régime Fractal (Rust / WASM)",
         xapExp: predictionData.xapExp,
+        breakdown: predictionData.breakdown,
+        numberProbabilities: predictionData.numberProbabilities,
+        walkForwardCalibration: predictionData.walkForwardCalibration,
+        empiricalSkill: predictionData.empiricalSkill,
+        diversityMetrics: predictionData.diversityMetrics,
         realityAlignment: predictionData.realityAlignment,
         adversarialApplied: predictionData.adversarialApplied,
         challengedNumbers: predictionData.challengedNumbers,
@@ -584,16 +690,31 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
         hyperparameters: predictionData.hyperparameters,
         hyperTuningLog: predictionData.hyperTuningLog,
         hyperAccuracyGain: predictionData.hyperAccuracyGain,
-        aiWeights,
-        aiRationale,
-        aiStrategicAdvice,
+        aiWeights: calibratedWeights as Record<string, number>,
+        aiRationale: postNarrative.rationale,
+        aiStrategicAdvice: postNarrative.strategicAdvice,
         isLocalFallback: true,
         engineType: "local",
         predictionStrategy: predictionData.predictionStrategy ?? "hybrid_inference",
         epigenomeSummary: predictionData.epigenomeSummary,
-      });
+        sourceModule: "ia_hybride",
+        sourceLabel: PREDICTION_SOURCE_LABELS.ia_hybride,
+        appliedInferenceConfig: predictionData.appliedInferenceConfig,
+      };
+
+      setPrediction(nextPrediction);
+      setActivePrediction(
+        {
+          ...predictionData,
+          ...toStorePrediction(nextPrediction),
+        },
+        {
+          sourceModule: "ia_hybride",
+          sourceLabel: PREDICTION_SOURCE_LABELS.ia_hybride,
+        },
+      );
       audioEngine.play("success");
-      showToast("Inférence Neuro-Vectorielle HPC complétée.", "success");
+      showToast("Inférence Neuro-Vectorielle HPC complétée et synchronisée.", "success");
     } catch (e: unknown) {
       console.error("Failed to compute IA prediction hybridly:", e);
       const message = e instanceof Error ? e.message : "Erreur de quantification mathématique hybride.";
@@ -605,53 +726,23 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
     }
   };
 
+  const handlePromoteToActive = useCallback(
+    (pred: InferencePrediction) => {
+      audioEngine.play("click");
+      const storePred = toStorePrediction(pred);
+      setActivePrediction(storePred, {
+        sourceModule: "ia_hybride",
+        sourceLabel: PREDICTION_SOURCE_LABELS.ia_hybride,
+      });
+      audioEngine.play("success");
+      showToast("Prédiction IA Hybride activée comme prédiction active.", "success");
+    },
+    [setActivePrediction, showToast, toStorePrediction],
+  );
+
   const handleSaveToForensicLog = async (pred: InferencePrediction) => {
     audioEngine.play("click");
-
-    const breakdown: Record<number, Record<string, number>> = {};
-    (pred.suggestedNumbers || []).forEach((num) => {
-      const xapItem = pred.xapExp?.find((x) => x.number === num);
-      breakdown[num] = {
-        ...(xapItem ? { xap: xapItem.contributionPercentage } : {}),
-        ...(typeof pred.confidence === "number" ? { confidence: pred.confidence } : {}),
-        ...(typeof pred.stabilityScore === "number" ? { stability: pred.stabilityScore } : {}),
-      };
-    });
-
-    const predictionObj: Prediction = {
-      suggestedNumbers: pred.suggestedNumbers,
-      candidates: pred.candidates,
-      marginalRuptureVectors: pred.marginalRuptureVectors,
-      conformalMeta: pred.conformalMeta,
-      confidence: pred.confidence,
-      analysis: pred.analysis || "Inférence Moteur Neural IA XAP",
-      breakdown,
-      timestamp: Date.now(),
-      stabilityScore: pred.stabilityScore,
-      realityAlignment: pred.realityAlignment,
-      diversityMetrics:
-        pred.diversityScore !== undefined
-          ? {
-              meanSimilarity: 0,
-              diversityScore: pred.diversityScore,
-              penalty: 0,
-              isMonoculture: false,
-              pairwiseSimilarities: [],
-              dominantAlgo: null,
-            }
-          : undefined,
-      adversarialSurvivalScore: pred.adversarialSurvivalScore,
-      adversarialRisks: pred.adversarialRisks,
-      engineType: "local",
-      predictionStrategy: pred.predictionStrategy ?? "hybrid_inference",
-      mathModelSummary: pred.mathModelSummary,
-      isLocalFallback: true,
-      aiWeights: pred.aiWeights,
-      aiRationale: pred.aiRationale,
-      aiStrategicAdvice: pred.aiStrategicAdvice,
-      xapExp: pred.xapExp,
-      epigenomeSummary: pred.epigenomeSummary,
-    };
+    const predictionObj = toStorePrediction(pred);
 
     await savePredictionToHistory(drawName, predictionObj);
     loadHistoryData();
@@ -717,7 +808,7 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
           undefined,
           skipTraining,
           adversarialMode,
-          forcedOutsiderCount,
+          toEngineOutsiderQuota(forcedOutsiderCount),
           isForensicOptimized,
           undefined,
           undefined,
@@ -987,6 +1078,14 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
           hasGlobalRegime={Boolean(globalRegime)}
           isCopiedInference={isCopiedInference}
           isExportingPDF={isExportingPDF}
+          isActiveInStore={Boolean(
+            lastPrediction &&
+              prediction &&
+              lastPrediction.sourceModule === "ia_hybride" &&
+              (!lastPrediction.drawName ||
+                normalizeDrawName(lastPrediction.drawName) === normalizeDrawName(drawName)) &&
+              lastPrediction.suggestedNumbers.join(",") === prediction.suggestedNumbers.join(","),
+          )}
           onRunAIPrediction={runAIPrediction}
           onCopyTicket={handleCopyInferenceTicket}
           onExportJSON={handleExportInferenceJSON}
@@ -1013,6 +1112,7 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
               timestamp: Date.now(),
             });
           }}
+          onPromoteToActive={handlePromoteToActive}
           onSaveToForensicLog={handleSaveToForensicLog}
         />
       )}

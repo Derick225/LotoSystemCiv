@@ -25,6 +25,8 @@ import {
 import { getBankroll } from "../services/userPreferencesService";
 import { useToast } from "./ui/Toast";
 import { BankrollRiskMonitor } from "./BankrollRiskMonitor";
+import { PREDICTION_SOURCE_LABELS } from "../services/prediction/engineConfig";
+import { normalizeDrawName } from "../constants";
 import type { Prediction } from "../types";
 
 interface KellyCalculatorProps {
@@ -32,6 +34,7 @@ interface KellyCalculatorProps {
   drawName?: string;
   recommendedNumbers?: number[];
   empiricalSkill?: Prediction["empiricalSkill"];
+  sourceLabel?: string;
 }
 
 export type GameMode = "STANDARD" | "DOUBLE_CHANCE" | "DOUBLE_CHANCE_MACHINE";
@@ -233,14 +236,24 @@ export const KellyCalculator: React.FC<KellyCalculatorProps> = ({
   drawName = "NATIONAL",
   recommendedNumbers = [7, 77],
   empiricalSkill: empiricalSkillProp,
+  sourceLabel: sourceLabelProp,
 }) => {
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const storeLastPrediction = useNexusStore((state) => state.lastPrediction);
+  const matchingStorePred =
+    storeLastPrediction &&
+    (!storeLastPrediction.drawName ||
+      normalizeDrawName(storeLastPrediction.drawName) === normalizeDrawName(drawName))
+      ? storeLastPrediction
+      : null;
   const activeEmpiricalSkill =
-    empiricalSkillProp ??
-    (storeLastPrediction && (!storeLastPrediction.drawName || storeLastPrediction.drawName === drawName)
-      ? storeLastPrediction.empiricalSkill
+    empiricalSkillProp ?? matchingStorePred?.empiricalSkill;
+  const resolvedSourceLabel =
+    sourceLabelProp ??
+    matchingStorePred?.sourceLabel ??
+    (matchingStorePred?.sourceModule
+      ? PREDICTION_SOURCE_LABELS[matchingStorePred.sourceModule]
       : undefined);
   const [bankroll, setBankroll] = useState<number>(() => getBankroll());
   const [gameMode, setGameMode] = useState<GameMode>("STANDARD");
@@ -351,9 +364,16 @@ export const KellyCalculator: React.FC<KellyCalculatorProps> = ({
 
       <div className="flex flex-col gap-4 md:gap-6 mb-5 md:mb-6 relative z-10">
         <div className="flex flex-wrap justify-between items-center gap-2">
-          <h4 className="flex items-center gap-2 font-bold text-base md:text-lg">
-            <span className="text-xl md:text-2xl">⚖️</span> Kelly Money Management & Protection de Budget
-          </h4>
+          <div>
+            <h4 className="flex items-center gap-2 font-bold text-base md:text-lg">
+              <span className="text-xl md:text-2xl">⚖️</span> Kelly Money Management & Protection de Budget
+            </h4>
+            {resolvedSourceLabel && (
+              <p className="text-[11px] font-mono tabular-nums text-emerald-200/80 mt-0.5">
+                Source : <strong className="text-white">{resolvedSourceLabel}</strong> · Ticket [{recommendedNumbers.join(" · ")}]
+              </p>
+            )}
+          </div>
           <div className="flex items-center gap-2">
             <button
               onClick={() => setShowRiskModal(true)}

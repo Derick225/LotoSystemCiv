@@ -54,7 +54,7 @@ export interface PredictionRuntimeContext {
   symbioticContext?: SymbioticContext;
   skipTraining: boolean;
   adversarialMode: boolean;
-  forcedOutsiderCount?: number;
+  forcedOutsiderCount?: number | null;
   isForensicOptimized: boolean;
   useSpatioTemporalHawkes: boolean;
   useCloudEngine?: boolean;
@@ -98,7 +98,7 @@ export const buildPredictionRequestContext = (
   symbioticContext?: SymbioticContext,
   skipTraining: boolean = false,
   adversarialMode: boolean = false,
-  forcedOutsiderCount?: number,
+  forcedOutsiderCount?: number | null,
   isForensicOptimized: boolean = false,
   onProgress?: (progress: number, message: string) => void,
   preloadedForensicReports?: ForensicReport[],
@@ -516,16 +516,17 @@ export const selectPredictionNumbers = async (
     effectiveDriftConfidencePct
   );
 
-  const outsiderCount = context.forcedOutsiderCount !== undefined
-    ? context.forcedOutsiderCount
-    : context.predictionStrategy === 'hybrid_inference'
-      ? parseFloat(
-          Math.min(
-            TICKET_SIZE - 1,
-            baseAdaptiveOutsiders * (1.0 + regimeStats.excursion / Math.sqrt(TICKET_SIZE))
-          ).toFixed(4)
-        )
-      : baseAdaptiveOutsiders;
+  const outsiderCount =
+    typeof context.forcedOutsiderCount === "number" && Number.isFinite(context.forcedOutsiderCount)
+      ? Math.max(0, Math.min(TICKET_SIZE, Math.round(context.forcedOutsiderCount)))
+      : context.predictionStrategy === 'hybrid_inference'
+        ? parseFloat(
+            Math.min(
+              TICKET_SIZE - 1,
+              baseAdaptiveOutsiders * (1.0 + regimeStats.excursion / Math.sqrt(TICKET_SIZE))
+            ).toFixed(4)
+          )
+        : baseAdaptiveOutsiders;
 
   const regimeStateNormalized = Math.max(0, Math.min(1,
     (thermoRegime.thermodynamicIndex + thermoRegime.entropy + thermoRegime.volatility / 100.0) / 3.0
@@ -764,7 +765,7 @@ export const generateMasterPrediction = async (
   symbioticContext?: SymbioticContext,
   skipTraining: boolean = false,
   adversarialMode: boolean = false,
-  forcedOutsiderCount?: number,
+  forcedOutsiderCount?: number | null,
   isForensicOptimized: boolean = false,
   onProgress?: (progress: number, message: string) => void,
   preloadedForensicReports?: ForensicReport[],
@@ -805,7 +806,11 @@ export const generateMasterPrediction = async (
   const familyId = family ? family.id : "isolated";
   const engineType = context.useCloudEngine ? "cloud" : "oracle_base";
   const resolvedStrategy = context.predictionStrategy ?? 'optimal_selection';
-  const keyParams = `${engineType}_strat_${resolvedStrategy}_fam_${familyId}_${context.history.length}_${context.contentHash}_w_${weightsHash}_adv_${context.adversarialMode}_outsider_${context.forcedOutsiderCount ?? "none"}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}`;
+  const resolvedOutsiderKey =
+    typeof context.forcedOutsiderCount === "number" && Number.isFinite(context.forcedOutsiderCount)
+      ? Math.max(0, Math.min(TICKET_SIZE, Math.round(context.forcedOutsiderCount)))
+      : "auto";
+  const keyParams = `${engineType}_strat_${resolvedStrategy}_fam_${familyId}_${context.history.length}_${context.contentHash}_w_${weightsHash}_adv_${context.adversarialMode}_outsider_${resolvedOutsiderKey}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}_hawkes_${context.useSpatioTemporalHawkes}`;
   const cacheKey = globalCache.generateKey('prediction', context.drawName, keyParams);
 
   return globalCache.getOrCompute(
@@ -867,7 +872,7 @@ export const generateMasterPredictionCore = async (
   symbioticContext?: SymbioticContext,
   skipTraining: boolean = false,
   adversarialMode: boolean = false,
-  forcedOutsiderCount?: number,
+  forcedOutsiderCount?: number | null,
   isForensicOptimized: boolean = false,
   useSpatioTemporalHawkes: boolean = true,
   onProgress?: (progress: number, message: string) => void,

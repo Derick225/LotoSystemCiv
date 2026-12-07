@@ -21,6 +21,13 @@ import {
   summarizePredictionEdge,
 } from "./empiricalSkillCalibration";
 import { EXACT_SUM_MOMENTS } from "../../shared/drawTheory";
+import { buildAppliedInferenceConfig, PREDICTION_SOURCE_LABELS } from "./engineConfig";
+import { extractFeatures } from "./featureExtractor";
+import { computeAdvancedMetrics } from "./advancedMetricsCalculator";
+import { applyPCADenoising } from "./scoringEngine";
+import { resolveForensicAdjustments } from "./forensicAdjustments";
+import { normalizeDrawName } from "../../constants";
+import type { PredictionSourceModule, AppliedInferenceConfig } from "../../types";
 
 const TICKET_SIZE = 5;
 
@@ -516,6 +523,180 @@ export const finalizePredictionPayload = async (
           ]
         : []),
     ],
-    hyperAccuracyGain: 0
+    hyperAccuracyGain: 0,
+    sourceModule: 'nexus_auto',
+    sourceLabel: PREDICTION_SOURCE_LABELS.nexus_auto,
+    appliedInferenceConfig: buildAppliedInferenceConfig({
+      temporalDepth: context.temporalDepth,
+      isForensicOptimized: context.isForensicOptimized,
+      useSpatioTemporalHawkes: context.useSpatioTemporalHawkes,
+      adversarialMode: context.adversarialMode,
+      forcedOutsiderCount: context.forcedOutsiderCount,
+      useCloudEngine: context.useCloudEngine,
+      skipTraining: context.skipTraining,
+      predictionStrategy: context.predictionStrategy ?? 'optimal_selection',
+    }),
   } as Prediction;
+};
+
+/**
+ * Recalcule l'ensemble des métriques statistiques d'une prédiction lorsque le vecteur
+ * final de 5 numéros est assemblé ou modifié localement (Orchestration Harmonique,
+ * Adoption de scénario, Clustering ou Architecte Combinatoire).
+ * Garantit que confidence, expectedLift, stabilityScore, diversityMetrics,
+ * realityAlignment, numberProbabilities, explainabilityData et simulationScenarios
+ * reflètent fidèlement les 5 numéros effectivement présentés.
+ */
+export const refinalizePredictionSelection = async (params: {
+  drawName: string;
+  history: DrawResult[];
+  selection: number[];
+  basePrediction?: Prediction | null;
+  weights: AlgoWeights;
+  config?: Partial<AppliedInferenceConfig>;
+  sourceModule: PredictionSourceModule;
+  sourceLabel?: string;
+  candidates?: number[];
+  analysisOverride?: string;
+  scenarioName?: string;
+}): Promise<Prediction> => {
+  const {
+    drawName,
+    history,
+    selection,
+    basePrediction,
+    weights,
+    config,
+    sourceModule,
+    sourceLabel,
+    candidates,
+    analysisOverride,
+    scenarioName,
+  } = params;
+
+  const uniqueSelection = Array.from(
+    new Set(selection.filter((n) => Number.isInteger(n) && n >= 1 && n <= 90))
+  ).slice(0, TICKET_SIZE);
+
+  if (uniqueSelection.length !== TICKET_SIZE) {
+    throw new Error(
+      `refinalizePredictionSelection requiert exactement ${TICKET_SIZE} numéros distincts (reçu: ${uniqueSelection.length}).`
+    );
+  }
+
+  const normalizedSelection = [...uniqueSelection].sort((a, b) => a - b);
+  const resolvedTemporalDepth =
+    config?.temporalDepth ?? basePrediction?.appliedInferenceConfig?.temporalDepth ?? 100;
+  const resolvedForensic =
+    config?.isForensicOptimized ?? basePrediction?.appliedInferenceConfig?.isForensicOptimized ?? false;
+  const resolvedHawkes =
+    config?.useSpatioTemporalHawkes ?? basePrediction?.appliedInferenceConfig?.useSpatioTemporalHawkes ?? true;
+  const resolvedAdversarial =
+    config?.adversarialMode ?? basePrediction?.appliedInferenceConfig?.adversarialMode ?? basePrediction?.adversarialApplied ?? false;
+  const resolvedForcedOutsider =
+    config && "forcedOutsiderCount" in config
+      ? config.forcedOutsiderCount
+      : basePrediction?.appliedInferenceConfig?.forcedOutsiderCount;
+  const resolvedCloud =
+    config?.useCloudEngine ?? basePrediction?.appliedInferenceConfig?.useCloudEngine ?? false;
+  const resolvedStrategy =
+    config?.predictionStrategy ?? basePrediction?.appliedInferenceConfig?.predictionStrategy ?? basePrediction?.predictionStrategy ?? 'optimal_selection';
+
+  const drawHistory = history.filter(
+    (d) => !d.drawName || normalizeDrawName(d.drawName) === normalizeDrawName(drawName)
+  );
+  const validTemporalDepth = Math.max(5, Math.min(resolvedTemporalDepth, drawHistory.length));
+  const boundedHistory = drawHistory.slice(0, validTemporalDepth);
+  const effectiveWeights = normalizeWeights({
+    ...weights,
+    ...(basePrediction?.walkForwardCalibration?.channelWeights || {}),
+  } as AlgoWeights);
+
+  const features = await extractFeatures(drawName, boundedHistory, validTemporalDepth);
+  const enhancedMetrics = await computeAdvancedMetrics(
+    boundedHistory,
+    drawName,
+    undefined,
+    resolvedHawkes
+  );
+
+  const syntheticContext: PredictionRuntimeContext = {
+    drawName,
+    rawHistory: drawHistory,
+    history: drawHistory,
+    temporalDepth: resolvedTemporalDepth,
+    validTemporalDepth,
+    weightsToUse: effectiveWeights,
+    metrics: enhancedMetrics,
+    skipTraining: true,
+    adversarialMode: Boolean(resolvedAdversarial),
+    forcedOutsiderCount: resolvedForcedOutsider,
+    isForensicOptimized: Boolean(resolvedForensic),
+    useSpatioTemporalHawkes: Boolean(resolvedHawkes),
+    useCloudEngine: Boolean(resolvedCloud),
+    predictionStrategy: resolvedStrategy,
+    pipelineMode: basePrediction?.pipeline || 'full',
+    contentHash: `refinalize_${drawName}_${boundedHistory.length}`,
+  };
+
+  const baseScores = calculateScores(
+    features,
+    effectiveWeights,
+    enhancedMetrics,
+    boundedHistory,
+    0.90,
+    drawName
+  );
+  const forensicAdjustments = await resolveForensicAdjustments(syntheticContext, baseScores);
+  const enrichedMetrics: EnhancedMetrics = {
+    ...enhancedMetrics,
+    proximityDiagnostic: forensicAdjustments.proximityScores,
+    missedModulator: forensicAdjustments.missedScores,
+    driftCorrection: forensicAdjustments.driftScores,
+    dynamicWeightModifiers: forensicAdjustments.dynamicWeightModifiers,
+  };
+  const rescored = calculateScores(
+    features,
+    effectiveWeights,
+    enrichedMetrics,
+    boundedHistory,
+    0.90,
+    drawName
+  );
+  const denoisedScores = await applyPCADenoising(rescored, effectiveWeights, enrichedMetrics, 0.90);
+
+  const selectedSet = new Set(normalizedSelection);
+  const derivedCandidates =
+    candidates && candidates.length > 0
+      ? candidates.filter((n) => !selectedSet.has(n)).slice(0, 10)
+      : [...denoisedScores]
+          .sort((a, b) => b.score - a.score)
+          .map((s) => s.num)
+          .filter((n) => !selectedSet.has(n))
+          .slice(0, 10);
+
+  const refinalized = await finalizePredictionPayload(
+    syntheticContext,
+    denoisedScores,
+    normalizedSelection,
+    derivedCandidates,
+    effectiveWeights,
+    enrichedMetrics,
+    features,
+    Boolean(basePrediction?.shrinkageApplied),
+    basePrediction?.shrinkageFactor ?? 1.0,
+    basePrediction?.marginalRuptureVectors,
+    basePrediction?.conformalMeta
+  );
+
+  return {
+    ...refinalized,
+    ...(basePrediction?.epigenomeSummary && !refinalized.epigenomeSummary
+      ? { epigenomeSummary: basePrediction.epigenomeSummary }
+      : {}),
+    ...(analysisOverride ? { analysis: analysisOverride } : {}),
+    ...(scenarioName ? { scenarioName } : {}),
+    sourceModule,
+    sourceLabel: sourceLabel || PREDICTION_SOURCE_LABELS[sourceModule],
+  };
 };

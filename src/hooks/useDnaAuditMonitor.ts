@@ -14,7 +14,6 @@ export function useDnaAuditMonitor(targetDrawName?: string) {
   const currentDrawName = useNexusStore((state) => state.drawName);
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
-  const setGlobalWeights = useNexusStore((state) => state.setGlobalWeights);
   const addAgentLog = useNexusStore((state) => state.addAgentLog);
   const navigateToModule = useNexusStore((state) => state.navigateToModule);
 
@@ -103,7 +102,6 @@ export function useDnaAuditMonitor(targetDrawName?: string) {
         return;
       }
 
-      setGlobalWeights(synthesis.optimizedWeights);
       const updatedReport = await runSystematicDnaAudit(
         drawName,
         history,
@@ -140,7 +138,7 @@ export function useDnaAuditMonitor(targetDrawName?: string) {
     } finally {
       setIsHarmonizing(false);
     }
-  }, [drawName, history, globalWeights, setGlobalWeights, addAgentLog, showToast]);
+  }, [drawName, history, globalWeights, addAgentLog, showToast]);
 
   const inspectDnaAuditor = useCallback(() => {
     navigateToModule("Genomique", "GENE_SEQUENCER");

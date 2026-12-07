@@ -1,4 +1,14 @@
-import type { DrawResult, PredictionHistoryItem, MarginalRuptureVector, ConformalRuptureMeta, EpigenomePredictionSummary } from "../../../types";
+import type {
+  AppliedInferenceConfig,
+  ConformalRuptureMeta,
+  DrawResult,
+  EpigenomePredictionSummary,
+  MarginalRuptureVector,
+  Prediction,
+  PredictionHistoryItem,
+  PredictionSourceModule,
+  ScoreBreakdown,
+} from "../../../types";
 import type { XAPExplanation } from "../../../services/training/DNAOptimizer";
 import type { DrawException } from "../../../services/drawScheduleExceptionService";
 
@@ -43,14 +53,22 @@ export interface InferenceHyperparameters {
 }
 
 export interface InferencePrediction {
+  drawName?: string;
+  timestamp?: number;
   suggestedNumbers: number[];
   candidates: number[];
   marginalRuptureVectors?: MarginalRuptureVector[];
   conformalMeta?: ConformalRuptureMeta;
   confidence: number;
+  expectedLift?: number;
   analysis: string;
   mathModelSummary: string;
   xapExp?: XAPExplanation[];
+  breakdown?: Record<number, ScoreBreakdown>;
+  numberProbabilities?: Record<number, number>;
+  walkForwardCalibration?: Prediction["walkForwardCalibration"];
+  empiricalSkill?: Prediction["empiricalSkill"];
+  diversityMetrics?: Prediction["diversityMetrics"];
   realityAlignment?: number;
   adversarialApplied?: boolean;
   challengedNumbers?: number[];
@@ -68,6 +86,9 @@ export interface InferencePrediction {
   engineType?: "local" | "cloud";
   predictionStrategy?: import("../../../shared/prediction.types").PredictionStrategy;
   epigenomeSummary?: EpigenomePredictionSummary;
+  sourceModule?: PredictionSourceModule;
+  sourceLabel?: string;
+  appliedInferenceConfig?: AppliedInferenceConfig;
 }
 
 export interface ForensicEntry {

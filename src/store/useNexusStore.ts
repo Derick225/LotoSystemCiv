@@ -16,16 +16,27 @@ import {
   NumberRegularity,
   SymbioticContext,
   NeuralFeedbackLog,
+  PredictionSourceModule,
 } from "../types";
 import { getNextScheduledDraw, fetchResults, syncHistoryToRustStore } from "../services/lotteryService";
 import { normalizeDrawName } from "../constants";
 import {
   getAlgoWeights,
-  saveAlgoWeights,
-  normalizeWeights,
+  sanitizeWeightsForDraw,
+  areWeightsEquivalent,
 } from "../services/prediction/weightsManager";
+import { registerWeightSyncHandler } from "../services/prediction/weightSyncBridge";
+import {
+  getFeatureFlags,
+  registerFeatureFlagSyncHandler,
+  saveFeatureFlags,
+} from "../services/prediction/featureFlags";
 import { EmpiricalCalibration } from "../shared/prediction.types";
 import type { TransitionScope } from "../services/interDrawTransitionMatrix";
+import {
+  resolveUnifiedEngineConfig,
+  type UnifiedEngineInferenceConfig,
+} from "../services/prediction/engineConfig";
 
 interface NexusState {
   // UI State
@@ -53,12 +64,13 @@ interface NexusState {
   vocalContext: OracleVocalContext | null;
   useCloudEngine: boolean;
   useSpatioTemporalHawkes: boolean;
+  adversarialMode: boolean;
   temporalDepth: number;
   // Portée de la matrice de transition inter-tirages 90×90 (partagée entre onglets, persistée)
   interDrawMatrixScope: TransitionScope;
-  // Posture stratégique connectée aux paramètres d'inférence (Zéro paramètre décoratif)
-  activeStrategicPosture: "balance" | "safe" | "growth";
-  forcedOutsiderCount: number;
+  // Posture stratégique connectée aux paramètres d'inférence (auto = thermodynamique adaptatif)
+  activeStrategicPosture: "auto" | "balance" | "safe" | "growth";
+  forcedOutsiderCount: number | null;
 
   // Data State
   history: DrawResult[];
@@ -103,11 +115,16 @@ interface NexusState {
   setVocalContext: (ctx: OracleVocalContext | null) => void;
   setUseCloudEngine: (useCloud: boolean) => void;
   setUseSpatioTemporalHawkes: (use: boolean) => void;
+  setAdversarialMode: (adversarial: boolean) => void;
   setTemporalDepth: (depth: number) => void;
   setInterDrawMatrixScope: (scope: TransitionScope) => void;
-  setStrategicPosture: (posture: "balance" | "safe" | "growth") => void;
-  setForcedOutsiderCount: (count: number) => void;
+  setStrategicPosture: (posture: "auto" | "balance" | "safe" | "growth") => void;
+  setForcedOutsiderCount: (count: number | null) => void;
   setLastPrediction: (pred: Prediction | null) => void;
+  setActivePrediction: (
+    pred: Prediction | null,
+    meta?: { sourceModule?: PredictionSourceModule; sourceLabel?: string },
+  ) => void;
   setSmartInsights: (insights: SmartInsight[]) => void;
   setCalibration: (cal: CalibrationData | null) => void;
   setEmpiricalCalibration: (cal: EmpiricalCalibration) => void;
@@ -146,6 +163,7 @@ export const useNexusStore = create<NexusState>()(
       isAutonomousAgentActive: typeof window !== "undefined" && window.localStorage && window.localStorage.getItem("nexus_enable_bg_autolearn") === "true" ? true : false,
       lastProcessedAutonomousDrawByDraw: {},
       useSpatioTemporalHawkes: false,
+      adversarialMode: getFeatureFlags().adversarialMode,
       agentLogs: [],
       neuralFeedbackLogs: [],
       vocalContext: null,
@@ -234,19 +252,30 @@ export const useNexusStore = create<NexusState>()(
 
           window.addEventListener("NEXUS_WEIGHTS_UPDATED", (e: any) => {
             const currentDraw = useNexusStore.getState().drawName;
-            if (e?.detail?.drawName === currentDraw && e?.detail?.weights) {
+            if (
+              e?.detail?.drawName &&
+              currentDraw &&
+              normalizeDrawName(e.detail.drawName) === normalizeDrawName(currentDraw) &&
+              e?.detail?.weights
+            ) {
               const currentWeights = useNexusStore.getState().globalWeights;
-              if (JSON.stringify(currentWeights) !== JSON.stringify(e.detail.weights)) {
+              if (!areWeightsEquivalent(currentWeights, e.detail.weights)) {
                 set({ globalWeights: e.detail.weights });
               }
             }
           });
 
           window.addEventListener("OPTIMIZED_WEIGHTS_APPLIED", (e: any) => {
+            if (e?.detail?.isRetroactive) return;
             const currentDraw = useNexusStore.getState().drawName;
-            if (e?.detail?.drawName === currentDraw && e?.detail?.appliedWeights) {
+            if (
+              e?.detail?.drawName &&
+              currentDraw &&
+              normalizeDrawName(e.detail.drawName) === normalizeDrawName(currentDraw) &&
+              e?.detail?.appliedWeights
+            ) {
               const currentWeights = useNexusStore.getState().globalWeights;
-              if (JSON.stringify(currentWeights) !== JSON.stringify(e.detail.appliedWeights)) {
+              if (!areWeightsEquivalent(currentWeights, e.detail.appliedWeights)) {
                 set({ globalWeights: e.detail.appliedWeights });
               }
             }
@@ -359,17 +388,35 @@ export const useNexusStore = create<NexusState>()(
       setGlobalWeights: (weights, targetDrawName) => {
         const currentDraw = get().drawName;
         const effectiveDraw = targetDrawName || currentDraw;
-        const normalized = normalizeWeights(weights);
-        if (!targetDrawName || targetDrawName === currentDraw) {
+        const historySnapshot = get().history || [];
+        const sanitized = effectiveDraw
+          ? sanitizeWeightsForDraw(effectiveDraw, weights, historySnapshot)
+          : weights;
+        if (
+          !targetDrawName ||
+          (currentDraw && normalizeDrawName(targetDrawName) === normalizeDrawName(currentDraw))
+        ) {
           const prev = get().globalWeights;
-          if (JSON.stringify(prev) !== JSON.stringify(normalized)) {
-            set({ globalWeights: normalized });
+          if (!areWeightsEquivalent(prev, sanitized)) {
+            set({ globalWeights: sanitized });
           }
         }
         if (effectiveDraw) {
-          saveAlgoWeights(effectiveDraw, normalized).catch((err) => {
-            console.error("Failed to persist global weights:", err);
-          });
+          import("../services/prediction/optimizationController")
+            .then(({ applyOptimizedWeights }) =>
+              applyOptimizedWeights({
+                drawName: effectiveDraw,
+                weights: sanitized,
+                origin: "MANUAL_CALIBRATION",
+                allowCriticalDrift: true,
+                history: historySnapshot,
+                causalAuditTrail: [`Mise à jour transactionnelle des poids via store (${effectiveDraw})`],
+                reason: "Mise à jour manuelle des poids (store Nexus)",
+              })
+            )
+            .catch((err) => {
+              console.error("Failed to commit global weights transaction:", err);
+            });
         }
       },
       setForensicOptimized: (opt) => set({ isForensicOptimized: opt }),
@@ -388,15 +435,42 @@ export const useNexusStore = create<NexusState>()(
       setVocalContext: (ctx) => set({ vocalContext: ctx }),
       setUseCloudEngine: (useCloud) => set({ useCloudEngine: useCloud }),
       setUseSpatioTemporalHawkes: (use) => set({ useSpatioTemporalHawkes: use }),
+      setAdversarialMode: (adversarial) => {
+        const nextVal = Boolean(adversarial);
+        if (get().adversarialMode !== nextVal) {
+          set({ adversarialMode: nextVal });
+        }
+        if (getFeatureFlags().adversarialMode !== nextVal) {
+          saveFeatureFlags({ adversarialMode: nextVal }).catch(() => {});
+        }
+      },
       setTemporalDepth: (depth) => set({ temporalDepth: depth }),
       setInterDrawMatrixScope: (scope) =>
         set({ interDrawMatrixScope: scope === "IMMEDIATE" ? "IMMEDIATE" : "NETWORK" }),
       setStrategicPosture: (posture) => {
-        const forcedOutsider = posture === "safe" ? 0 : posture === "growth" ? 2 : 1;
+        const forcedOutsider =
+          posture === "auto"
+            ? null
+            : posture === "safe"
+              ? 0
+              : posture === "growth"
+                ? 2
+                : 1;
         set({ activeStrategicPosture: posture, forcedOutsiderCount: forcedOutsider });
       },
-      setForcedOutsiderCount: (count) =>
-        set({ forcedOutsiderCount: Math.max(0, Math.min(5, Math.round(count))) }),
+      setForcedOutsiderCount: (count) => {
+        if (count === null) {
+          set({ forcedOutsiderCount: null, activeStrategicPosture: "auto" });
+          return;
+        }
+        const clamped = Math.max(0, Math.min(5, Math.round(count)));
+        const inferredPosture: "balance" | "safe" | "growth" =
+          clamped === 0 ? "safe" : clamped >= 2 ? "growth" : "balance";
+        set({
+          forcedOutsiderCount: clamped,
+          activeStrategicPosture: inferredPosture,
+        });
+      },
       setLastPrediction: (pred) => {
         if (pred && pred.drawName) {
           const activeDraw = get().drawName;
@@ -408,6 +482,34 @@ export const useNexusStore = create<NexusState>()(
           }
         }
         set({ lastPrediction: pred });
+      },
+      setActivePrediction: (pred, meta) => {
+        if (!pred) {
+          set({ lastPrediction: null });
+          return;
+        }
+        const activeDraw = get().drawName;
+        const resolvedDrawName = pred.drawName || activeDraw;
+        if (
+          activeDraw &&
+          resolvedDrawName &&
+          normalizeDrawName(resolvedDrawName) !== normalizeDrawName(activeDraw)
+        ) {
+          return;
+        }
+        const enriched: Prediction = {
+          ...pred,
+          ...(resolvedDrawName ? { drawName: resolvedDrawName } : {}),
+          ...(meta?.sourceModule
+            ? { sourceModule: meta.sourceModule }
+            : pred.sourceModule
+              ? {}
+              : { sourceModule: "oracle_base" }),
+          ...(meta?.sourceLabel
+            ? { sourceLabel: meta.sourceLabel }
+            : {}),
+        };
+        set({ lastPrediction: enriched });
       },
       setSmartInsights: (insights) => set({ smartInsights: insights }),
       setCalibration: (cal) => set({ calibration: cal }),
@@ -491,14 +593,29 @@ export const useNexusStore = create<NexusState>()(
         }
       },
       updateGlobalWeights: async (weights, targetDrawName) => {
-        const nameToSave = targetDrawName || get().drawName;
-        if (nameToSave === get().drawName) {
-          set({ globalWeights: weights });
+        const currentDraw = get().drawName;
+        const nameToSave = targetDrawName || currentDraw;
+        const historySnapshot = get().history || [];
+        if (!nameToSave) return;
+        const sanitized = sanitizeWeightsForDraw(nameToSave, weights, historySnapshot);
+        if (currentDraw && normalizeDrawName(nameToSave) === normalizeDrawName(currentDraw)) {
+          if (!areWeightsEquivalent(get().globalWeights, sanitized)) {
+            set({ globalWeights: sanitized });
+          }
         }
         try {
-          await saveAlgoWeights(nameToSave, weights);
+          const { applyOptimizedWeights } = await import("../services/prediction/optimizationController");
+          await applyOptimizedWeights({
+            drawName: nameToSave,
+            weights: sanitized,
+            origin: "MANUAL_CALIBRATION",
+            allowCriticalDrift: true,
+            history: historySnapshot,
+            causalAuditTrail: [`Mise à jour transactionnelle des poids via store (${nameToSave})`],
+            reason: "Mise à jour manuelle des poids (store Nexus)",
+          });
         } catch (error) {
-          console.error("Failed to save algo weights:", error);
+          console.error("Failed to commit algo weights transaction:", error);
         }
       },
       refresh: async () => {
@@ -525,6 +642,7 @@ export const useNexusStore = create<NexusState>()(
         drawName: state.drawName,
         useCloudEngine: state.useCloudEngine,
         temporalDepth: state.temporalDepth,
+        adversarialMode: state.adversarialMode,
         interDrawMatrixScope: state.interDrawMatrixScope,
         activeStrategicPosture: state.activeStrategicPosture,
         forcedOutsiderCount: state.forcedOutsiderCount,
@@ -541,6 +659,23 @@ export const useNexusStore = create<NexusState>()(
     },
   ),
 );
+
+registerWeightSyncHandler(({ drawName, appliedWeights, isRetroactive }) => {
+  if (isRetroactive || !drawName) return;
+  const state = useNexusStore.getState();
+  if (state.drawName && normalizeDrawName(state.drawName) === normalizeDrawName(drawName)) {
+    if (!areWeightsEquivalent(state.globalWeights, appliedWeights)) {
+      useNexusStore.setState({ globalWeights: appliedWeights });
+    }
+  }
+});
+
+registerFeatureFlagSyncHandler((flags) => {
+  const state = useNexusStore.getState();
+  if (state.adversarialMode !== flags.adversarialMode) {
+    useNexusStore.setState({ adversarialMode: flags.adversarialMode });
+  }
+});
 
 // --- ATOMIC SELECTORS FOR SUB-TABS AND COMPONENTS ---
 // State selectors
@@ -563,6 +698,7 @@ export const useNexusNeuralFeedbackLogs = () => useNexusStore((s) => s.neuralFee
 export const useNexusVocalContext = () => useNexusStore((s) => s.vocalContext);
 export const useNexusUseCloudEngine = () => useNexusStore((s) => s.useCloudEngine);
 export const useNexusUseSpatioTemporalHawkes = () => useNexusStore((s) => s.useSpatioTemporalHawkes);
+export const useNexusAdversarialMode = () => useNexusStore((s) => s.adversarialMode);
 export const useNexusTemporalDepth = () => useNexusStore((s) => s.temporalDepth);
 export const useNexusInterDrawMatrixScope = () => useNexusStore((s) => s.interDrawMatrixScope);
 export const useNexusStrategicPosture = () => useNexusStore((s) => s.activeStrategicPosture);
@@ -607,11 +743,13 @@ export const useNexusActions = () =>
     setVocalContext: s.setVocalContext,
     setUseCloudEngine: s.setUseCloudEngine,
     setUseSpatioTemporalHawkes: s.setUseSpatioTemporalHawkes,
+    setAdversarialMode: s.setAdversarialMode,
     setTemporalDepth: s.setTemporalDepth,
     setInterDrawMatrixScope: s.setInterDrawMatrixScope,
     setStrategicPosture: s.setStrategicPosture,
     setForcedOutsiderCount: s.setForcedOutsiderCount,
     setLastPrediction: s.setLastPrediction,
+    setActivePrediction: s.setActivePrediction,
     setSmartInsights: s.setSmartInsights,
     setCalibration: s.setCalibration,
     setEmpiricalCalibration: s.setEmpiricalCalibration,
@@ -623,4 +761,34 @@ export const useNexusActions = () =>
     refresh: s.refresh,
     resetInfrastructure: s.resetInfrastructure,
   }));
+
+export const getUnifiedEngineConfigSnapshot = (): UnifiedEngineInferenceConfig => {
+  const state = useNexusStore.getState();
+  return resolveUnifiedEngineConfig({
+    temporalDepth: state.temporalDepth,
+    isForensicOptimized: state.isForensicOptimized,
+    useSpatioTemporalHawkes: state.useSpatioTemporalHawkes,
+    adversarialMode: state.adversarialMode,
+    forcedOutsiderCount: state.forcedOutsiderCount,
+    useCloudEngine: state.useCloudEngine,
+  });
+};
+
+export const useUnifiedEngineConfig = (): UnifiedEngineInferenceConfig => {
+  const temporalDepth = useNexusStore((s) => s.temporalDepth);
+  const isForensicOptimized = useNexusStore((s) => s.isForensicOptimized);
+  const useSpatioTemporalHawkes = useNexusStore((s) => s.useSpatioTemporalHawkes);
+  const adversarialMode = useNexusStore((s) => s.adversarialMode);
+  const forcedOutsiderCount = useNexusStore((s) => s.forcedOutsiderCount);
+  const useCloudEngine = useNexusStore((s) => s.useCloudEngine);
+
+  return resolveUnifiedEngineConfig({
+    temporalDepth,
+    isForensicOptimized,
+    useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
+    useCloudEngine,
+  });
+};
 

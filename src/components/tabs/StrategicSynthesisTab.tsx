@@ -3,33 +3,44 @@ import { useNexusStore } from "../../store/useNexusStore";
 import { generateGlobalForensicSynthesis } from "../../services/geminiService";
 import { getLocalForensicReports } from "../../services/postPredictionAnalysisService";
 import {
+  drawHasMachineNumbers,
   getPrimaryInterDrawFamily,
   isDrawInInterDrawFamily,
 } from "../../constants";
+import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { ForensicReport } from "../../types";
+import { LABELS_MAP } from "../../hooks/useAlgorithmSync";
+import { ACTIVE_ALGO_COUNT, AlgoKey } from "../../shared/prediction.types";
+import {
+  formatForcedOutsiderLabel,
+  PREDICTION_SOURCE_LABELS,
+} from "../../services/prediction/engineConfig";
+import {
+  resolveLiveEpigenomeGuidance,
+  type LiveEpigenomeGuidance,
+} from "../../services/prediction/epigenomeLiveAdapter";
+import type {
+  DnaGeneProofStatus,
+  EpigenomeDetectionSeverity,
+} from "../../services/prediction/dnaGeneSequenceService";
+import {
+  buildAllChannelGovernanceRows,
+  computeWeightDistributionStats,
+} from "./strategicSynthesisHelpers";
 import {
   BrainCircuit,
-  ShieldCheck,
   Zap,
-  Activity,
-  TrendingUp,
-  Target,
-  BarChart3,
-  Lock,
-  LayoutDashboard,
   Compass,
   RefreshCw,
-  AlertTriangle,
   CheckCircle2,
   Info,
-  Settings,
   Sliders,
-  Cpu,
   Layers,
   LineChart,
   ShieldAlert,
-  Award,
   Calendar,
+  Dna,
+  ArrowUpRight,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { audioEngine } from "../../utils/audioEngine";
@@ -50,17 +61,81 @@ import {
   Legend,
 } from "recharts";
 
+const PROOF_META: Record<
+  DnaGeneProofStatus,
+  { label: string; glyph: string; toneClass: string }
+> = {
+  VALIDATED_WY: { label: "Validé WY", glyph: "●", toneClass: "text-emerald-400" },
+  EMERGING_FDR: { label: "Émergent FDR", glyph: "◆", toneClass: "text-cyan-400" },
+  NEUTRAL_H0: { label: "Neutre H0", glyph: "·", toneClass: "text-slate-400" },
+  UNDERPERFORMING: { label: "Sous H0", glyph: "▲", toneClass: "text-amber-400" },
+  EXCLUDED_NO_DATA: { label: "Exclu", glyph: "✖", toneClass: "text-slate-500" },
+};
+
+const INTEGRITY_META: Record<
+  EpigenomeDetectionSeverity,
+  { label: string; glyph: string; toneClass: string }
+> = {
+  NOMINAL: { label: "Nominal", glyph: "●", toneClass: "text-emerald-400" },
+  WATCH: { label: "Vigilance", glyph: "◆", toneClass: "text-cyan-400" },
+  WARNING: { label: "Alerte", glyph: "▲", toneClass: "text-amber-400" },
+  CRITICAL: { label: "Critique", glyph: "✖", toneClass: "text-rose-400" },
+};
+
 export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
   drawName,
 }) => {
   const { showToast } = useToast();
-  const history = useNexusStore((state) => state.history);
+  const rawHistory = useNexusStore((state) => state.history);
   const lastPrediction = useNexusStore((state) => state.lastPrediction);
   const globalRegime = useNexusStore((state) => state.regime);
   const globalWeights = useNexusStore((state) => state.globalWeights);
   const activePolicy = useNexusStore((state) => state.activeStrategicPosture);
   const setStrategicPosture = useNexusStore((state) => state.setStrategicPosture);
   const forcedOutsiderCount = useNexusStore((state) => state.forcedOutsiderCount);
+  const navigateToModule = useNexusStore((state) => state.navigateToModule);
+
+  const history = useMemo(
+    () => purifyHistoryForDraw(drawName, rawHistory),
+    [drawName, rawHistory],
+  );
+  const hasMachine = useMemo(
+    () => drawHasMachineNumbers(drawName, history),
+    [drawName, history],
+  );
+
+  const [epigenomeGuidance, setEpigenomeGuidance] =
+    useState<LiveEpigenomeGuidance | null>(null);
+  const [epigenomeLoading, setEpigenomeLoading] = useState(false);
+  const [channelFilter, setChannelFilter] = useState<
+    "ALL" | "MODULATED" | "PROVEN" | "FLAGGED"
+  >("ALL");
+
+  useEffect(() => {
+    let active = true;
+    if (!drawName || history.length < 5) {
+      setEpigenomeGuidance(null);
+      return;
+    }
+    setEpigenomeLoading(true);
+    resolveLiveEpigenomeGuidance({
+      drawName,
+      history,
+      baseWeights: globalWeights,
+    })
+      .then((res) => {
+        if (active) setEpigenomeGuidance(res);
+      })
+      .catch(() => {
+        if (active) setEpigenomeGuidance(null);
+      })
+      .finally(() => {
+        if (active) setEpigenomeLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [drawName, history, globalWeights]);
 
   const [synthesis, setSynthesis] = useState<{
     synthesis: string;
@@ -221,22 +296,24 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
     }
   };
 
-  // Strategic Policy Descriptions.
-  // NOTE : les anciens champs `entropyFactor` ("Standard (0.91)", "Minimal (0.78)",
-  // "Explosif (1.15)") et `risk` étaient des constantes inventées, jamais calculées et jamais
-  // affichées. Ils ont été supprimés : la posture ne porte aucun paramètre numérique réel.
+  // Descriptions des postures stratégiques alignées sur le quota d'outsiders unifié :
+  // Auto = null (thermodynamique adaptatif), Safe = 0, Équilibre = 1, Spéculatif = 2.
   const policyDetails = {
+    auto: {
+      title: "Auto (Thermodynamique)",
+      desc: "Quota d'outsiders piloté automatiquement par l'entropie de Shannon, l'exposant de Hurst et la confiance de dérive EpiGenome-SQ du tirage actif.",
+    },
     balance: {
       title: "Équilibre Cognitif",
-      desc: "Poids équitablement distribués. Calibre l'appareil prédictif sur l'équilibre des forces géométriques, l'entropie de Shannon globale et les transitions de Markov régulières.",
+      desc: "Poids équilibrés avec 1 outsider forcé. Calibre l'appareil prédictif sur l'équilibre géométrique, l'entropie globale et les transitions de Markov.",
     },
     safe: {
       title: "Préservation de Capital",
-      desc: "Aversion stricte du risque. Privilégie une variance minimale et un filtre Poisson à haute régularisation. Supprime les aberrations pour maximiser la conformité de Benford.",
+      desc: "Aversion stricte au risque (0 outsider forcé). Privilégie la convergence fréquentielle et bayésienne à variance minimale.",
     },
     growth: {
       title: "Exploration Spectrale",
-      desc: "Recherche agressive des fluctuations harmoniques. Accentue les déviations spectrales et le Momentum du cycle pour capturer les zones de forte singularité statistique.",
+      desc: "Exploration active des singularités (2 outsiders forcés). Accentue la couverture des écarts longs et des déviations harmoniques.",
     },
   };
 
@@ -260,50 +337,49 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
     [chartData],
   );
 
-  // Statistiques réelles de la distribution des poids d'ADN (aucune valeur inventée) :
-  // entropie de Shannon normalisée, indice de concentration HHI, nombre de canaux effectifs
-  // (exp de l'entropie absolue), canal dominant et part des canaux sous-pondérés.
-  const weightStats = useMemo(() => {
-    if (!globalWeights) return null;
-    const shares = Object.entries(globalWeights)
-      .filter(([, w]) => typeof w === "number" && w > 0)
-      .map(([name, w]) => ({ name, share: w }));
-    const total = shares.reduce((acc, s) => acc + s.share, 0);
-    if (total <= 0 || shares.length < 2) return null;
+  const channelGovernance = useMemo(
+    () =>
+      buildAllChannelGovernanceRows({
+        drawName,
+        baseWeights: globalWeights,
+        guidance: epigenomeGuidance,
+        hasMachine,
+      }),
+    [drawName, globalWeights, epigenomeGuidance, hasMachine],
+  );
 
-    const normalized = shares.map((s) => ({ name: s.name, share: s.share / total }));
-    const sorted = [...normalized].sort((a, b) => b.share - a.share);
-    const uniformShare = 1 / normalized.length;
-    const sharesByName: Record<string, number> = {};
-    normalized.forEach((s) => {
-      sharesByName[s.name] = s.share;
-    });
+  // Statistiques réelles de la distribution des poids d'ADN (base persistée + régulé live)
+  const weightStats = useMemo(
+    () => computeWeightDistributionStats(channelGovernance.baseNormalized),
+    [channelGovernance.baseNormalized],
+  );
+  const regulatedStats = useMemo(
+    () => computeWeightDistributionStats(channelGovernance.regulatedNormalized),
+    [channelGovernance.regulatedNormalized],
+  );
 
-    const absoluteEntropy = -normalized.reduce(
-      (acc, s) => acc + (s.share > 0 ? s.share * Math.log(s.share) : 0),
-      0,
-    );
-    const hhi = normalized.reduce((acc, s) => acc + s.share * s.share, 0);
-
-    return {
-      count: normalized.length,
-      uniformShare,
-      // 1 = distribution parfaitement uniforme, 0 = monopole d'un seul canal.
-      entropyNormalized: absoluteEntropy / Math.log(normalized.length),
-      // Nombre de canaux effectivement porteurs (perplexité de la distribution).
-      effectiveChannels: Math.exp(absoluteEntropy),
-      // HHI normalisé : 0 = uniforme, 1 = concentration maximale sur un canal.
-      concentration:
-        normalized.length > 1
-          ? (hhi - uniformShare) / (1 - uniformShare)
-          : 1,
-      dominant: sorted[0],
-      underWeighted: normalized.filter((s) => s.share < uniformShare).length,
-      // Parts normalisées (L1) par canal : seules valeurs réellement comparables d'un canal à
-      // l'autre, les poids bruts n'étant que des poids relatifs.
-      sharesByName,
-    };
-  }, [globalWeights]);
+  const filteredChannels = useMemo(() => {
+    const rows = channelGovernance.rows;
+    if (channelFilter === "MODULATED") {
+      return rows.filter((r) => Math.abs(r.deltaPct) >= 0.01);
+    }
+    if (channelFilter === "PROVEN") {
+      return rows.filter(
+        (r) =>
+          r.proofStatus === "VALIDATED_WY" || r.proofStatus === "EMERGING_FDR",
+      );
+    }
+    if (channelFilter === "FLAGGED") {
+      return rows.filter(
+        (r) =>
+          r.integrityStatus === "WARNING" ||
+          r.integrityStatus === "CRITICAL" ||
+          r.proofStatus === "UNDERPERFORMING" ||
+          r.isLockedZero,
+      );
+    }
+    return rows;
+  }, [channelGovernance.rows, channelFilter]);
 
   // Active recalibration checkpoints — chaque valeur affichée est dérivée des poids réels,
   // du régime mesuré ou de la politique active. Les anciens libellés inventés
@@ -352,56 +428,50 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
       });
     }
 
-    // Directive posturale : purement qualitative (la posture ne pilote aucun paramètre
-    // numérique du moteur), donc affichée sans sévérité ni métrique chiffrée.
     const postureLabel =
-      activePolicy === "safe"
-        ? "Préservation"
-        : activePolicy === "growth"
-          ? "Spéculatif"
-          : "Équilibre";
+      activePolicy === "auto"
+        ? "Auto (Thermodynamique)"
+        : activePolicy === "safe"
+          ? "Préservation"
+          : activePolicy === "growth"
+            ? "Spéculatif"
+            : "Équilibre";
     list.push({
       algo: `Posture ${postureLabel}`,
-      metric: "Qualitatif",
+      metric: formatForcedOutsiderLabel(forcedOutsiderCount),
       type: "ORIENTATION_POSTURALE",
       description: policyDetails[activePolicy].desc,
-      severity: null,
+      severity:
+        forcedOutsiderCount === null || forcedOutsiderCount === undefined
+          ? null
+          : Math.min(1, forcedOutsiderCount / 4),
     });
 
     return list;
-  }, [weightStats, globalRegime, activePolicy]);
+  }, [weightStats, globalRegime, activePolicy, forcedOutsiderCount]);
 
-  // Radar Data — chaque rayon est la PART NORMALISÉE (L1) réelle du canal dans l'ADN
-  // algorithmique actif. Les poids bruts ne sont que relatifs : les afficher tels quels
-  // (×100) donnait des « pourcentages » qui ne totalisaient rien.
+  // Radar Data — Couvre les 25 canaux canoniques (LABELS_MAP) et compare poids base vs régulé EpiGenome-SQ
   const radarData = useMemo(() => {
-    if (!globalWeights || !weightStats) return [];
-    const labelMap: Record<string, string> = {
-      frequency: "Fréquence",
-      gap: "Écart",
-      spectral: "Spectral",
-      markov: "Markov",
-      bayes: "Bayes",
-      momentum: "Momentum",
-      affinity: "Affinité",
-      spatial: "Spatial",
-      temporal: "Temporel",
-      fractal: "Fractal",
-      shadow: "Probabilité Ombre",
-      network: "Corrélation Réseau",
-    };
-    return Object.keys(globalWeights)
-      .filter((key) => (weightStats.sharesByName[key] ?? 0) > 0)
-      .map((key) => ({
-        subject:
-          labelMap[key] ||
-          key.charAt(0).toUpperCase() + key.slice(1).replace(/_/g, " "),
-        A: +(weightStats.sharesByName[key] * 100).toFixed(2),
-        fullMark: 100,
-      }))
-      .sort((a, b) => b.A - a.A)
-      .slice(0, 6);
-  }, [globalWeights, weightStats]);
+    if (!weightStats) return [];
+    const activeRows = channelGovernance.rows.filter(
+      (row) => row.baseWeight > 0 || row.regulatedWeight > 0,
+    );
+    const maxVal = Math.max(
+      1,
+      ...activeRows.slice(0, 8).flatMap((r) => [r.baseWeightPct, r.regulatedWeightPct]),
+    );
+    const domainCeiling = Math.ceil(maxVal * 1.15);
+    return activeRows.slice(0, 8).map((row) => ({
+      subject:
+        (LABELS_MAP[row.key] || row.label).length > 18
+          ? `${(LABELS_MAP[row.key] || row.label).slice(0, 16)}…`
+          : LABELS_MAP[row.key] || row.label,
+      fullLabel: LABELS_MAP[row.key] || row.label,
+      base: row.baseWeightPct,
+      regulated: row.regulatedWeightPct,
+      fullMark: domainCeiling,
+    }));
+  }, [channelGovernance.rows, weightStats]);
 
 
   return (
@@ -414,10 +484,10 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
         <div className="relative z-10 flex flex-col lg:flex-row justify-between items-stretch gap-8">
           <div className="flex-1 space-y-6 flex flex-col justify-between">
             <div>
-              <div className="inline-flex items-center gap-3 px-4 py-2 bg-indigo-500/10 rounded-full border border-indigo-500/20 backdrop-blur-md mb-4">
-                <BrainCircuit size={16} className="text-indigo-400" />
-                <span className="text-[9px] font-black tracking-widest text-indigo-300 uppercase">
-                  Decision Boardroom v14.0
+              <div className="inline-flex items-center gap-2 text-indigo-300 mb-3">
+                <BrainCircuit size={14} className="text-indigo-400" />
+                <span className="text-[10px] font-mono font-bold tracking-widest uppercase">
+                  Decision Boardroom · {ACTIVE_ALGO_COUNT} Canaux · EpiGenome-SQ Live
                 </span>
               </div>
 
@@ -440,32 +510,34 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
                 <Sliders size={12} className="text-indigo-400" /> Choisir la
                 Posture Executive
               </span>
-              <div className="grid grid-cols-3 gap-2">
-                {(["balance", "safe", "growth"] as const).map((p) => (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(["auto", "balance", "safe", "growth"] as const).map((p) => (
                   <button
                     key={p}
                     onClick={() => {
                       audioEngine.play("click");
                       setStrategicPosture(p);
                     }}
-                    className={`px-3 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border ${
+                    className={`px-3 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-wider transition-all border cursor-pointer ${
                       activePolicy === p
                         ? "bg-indigo-600 border-indigo-400 text-white shadow-lg"
                         : "bg-slate-900 border-slate-800 text-slate-400 hover:text-white hover:bg-slate-800"
                     }`}
                   >
-                    {p === "balance"
-                      ? "Équilibre"
-                      : p === "safe"
-                        ? "Préservation"
-                        : "Spéculatif"}
+                    {p === "auto"
+                      ? "Auto (Θ)"
+                      : p === "balance"
+                        ? "Équilibre"
+                        : p === "safe"
+                          ? "Préservation"
+                          : "Spéculatif"}
                   </button>
                 ))}
               </div>
               <div className="mt-2.5 flex items-center justify-between text-[10px] font-mono bg-slate-950/70 px-3 py-1.5 rounded-xl border border-white/5">
                 <span className="text-slate-400">Paramètre d'Inférence Actif :</span>
-                <span className="text-emerald-400 font-bold">
-                  {forcedOutsiderCount} outsider{forcedOutsiderCount > 1 ? "s" : ""} forcé{forcedOutsiderCount > 1 ? "s" : ""}
+                <span className="text-emerald-400 font-bold tabular-nums">
+                  {formatForcedOutsiderLabel(forcedOutsiderCount)}
                 </span>
               </div>
             </div>
@@ -645,8 +717,17 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
                   Bayésien · Spectral), tels que calculés par le moteur
                 </p>
               </div>
-              <span className="text-[9px] font-mono px-2.5 py-1 bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 rounded-xl font-bold">
-                Consensus Synergique Active
+              <span className="text-[10px] font-mono px-2.5 py-1 bg-indigo-500/10 text-indigo-300 border border-indigo-500/20 rounded-md font-bold tabular-nums">
+                {activePrediction
+                  ? `Origine : ${
+                      activePrediction.sourceLabel ||
+                      (activePrediction.sourceModule
+                        ? PREDICTION_SOURCE_LABELS[activePrediction.sourceModule]
+                        : undefined) ||
+                      activePrediction.scenarioName ||
+                      "Oracle Base"
+                    }`
+                  : "Aucune prédiction active"}
               </span>
             </div>
 
@@ -802,45 +883,73 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
 
         {/* Right Side: Local Deterministic Decision Narrative Output */}
         <div className="lg:col-span-4 flex flex-col gap-6">
-          {/* DNA Balance Quick-Check */}
+          {/* DNA Balance Quick-Check (Base persistée vs Régulation Live EpiGenome-SQ) */}
           <div className="bg-slate-900 p-6 rounded-3xl border border-slate-800 shadow-xl space-y-4">
-            <h4 className="text-xs font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
-              <Compass size={14} className="text-indigo-500" /> Profil
-              d'Équilibre DNA
-            </h4>
+            <div className="flex items-center justify-between gap-2">
+              <h4 className="text-xs font-black text-slate-400 uppercase tracking-widest flex items-center gap-2">
+                <Compass size={14} className="text-indigo-500" /> Équilibre DNA
+              </h4>
+              <span className="text-[10px] font-mono tabular-nums text-emerald-400">
+                {epigenomeGuidance
+                  ? `γ_epi ${(epigenomeGuidance.applyFactor * 100).toFixed(1)}%`
+                  : epigenomeLoading
+                    ? "Calcul…"
+                    : "Base"}
+              </span>
+            </div>
 
-            <div className="h-44 w-full">
+            <div className="h-52 w-full">
               {radarData.length > 0 ? (
                 <ResponsiveContainer width="100%" height="100%">
                   <RadarChart
                     cx="50%"
                     cy="50%"
-                    outerRadius="80%"
+                    outerRadius="74%"
                     data={radarData}
                   >
                     <PolarGrid stroke="#334155" />
                     <PolarAngleAxis
                       dataKey="subject"
                       tick={{
-                        fill: "#64748b",
-                        fontSize: 7,
+                        fill: "#94a3b8",
+                        fontSize: 8,
                         fontWeight: "bold",
                       }}
                     />
                     <PolarRadiusAxis
                       angle={30}
-                      domain={[0, 100]}
+                      domain={[0, radarData[0]?.fullMark ?? 20]}
                       tick={false}
                       axisLine={false}
                     />
                     <Radar
-                      name="Poids DNA"
-                      dataKey="A"
+                      name="Base persistée (%)"
+                      dataKey="base"
                       stroke="#6366f1"
                       strokeWidth={1.5}
                       fill="#6366f1"
-                      fillOpacity={0.35}
+                      fillOpacity={0.22}
                     />
+                    {epigenomeGuidance && (
+                      <Radar
+                        name="EpiGenome-SQ Live (%)"
+                        dataKey="regulated"
+                        stroke="#10b981"
+                        strokeWidth={2}
+                        fill="#10b981"
+                        fillOpacity={0.25}
+                      />
+                    )}
+                    <Tooltip
+                      contentStyle={{
+                        backgroundColor: "#0f172a",
+                        borderColor: "#1e293b",
+                        borderRadius: "8px",
+                        fontSize: "11px",
+                        color: "#e2e8f0",
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: "10px" }} />
                   </RadarChart>
                 </ResponsiveContainer>
               ) : (
@@ -853,10 +962,10 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
             <div className="pt-2 border-t border-slate-800 space-y-1.5">
               <div className="flex justify-between items-center text-[10px] text-slate-500 font-bold uppercase">
                 <span title="Indice HHI normalisé du profil de poids : 0% = canaux équipondérés, 100% = un canal absorbe toute la masse.">
-                  Concentration du profil DNA
+                  Concentration (Base → Live)
                 </span>
                 <span
-                  className="tabular-nums font-black"
+                  className="font-mono tabular-nums font-black"
                   style={{
                     color: weightStats
                       ? `hsl(${(1 - weightStats.concentration) * 150} 75% 58%)`
@@ -864,17 +973,21 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
                   }}
                 >
                   {weightStats
-                    ? `${(weightStats.concentration * 100).toFixed(1)}%`
+                    ? `${(weightStats.concentration * 100).toFixed(1)}%${
+                        regulatedStats && epigenomeGuidance
+                          ? ` → ${(regulatedStats.concentration * 100).toFixed(1)}%`
+                          : ""
+                      }`
                     : "INDISPONIBLE"}
                 </span>
               </div>
               {weightStats && (
-                <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
                   <div
-                    className="h-full rounded-full transition-all duration-500"
+                    className="h-full transition-all duration-500"
                     style={{
-                      width: `${weightStats.concentration * 100}%`,
-                      backgroundColor: `hsl(${(1 - weightStats.concentration) * 150} 75% 55%)`,
+                      width: `${(regulatedStats ?? weightStats).concentration * 100}%`,
+                      backgroundColor: `hsl(${(1 - (regulatedStats ?? weightStats).concentration) * 150} 75% 55%)`,
                     }}
                   />
                 </div>
@@ -1062,22 +1175,257 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
         </div>
       </div>
 
+      {/* Gouvernance des 25 Canaux Actifs & Régulation Live EpiGenome-SQ */}
+      <section className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2 text-xs font-black text-white uppercase tracking-wider">
+              <Dna size={15} className="text-emerald-400" />
+              Gouvernance des {ACTIVE_ALGO_COUNT} Canaux Actifs &amp; Régulation Live EpiGenome-SQ
+            </div>
+            <p className="text-[11px] text-slate-400">
+              Comparaison exhaustive des poids persistés (ADN de base) et des poids régulés en inférence par EpiGenome-SQ sur « {drawName} ».
+            </p>
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={() => navigateToModule("Forensic", "dna")}
+              className="px-3 py-1.5 bg-slate-950 hover:bg-slate-800 text-slate-200 border border-slate-700 rounded-lg text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              Ouvrir Séquenceur ADN <ArrowUpRight size={13} className="text-emerald-400" />
+            </button>
+          </div>
+        </div>
+
+        {/* Bandeau Télémétrie Live EpiGenome-SQ */}
+        <div className="grid grid-cols-2 lg:grid-cols-5 border border-slate-800 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-800 bg-slate-950/60">
+          <div className="p-3.5 space-y-0.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Canaux actifs
+            </div>
+            <div className="text-sm font-mono tabular-nums font-bold text-white">
+              {channelGovernance.activeChannelsCount} / {channelGovernance.totalChannelsCount}
+              {!hasMachine && (
+                <span className="ml-1.5 text-[10px] text-amber-400 font-normal">
+                  · Machine 0%
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="p-3.5 space-y-0.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Facteur γ_epi
+            </div>
+            <div className="text-sm font-mono tabular-nums font-bold text-emerald-400">
+              {epigenomeGuidance
+                ? `${(epigenomeGuidance.applyFactor * 100).toFixed(2)}%`
+                : epigenomeLoading
+                  ? "Calcul…"
+                  : "0.00% (≥5 tirages requis)"}
+            </div>
+          </div>
+
+          <div className="p-3.5 space-y-0.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Écart max base vs live
+            </div>
+            <div className="text-sm font-mono tabular-nums font-bold text-cyan-400">
+              ±{channelGovernance.maxAbsDeltaPct.toFixed(2)} pts
+            </div>
+          </div>
+
+          <div className="p-3.5 space-y-0.5">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Preuves par gène
+            </div>
+            <div className="text-xs font-mono tabular-nums text-slate-200 pt-0.5">
+              {epigenomeGuidance?.summary.geneProofOverview ? (
+                <>
+                  <span className="text-emerald-400">
+                    ● {epigenomeGuidance.summary.geneProofOverview.validatedWyCount} WY
+                  </span>
+                  {" · "}
+                  <span className="text-cyan-400">
+                    ◆ {epigenomeGuidance.summary.geneProofOverview.emergingFdrCount} FDR
+                  </span>
+                  {" · "}
+                  <span className="text-amber-400">
+                    ▲ {epigenomeGuidance.summary.geneProofOverview.flaggedGenesCount}
+                  </span>
+                </>
+              ) : (
+                <span className="text-slate-500">Indisponible</span>
+              )}
+            </div>
+          </div>
+
+          <div className="p-3.5 space-y-0.5 col-span-2 lg:col-span-1">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+              Signature &amp; Santé
+            </div>
+            <div className="text-xs font-mono tabular-nums text-slate-200 truncate pt-0.5">
+              {epigenomeGuidance
+                ? `${epigenomeGuidance.summary.sequenceSignature} · ${epigenomeGuidance.summary.overallHealthScore}/100`
+                : "Aucune séquence active"}
+            </div>
+          </div>
+        </div>
+
+        {/* Filtres de vue des canaux */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-lg border border-slate-800 text-[11px] font-bold">
+            {(
+              [
+                { id: "ALL", label: `Tous (${channelGovernance.rows.length})` },
+                { id: "MODULATED", label: "Régulés (Δ ≠ 0)" },
+                { id: "PROVEN", label: "Prouvés (WY / FDR)" },
+                { id: "FLAGGED", label: "Alertes & Verrouillés" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setChannelFilter(tab.id)}
+                className={`px-2.5 py-1 rounded-md transition-colors cursor-pointer ${
+                  channelFilter === tab.id
+                    ? "bg-indigo-600 text-white"
+                    : "text-slate-400 hover:text-slate-200"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          {epigenomeGuidance && (
+            <div className="text-[11px] font-mono tabular-nums text-slate-400">
+              Cohérence épistasique {epigenomeGuidance.summary.epistaticCoherenceScore}% · Vigilance dérive {epigenomeGuidance.epigenomeDriftConfidencePct.toFixed(1)}%
+            </div>
+          )}
+        </div>
+
+        {/* Table exhaustive des 25 canaux */}
+        <div className="overflow-x-auto border border-slate-800 rounded-xl">
+          <table className="w-full text-left text-[11px] font-mono">
+            <thead className="bg-slate-950 border-b border-slate-800 text-[10px] uppercase text-slate-400">
+              <tr>
+                <th className="py-2.5 px-3">#</th>
+                <th className="py-2.5 px-3">Canal ({ACTIVE_ALGO_COUNT})</th>
+                <th className="py-2.5 px-3 text-right">Base persistée</th>
+                <th className="py-2.5 px-3 text-right">EpiGenome Live</th>
+                <th className="py-2.5 px-3 text-right">Δ Régulation</th>
+                <th className="py-2.5 px-3 text-right">Crédibilité EB</th>
+                <th className="py-2.5 px-3">Preuve gène</th>
+                <th className="py-2.5 px-3 text-right">Intégrité</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {filteredChannels.length === 0 ? (
+                <tr>
+                  <td
+                    colSpan={8}
+                    className="py-6 px-3 text-center text-slate-500 font-sans"
+                  >
+                    Aucun canal ne correspond au filtre sélectionné.
+                  </td>
+                </tr>
+              ) : (
+                filteredChannels.map((row) => {
+                  const proofMeta = row.proofStatus
+                    ? PROOF_META[row.proofStatus]
+                    : null;
+                  const integrityMeta = row.integrityStatus
+                    ? INTEGRITY_META[row.integrityStatus]
+                    : null;
+                  const deltaClass =
+                    row.deltaPct > 0.01
+                      ? "text-emerald-400"
+                      : row.deltaPct < -0.01
+                        ? "text-amber-400"
+                        : "text-slate-500";
+                  return (
+                    <tr
+                      key={row.key}
+                      className="hover:bg-slate-800/30 transition-colors"
+                    >
+                      <td className="py-2 px-3 tabular-nums text-slate-500">
+                        {row.rank}
+                      </td>
+                      <td className="py-2 px-3 font-sans">
+                        <div className="flex items-center gap-2">
+                          <span className="font-semibold text-slate-200">
+                            {row.label}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-500">
+                            {row.key}
+                          </span>
+                        </div>
+                        {row.lockReason && (
+                          <div className="text-[10px] text-amber-400">
+                            {row.lockReason}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-right tabular-nums text-slate-300">
+                        {row.baseWeightPct.toFixed(2)}%
+                      </td>
+                      <td className="py-2 px-3 text-right tabular-nums font-bold text-white">
+                        {row.regulatedWeightPct.toFixed(2)}%
+                      </td>
+                      <td className={`py-2 px-3 text-right tabular-nums ${deltaClass}`}>
+                        {row.deltaPct > 0 ? `+${row.deltaPct.toFixed(2)}%` : `${row.deltaPct.toFixed(2)}%`}
+                      </td>
+                      <td className="py-2 px-3 text-right tabular-nums text-slate-300">
+                        {row.ebCredPct !== null ? `${row.ebCredPct.toFixed(1)}%` : "—"}
+                      </td>
+                      <td className="py-2 px-3 font-sans">
+                        {proofMeta ? (
+                          <span className={proofMeta.toneClass}>
+                            {proofMeta.glyph} {proofMeta.label}
+                            {row.aucMean !== null ? (
+                              <span className="ml-1.5 font-mono tabular-nums text-slate-500">
+                                (AUC {row.aucMean.toFixed(2)})
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">—</span>
+                        )}
+                      </td>
+                      <td className="py-2 px-3 text-right font-sans">
+                        {integrityMeta ? (
+                          <span className={integrityMeta.toneClass}>
+                            {integrityMeta.glyph} {integrityMeta.label}
+                          </span>
+                        ) : (
+                          <span className="text-slate-500">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Micro-insights Footnote */}
-      <div className="bg-slate-100/30 dark:bg-slate-950/30 p-4 rounded-2xl border border-slate-100 dark:border-slate-900 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-slate-100/30 dark:bg-slate-950/30 p-4 rounded-2xl border border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4">
         <div className="flex items-center gap-2 text-slate-500">
           <Calendar size={14} />
           <span className="text-[10px] font-bold uppercase">
             Tirage sous analyse : {drawName}
           </span>
         </div>
-        <div className="flex items-center gap-4 text-xs">
-          <span className="text-[10px] text-slate-400 font-bold flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-indigo-500 inline-block"></span>{" "}
-            Équilibre Optimal
+        <div className="flex items-center gap-4 text-[10px] font-mono text-slate-400">
+          <span>
+            <span className="text-indigo-400">●</span> Base ADN persistée
           </span>
-          <span className="text-[10px] text-slate-400 font-bold flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500 inline-block"></span>{" "}
-            Posture Sécurisée
+          <span>
+            <span className="text-emerald-400">◆</span> Régulation EpiGenome-SQ Live
           </span>
         </div>
       </div>

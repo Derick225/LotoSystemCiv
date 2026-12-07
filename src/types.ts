@@ -96,8 +96,34 @@ export interface ConformalRuptureMeta {
   decadeCoverageCount: number;
 }
 
+export type PredictionSourceModule =
+  | "nexus_auto"
+  | "oracle_base"
+  | "ia_hybride"
+  | "meta_platinum"
+  | "orchestration"
+  | "combinations"
+  | "clustering"
+  | "what_if"
+  | "scenario_adopted"
+  | "manual";
+
+export interface AppliedInferenceConfig {
+  temporalDepth: number;
+  isForensicOptimized: boolean;
+  useSpatioTemporalHawkes: boolean;
+  adversarialMode: boolean;
+  forcedOutsiderCount: number | null;
+  useCloudEngine: boolean;
+  skipTraining?: boolean;
+  predictionStrategy?: PredictionStrategy;
+}
+
 export interface Prediction {
   drawName?: string;
+  sourceModule?: PredictionSourceModule;
+  sourceLabel?: string;
+  appliedInferenceConfig?: AppliedInferenceConfig;
   suggestedNumbers: number[];
   candidates: number[];
   marginalRuptureVectors?: MarginalRuptureVector[];

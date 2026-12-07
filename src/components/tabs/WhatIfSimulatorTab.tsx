@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from "react";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
 import { generateMasterPrediction } from "../../services/prediction/predictionFacade";
+import { toEngineOutsiderQuota } from "../../services/prediction/engineConfig";
 import { Prediction, AlgoWeights } from "../../types";
 import { AlgoKey } from "../../shared/prediction.types";
 import {
@@ -37,7 +38,13 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
 }) => {
   const history = useNexusStore((state) => state.history);
   const { weights: globalWeights, labels: LABELS } = useAlgorithmSync();
-  const temporalDepth = useNexusStore((state) => state.temporalDepth);
+  const {
+    temporalDepth,
+    isForensicOptimized,
+    useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
+  } = useUnifiedEngineConfig();
 
   const [customWeights, setCustomWeights] =
     useState<AlgoWeights>(globalWeights);
@@ -110,6 +117,12 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
           undefined,
           undefined,
           true,
+          adversarialMode,
+          toEngineOutsiderQuota(forcedOutsiderCount),
+          isForensicOptimized,
+          undefined,
+          undefined,
+          useSpatioTemporalHawkes,
         );
         if (isMounted) {
           setBasePrediction(base);
@@ -123,7 +136,7 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
     return () => {
       isMounted = false;
     };
-  }, [drawName, history, temporalDepth, globalWeights]);
+  }, [drawName, history, temporalDepth, isForensicOptimized, useSpatioTemporalHawkes, adversarialMode, forcedOutsiderCount, globalWeights]);
 
   // Function to evaluate grid scores for arbitrary weights based on a specific history slice
   const evalGridScoresForHistory = useCallback(
@@ -192,6 +205,12 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
           undefined,
           undefined,
           true,
+          adversarialMode,
+          toEngineOutsiderQuota(forcedOutsiderCount),
+          isForensicOptimized,
+          undefined,
+          undefined,
+          useSpatioTemporalHawkes,
         );
         setSimPrediction(pred);
 
@@ -258,6 +277,10 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({
       drawName,
       history,
       temporalDepth,
+      isForensicOptimized,
+      useSpatioTemporalHawkes,
+      adversarialMode,
+      forcedOutsiderCount,
       evalGridScores,
       LABELS,
       basePrediction,

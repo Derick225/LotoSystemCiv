@@ -1,6 +1,6 @@
 import { get, set, del, keys as idbKeys, clear } from "idb-keyval";
 import { getCanonicalDrawHistoryHash } from "../../utils/mathUtils";
-import { getDrawNetworkId } from "../../config/networks";
+import { getDrawNetworkId, normalizeDrawName } from "../../config/networks";
 import { logger } from "../../utils/logger";
 
 /**
@@ -277,6 +277,77 @@ class CacheService {
         );
       }
     }
+  }
+
+  /**
+   * Invalidation ciblée de tous les caches dépendant des poids d'un tirage donné
+   * (prédictions, EpiGenome-SQ live/épistasie, backtests, simulations, entraînements).
+   * Préserve strictement les historiques bruts (`nexus_history_*`) et les matrices inter-tirages (`nexus_interdraw_*`).
+   */
+  public async invalidateDrawWeightCaches(drawName: string): Promise<number> {
+    const rawTrimmed = (drawName || "").trim();
+    if (!rawTrimmed) return 0;
+
+    const normLower = normalizeDrawName(rawTrimmed).toLowerCase();
+    const rawLower = rawTrimmed.toLowerCase();
+    const underscoreLower = rawLower.replace(/[\s-]+/g, "_");
+    const normUnderscoreLower = normLower.replace(/[\s-]+/g, "_");
+
+    const WEIGHT_DEPENDENT_PREFIXES = [
+      "nexus_prediction_",
+      "nexus_epigenome_live_",
+      "nexus_epigenome_epistasis_",
+      "nexus_neural_dna_",
+      "nexus_loop_simulation_",
+      "nexus_dna_audit_",
+      "nexus_backtest_",
+      "nexus_master_pred_",
+    ];
+
+    const matchesDrawWeightKey = (key: string): boolean => {
+      const matchedPrefix = WEIGHT_DEPENDENT_PREFIXES.find((p) => key.startsWith(p));
+      if (!matchedPrefix) return false;
+      const suffixLower = key.slice(matchedPrefix.length).toLowerCase();
+      return (
+        suffixLower.startsWith(`${rawLower}_`) ||
+        suffixLower === rawLower ||
+        suffixLower.startsWith(`${normLower}_`) ||
+        suffixLower === normLower ||
+        suffixLower.startsWith(`${underscoreLower}_`) ||
+        suffixLower.startsWith(`${normUnderscoreLower}_`) ||
+        suffixLower.includes(`_${normLower}_`) ||
+        suffixLower.includes(`_${rawLower}_`)
+      );
+    };
+
+    let purgedCount = 0;
+    for (const key of Array.from(this.memoryCache.keys())) {
+      if (matchesDrawWeightKey(key)) {
+        this.memoryCache.delete(key);
+        purgedCount++;
+      }
+    }
+
+    if (CACHE_FLAGS.ENABLE_IDB) {
+      try {
+        const allKeys = await idbKeys();
+        const keysToDelete = allKeys.filter(
+          (k) => typeof k === "string" && matchesDrawWeightKey(k),
+        ) as string[];
+        if (keysToDelete.length > 0) {
+          const { delMany } = await import("idb-keyval");
+          await delMany(keysToDelete);
+          purgedCount += keysToDelete.length;
+        }
+      } catch (e) {
+        logger.warn(
+          { drawName, error: e instanceof Error ? e.message : String(e) },
+          "[CacheService] Targeted draw weight cache invalidation failed",
+        );
+      }
+    }
+
+    return purgedCount;
   }
 
   /**

@@ -1,18 +1,22 @@
 import { AlgoWeights, DrawResult } from '../../types';
 import { AlgoKey } from '../../shared/prediction.types';
-import { normalizeWeights, getDefaultWeights, getAlgoWeights, saveAlgoWeights } from './weightsManager';
+import {
+  normalizeWeights,
+  getAlgoWeights,
+  saveAlgoWeights,
+  sanitizeWeightsForDraw,
+} from './weightsManager';
 import {
   recordModelDnaVersion,
   ModelDnaOrigin,
   ModelDnaRecord,
   ModelDnaSequenceProfile,
-  extractSpecializations,
   extractOrderedGenesFromWeights,
-  computeModelDnaFingerprint,
 } from './modelDnaKnowledgeBase';
 import { computeDrawCriticalThreshold } from './dnaAuditService';
 import { updateWeightsWithKalmanFilter } from './kalmanWeightsFilter';
-import { logger } from '../../utils/logger';
+import { globalCache } from '../cache/CacheService';
+import { notifyWeightSyncHandlers } from './weightSyncBridge';
 import { drawHasMachineNumbers } from '../../constants';
 import { parseStrictTimestampMs } from '../../utils/dateUtils';
 
@@ -57,6 +61,7 @@ export interface OptimizationResponse {
   wasDamped: boolean;
   dampingFactor: number;
   fingerprint: string;
+  invalidatedCacheCount: number;
   message: string;
 }
 
@@ -84,14 +89,17 @@ export function calculateWeightDriftMetrics(
 }
 
 /**
- * PASSERELLE D'OPTIMISATION CENTRALISÉE (Unified Optimization Gateway)
- * 
+ * SERVICE TRANSACTIONNEL UNIQUE DES POIDS (Unified Weight Transaction Gateway)
+ *
  * Garantit que TOUTE modification des poids algorithmiques (training, bayésien,
- * neuro-darwinisme, autopsie fermée ou tuning expert) :
- * 1. Est normalisée continûment.
- * 2. Vérifie et régule le seuil critique de dérive (tau) pour préserver la stabilité du gradient.
- * 3. Enregistre une version horodatée et signée dans la base de connaissances ADN (modelDnaKnowledgeBase).
- * 4. Propage instantanément la nouvelle signature aux composants, au store Nexus et aux moniteurs de surveillance.
+ * neuro-darwinisme, autopsie fermée, rollback ADN, ou calibration manuelle)
+ * exécute atomiquement dans le même mouvement :
+ * 1. Sanitisation canonique (25 canaux actifs + canaux retirés = 0 + règle Fortune Thursday).
+ * 2. Normalisation L1 continue & contrôle continu de dérive critique (τ).
+ * 3. Persistance unique (`saveAlgoWeights` sans double événement).
+ * 4. Archivage causal dans `ModelDnaKnowledgeBase` (avec rollback en cas d'erreur).
+ * 5. Invalidation ciblée des caches dépendants des poids du tirage (`globalCache`).
+ * 6. Synchronisation directe du store Zustand (`weightSyncBridge`) et événement canonique unique.
  */
 export async function applyOptimizedWeights(
   request: OptimizationRequest
@@ -110,20 +118,12 @@ export async function applyOptimizedWeights(
 
   const hasMachine = drawHasMachineNumbers(drawName, history);
 
-  // 1. Normalisation continue des poids cibles (exclusion automatique Transfert Machine si tirage sans machine)
-  const sanitizedTargetRaw: AlgoWeights = { ...rawTargetWeights };
-  if (!hasMachine) {
-    sanitizedTargetRaw[AlgoKey.MACHINE_TRANSFER] = 0;
-  }
-  const targetNormalized = normalizeWeights(sanitizedTargetRaw);
+  // 1. Sanitisation canonique & normalisation L1 des poids cibles
+  const targetNormalized = sanitizeWeightsForDraw(drawName, rawTargetWeights, history);
 
-  // 2. Récupération des poids courants
+  // 2. Récupération et sanitisation des poids courants
   const currentWeights = await getAlgoWeights(drawName);
-  const sanitizedCurrentRaw: AlgoWeights = { ...currentWeights };
-  if (!hasMachine) {
-    sanitizedCurrentRaw[AlgoKey.MACHINE_TRANSFER] = 0;
-  }
-  const normalizedCurrent = normalizeWeights(sanitizedCurrentRaw);
+  const normalizedCurrent = sanitizeWeightsForDraw(drawName, currentWeights, history);
 
   // 3. Calcul du seuil critique statistique continu (Zéro nombre magique)
   const algoCount = Object.keys(targetNormalized).length;
@@ -143,9 +143,7 @@ export async function applyOptimizedWeights(
       predictionError: performance.brierScore ?? performance.topologicalLoss,
       empiricalVariance: varianceVal,
     });
-    const kSanitized = { ...kalmanRes.updatedWeights };
-    if (!hasMachine) kSanitized[AlgoKey.MACHINE_TRANSFER] = 0;
-    candidateWeights = normalizeWeights(kSanitized);
+    candidateWeights = sanitizeWeightsForDraw(drawName, kalmanRes.updatedWeights, history);
   }
 
   // 4.b Régulation par amortissement continu si dérive critique non explicitement autorisée
@@ -172,9 +170,9 @@ export async function applyOptimizedWeights(
       const tgt = (candidateWeights as any)[key] ?? 0;
       dampedRecord[key] = cur + dampingFactor * (tgt - cur);
     }
-    appliedWeights = normalizeWeights(dampedRecord as AlgoWeights);
+    appliedWeights = sanitizeWeightsForDraw(drawName, dampedRecord as AlgoWeights, history);
   } else if (!hasMachine && appliedWeights[AlgoKey.MACHINE_TRANSFER] !== 0) {
-    appliedWeights = normalizeWeights({ ...appliedWeights, [AlgoKey.MACHINE_TRANSFER]: 0 });
+    appliedWeights = sanitizeWeightsForDraw(drawName, appliedWeights, history);
   }
 
   // 5. Persistance atomique (Poids + Base de connaissances ADN) avec restauration transactionnelle en cas d'erreur
@@ -201,7 +199,7 @@ export async function applyOptimizedWeights(
 
   // RÈGLE D'OR AUDIT : Une autopsie rétroactive (as-of / antidatée) ne doit JAMAIS écraser les poids de production en vigueur !
   if (!isRetroactive) {
-    await saveAlgoWeights(drawName, appliedWeights);
+    await saveAlgoWeights(drawName, appliedWeights, { skipEvent: true });
   }
 
   const effectiveSequenceProfile: ModelDnaSequenceProfile | undefined = request.sequenceProfile
@@ -242,25 +240,43 @@ export async function applyOptimizedWeights(
   } catch (dnaErr) {
     // Rollback atomique des poids en cas d'échec de l'archivage ADN (seulement si poids actifs modifiés)
     if (!isRetroactive) {
-      await saveAlgoWeights(drawName, normalizedCurrent).catch(() => {});
+      await saveAlgoWeights(drawName, normalizedCurrent, { skipEvent: true }).catch(() => {});
     }
     throw dnaErr;
   }
 
-  // 6. Déclenchement des événements réactifs universels (sans couplage direct au store)
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent('OPTIMIZED_WEIGHTS_APPLIED', {
-        detail: {
-          drawName,
-          appliedWeights,
-          dnaRecord,
-          origin,
-          wasDamped,
-          dampingFactor,
-        },
-      })
-    );
+  // 6. Invalidation ciblée du cache dépendant des poids pour ce tirage
+  let invalidatedCacheCount = 0;
+  if (!isRetroactive) {
+    invalidatedCacheCount = await globalCache.invalidateDrawWeightCaches(drawName);
+  }
+
+  // 7. Synchronisation directe du store Zustand et diffusion événementielle unique
+  if (!isRetroactive) {
+    notifyWeightSyncHandlers({
+      drawName,
+      appliedWeights,
+      isRetroactive: false,
+      origin,
+      fingerprint: dnaRecord.dnaFingerprint,
+    });
+
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('OPTIMIZED_WEIGHTS_APPLIED', {
+          detail: {
+            drawName,
+            appliedWeights,
+            dnaRecord,
+            origin,
+            wasDamped,
+            dampingFactor,
+            isRetroactive: false,
+            invalidatedCacheCount,
+          },
+        })
+      );
+    }
   }
 
   return {
@@ -274,8 +290,14 @@ export async function applyOptimizedWeights(
     wasDamped,
     dampingFactor,
     fingerprint: dnaRecord.dnaFingerprint,
+    invalidatedCacheCount,
     message: wasDamped
       ? `Poids appliqués avec amortissement continu de sécurité (Δ=${(maxDelta * 100).toFixed(1)}% > ${(criticalThreshold * 100).toFixed(1)}%)`
       : `Poids optimisés appliqués avec succès (Empreinte ADN : ${dnaRecord.dnaFingerprint})`,
   };
 }
+
+/** Alias explicite du service transactionnel unifié des poids. */
+export const commitWeightTransaction = applyOptimizedWeights;
+export type WeightTransactionRequest = OptimizationRequest;
+export type WeightTransactionResponse = OptimizationResponse;
