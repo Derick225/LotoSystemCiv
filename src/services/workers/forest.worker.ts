@@ -205,15 +205,26 @@ function predict(node: TreeNode, row: number[]): number {
   return (1.0 - p) * predict(node.left, row) + p * predict(node.right, row);
 }
 
+function countTreeNodes(tree?: TreeNode): number {
+  if (!tree) return 0;
+  if (tree.value !== undefined) return 1;
+  return 1 + countTreeNodes(tree.left) + countTreeNodes(tree.right);
+}
+
 /**
  * Cost-Complexity Pruning (Alpha Pruning OOB) basé sur la variance résiduelle
  */
-function pruneTreeWithOOB(tree: TreeNode, oobSet: Example[]): TreeNode {
-  if (tree.value !== undefined || !tree.left || !tree.right || oobSet.length === 0) return tree;
+function pruneTreeWithOOB(tree: TreeNode, oobSet: Example[]): { tree: TreeNode; prunedCount: number } {
+  if (tree.value !== undefined || !tree.left || !tree.right || oobSet.length === 0) {
+    return { tree, prunedCount: 0 };
+  }
 
   // Prune children first
-  tree.left = pruneTreeWithOOB(tree.left, oobSet);
-  tree.right = pruneTreeWithOOB(tree.right, oobSet);
+  const leftRes = pruneTreeWithOOB(tree.left, oobSet);
+  const rightRes = pruneTreeWithOOB(tree.right, oobSet);
+  tree.left = leftRes.tree;
+  tree.right = rightRes.tree;
+  const childPruned = leftRes.prunedCount + rightRes.prunedCount;
 
   // Evaluate error of full subtree vs terminal node
   let fullErr = 0;
@@ -235,11 +246,12 @@ function pruneTreeWithOOB(tree: TreeNode, oobSet: Example[]): TreeNode {
   // Cost-complexity parameter calculé continûment selon l'écart résiduel
   const alpha = 1.0 / Math.max(10, oobSet.length);
   if (collapsedErr - fullErr <= alpha * oobSet.length) {
-    // Prune: collapse to terminal leaf node
-    return { value: termValue, depth: tree.depth };
+    // Prune: collapse to terminal leaf node and record collapsed subtree nodes
+    const collapsedNodes = Math.max(1, countTreeNodes(tree) - 1);
+    return { tree: { value: termValue, depth: tree.depth }, prunedCount: childPruned + collapsedNodes };
   }
 
-  return tree;
+  return { tree, prunedCount: childPruned };
 }
 
 ctx.onmessage = (e) => {
@@ -247,9 +259,11 @@ ctx.onmessage = (e) => {
   if (e.data.featuresBuffer && e.data.labelsBuffer) {
     const rawFeatures = unpackMatrix(e.data.featuresBuffer, e.data.rows, e.data.cols);
     const rawLabels = unpackArray(e.data.labelsBuffer);
+    const rawWeights = e.data.weightsBuffer ? unpackArray(e.data.weightsBuffer) : [];
     dataset = rawFeatures.map((feat, idx) => ({
       features: feat,
-      label: (rawLabels[idx] || 0) as 0 | 1
+      label: (rawLabels[idx] || 0) as 0 | 1,
+      weight: rawWeights[idx] !== undefined && Number.isFinite(rawWeights[idx]) ? rawWeights[idx] : 1.0,
     }));
   }
 
@@ -269,6 +283,8 @@ ctx.onmessage = (e) => {
   const nFeatures = Math.max(1, Math.floor(Math.sqrt(totalFeatures)));
 
   const forest: TreeNode[] = [];
+  let totalPrunedNodes = 0;
+  let totalNodesCount = 0;
 
   // Bagging + OOB Pruning (Bootstrap ratio = 1 - 1/e ~ 0.632)
   const bootstrapRatio = 1.0 - 1.0 / Math.E;
@@ -296,7 +312,10 @@ ctx.onmessage = (e) => {
         groups: rootSplit.groups
       };
       splitNode(prng, root, maxDepth, minSize, nFeatures, 1);
-      root = pruneTreeWithOOB(root, oobSet);
+      const prunedRes = pruneTreeWithOOB(root, oobSet);
+      root = prunedRes.tree;
+      totalPrunedNodes += prunedRes.prunedCount;
+      totalNodesCount += countTreeNodes(root);
       forest.push(root);
     }
   }
@@ -364,7 +383,13 @@ ctx.onmessage = (e) => {
   ctx.postMessage({
     type: 'result',
     votes: finalVotes,
-    primaryTree: forest[0] || null
+    primaryTree: forest[0] || null,
+    forestMeta: {
+      treesBuiltCount: forest.length,
+      prunedNodesCount: totalPrunedNodes,
+      totalNodesCount,
+      maxTreeDepth: maxDepth,
+    },
   });
 };
 

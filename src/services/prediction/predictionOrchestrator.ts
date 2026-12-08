@@ -37,6 +37,7 @@ import {
   type LiveEpigenomeGuidance,
 } from './epigenomeLiveAdapter';
 import { getModelDnaHistory, type ModelDnaRecord } from './modelDnaKnowledgeBase';
+import { computePatternConvergenceSignal } from './patternDiscoveryService';
 
 const TICKET_SIZE = 5;
 
@@ -400,6 +401,29 @@ export const rescoreWithAdjustments = (
     oracleDriftMap: Record<string, number>;
   }
 ): { rescored: ScoredNumber[]; enhancedMetrics: EnhancedMetrics } => {
+  const boundedHistory = context.history.slice(0, context.validTemporalDepth);
+  const mergedModifiers: Record<number, Partial<Record<string, number>>> = {};
+  for (const [k, v] of Object.entries(forensicAdjustments.dynamicWeightModifiers || {})) {
+    mergedModifiers[Number(k)] = { ...(v || {}) };
+  }
+
+  // Signal multi-cycles Stouffer (rétracté par crédibilité EB FDR -> neutre 0 sous bruit pur)
+  const patternSignal = computePatternConvergenceSignal(context.drawName, boundedHistory);
+  if (patternSignal.maxCredibility > 0) {
+    const channelNorm = Math.max(1, Object.keys(AlgoKey).length);
+    for (let n = 1; n <= 90; n++) {
+      const mod = patternSignal.modifiersByBall[n] || 0;
+      if (mod !== 0) {
+        if (!mergedModifiers[n]) mergedModifiers[n] = {};
+        const delta = mod / Math.sqrt(channelNorm);
+        mergedModifiers[n][AlgoKey.SEQUENCE_PATTERN] =
+          (mergedModifiers[n][AlgoKey.SEQUENCE_PATTERN] || 0) + delta;
+        mergedModifiers[n][AlgoKey.AFFINITY] =
+          (mergedModifiers[n][AlgoKey.AFFINITY] || 0) + delta;
+      }
+    }
+  }
+
   const enhancedMetrics: EnhancedMetrics = {
     ...advancedMetrics,
     proximityDiagnostic: forensicAdjustments.proximityScores,
@@ -409,7 +433,7 @@ export const rescoreWithAdjustments = (
     entropyRegime: {},
     anomalyDetection: (advancedMetrics.anomaly as Record<number, number> | undefined) || {},
     symbioticContext: context.symbioticContext,
-    dynamicWeightModifiers: forensicAdjustments.dynamicWeightModifiers,
+    dynamicWeightModifiers: mergedModifiers,
     epigenomeContext:
       advancedMetrics.epigenomeContext ?? context.epigenomeGuidance?.scoringContext ?? null,
   };
@@ -418,7 +442,7 @@ export const rescoreWithAdjustments = (
     features,
     weights,
     enhancedMetrics,
-    context.history.slice(0, context.validTemporalDepth),
+    boundedHistory,
     0.90,
     context.drawName
   );

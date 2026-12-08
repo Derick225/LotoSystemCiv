@@ -268,5 +268,24 @@ describe('CADRE DES RELATIONS INTER-TIRAGES SELON AGENTS.md : 2 RÉSEAUX ÉTANCH
       expect(vector[81]).toBeGreaterThan(vector[53]); // Transition Markov observée
       expect(vector[84]).toBeGreaterThan(vector[54]); // Transition Markov observée
     });
+
+    it('rejette strictement un historique prédécesseur issu du réseau opposé (zéro pollution inter-réseaux)', () => {
+      const targetHistory = [
+        { id: 'fortune-1', date: '2026-03-01', drawName: 'Fortune', gagnants: [7, 70, 81, 84, 83], machine: [] },
+        { id: 'fortune-2', date: '2026-02-22', drawName: 'Fortune', gagnants: [7, 70, 81, 84, 83], machine: [] }
+      ];
+
+      const crossNetworkHistory = [
+        { id: 'national-1', date: '2026-02-28', drawName: 'National', gagnants: [7, 14, 21, 28, 35], machine: [] },
+        { id: 'national-2', date: '2026-02-21', drawName: 'National', gagnants: [7, 14, 21, 28, 35], machine: [] }
+      ];
+
+      const vector = calculateInterDrawVector(targetHistory, 'Fortune', crossNetworkHistory);
+      expect(vector.length).toBe(91);
+      // Doit rester strictement neutre (5/90)
+      expect(vector[7]).toBeCloseTo(5 / 90, 5);
+      expect(vector[70]).toBeCloseTo(5 / 90, 5);
+      expect(vector[51]).toBeCloseTo(5 / 90, 5);
+    });
   });
 });

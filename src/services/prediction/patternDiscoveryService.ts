@@ -1,4 +1,5 @@
 import { DrawResult } from '../../types';
+import { drawHasMachineNumbers } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { benjaminiHochberg } from '../../utils/mathUtils';
 import { LOTTERY_CONSTANTS } from '../lotteryService';
@@ -68,10 +69,6 @@ export type CandidateSelectionRole =
   | 'TRANSITION_CIBLE'
   | 'RESONANCE_CYCLIQUE';
 
-/**
- * Décomposition des 5 canaux de preuve statistique standardisés (sans unité, N(0, 1) sous H0)
- * combinés par la méthode de Stouffer pour chaque boule candidate des motifs répétitifs.
- */
 export interface StoufferPatternChannelBreakdown {
   /** Z-score combiné des motifs amorcés (paires/triplets) pointant vers la boule */
   zPrimed: number;
@@ -83,9 +80,29 @@ export interface StoufferPatternChannelBreakdown {
   zPhase: number;
   /** Z-score de synergie simultanée intra-tirage avec les boules du cycle actif */
   zSynergy: number;
+  /** Z-score conditionnel Machine -> Gagnants (uniquement si le tirage possède des boules Machine) */
+  zMachine?: number;
   /** Nombre de canaux actifs contribuant au dénominateur √k de Stouffer */
   activeChannels: number;
 }
+
+export interface StoufferChannelWeights {
+  primed: number;
+  transition: number;
+  periodic: number;
+  phase: number;
+  synergy: number;
+  machine: number;
+}
+
+export const DEFAULT_STOUFFER_CHANNEL_WEIGHTS: StoufferChannelWeights = {
+  primed: 1,
+  transition: 1,
+  periodic: 1,
+  phase: 1,
+  synergy: 1,
+  machine: 1,
+};
 
 export interface PatternCandidateSelection {
   number: number;
@@ -95,7 +112,7 @@ export interface PatternCandidateSelection {
   stoufferZScore?: number;
   /** p-value unilatérale supérieure P(Z ≥ Z_Stouffer) sous H0 */
   stoufferPValue?: number;
-  /** Détail des 5 Z-scores homogènes par canal */
+  /** Détail des Z-scores homogènes par canal */
   channelZScores?: StoufferPatternChannelBreakdown;
   primedMotifsCount: number;       // Active primed pairs/triplets pointing to this ball
   transitionDriversCount: number;  // Active cross-cycle transitions pointing to this ball
@@ -106,6 +123,10 @@ export interface PatternCandidateSelection {
   supportingPatterns: string[];    // Human-readable labels of top supporting motifs
   selectionRole: CandidateSelectionRole;
   reasoningSummary: string;
+  /** Écart exact en tirages depuis la dernière apparition (0 = sorti au dernier tirage) */
+  recencyGap?: number;
+  /** Vrai si la boule est sortie exactement lors du dernier tirage */
+  lastDrawHit?: boolean;
 }
 
 export interface PatternSynthesizedSelection {
@@ -122,6 +143,10 @@ export interface PatternSynthesizedSelection {
   ticketPValue?: number;
   /** Méthode d'agrégation homogène utilisée */
   scoringMethod?: 'STOUFFER_Z';
+  /** Poids de canaux Stouffer effectivement appliqués */
+  channelWeights?: StoufferChannelWeights;
+  /** Crédibilité Empirical-Bayes maximale des motifs couverts par le ticket */
+  ebMaxCredibility?: number;
   selectionRationale: string[];
 }
 
@@ -142,6 +167,12 @@ export interface CycleAnalysisSummary {
   candidateRankings?: PatternCandidateSelection[];
   recommendedSelection?: PatternSynthesizedSelection;
   overallCycleEntropy: number | null;
+  lastDrawNumbers?: number[];
+  drawsSinceLastSeenByBall?: Record<number, number>;
+  hasMachineChannel?: boolean;
+  shiftedActiveNumbers?: number[];
+  validatedFdrCount?: number;
+  channelWeightsUsed?: StoufferChannelWeights;
 }
 
 export interface PatternDiscoveryOptions {
@@ -149,6 +180,81 @@ export interface PatternDiscoveryOptions {
   minSupportCycles?: number;      // min cycles with occurrences
   maxPatternsPerCategory?: number;// limit results
   includeTransitions?: boolean;   // analyze cross-cycle A -> B
+  channelWeights?: Partial<StoufferChannelWeights>;
+}
+
+export interface MultiScaleResolutionSnapshot {
+  cycleLength: number;
+  totalCycles: number;
+  activeCycleDrawsCount: number;
+  overallCycleEntropy: number | null;
+  primedCount: number;
+  validatedFdrCount: number;
+  ticketStoufferZScore: number;
+  selectionConfidence: number;
+  optimalFive: number[];
+  reserveNumbers: number[];
+  scaleObjective: number;
+}
+
+export interface MultiScalePatternAnalysis {
+  drawName: string;
+  totalDraws: number;
+  optimalCycleLength: number;
+  resolutions: MultiScaleResolutionSnapshot[];
+  fusedCandidateRankings: PatternCandidateSelection[];
+  fusedOptimalFive: number[];
+  fusedReserveNumbers: number[];
+  fusedTicketStoufferZ: number;
+  fusedTicketPValue: number;
+  fusedSelectionConfidence: number;
+  fusedPairwiseSynergyScore: number;
+  fusedPhaseCoherenceScore: number;
+  fusedRationale: string[];
+  hasMachineChannel: boolean;
+  calibratedChannelWeights: StoufferChannelWeights;
+}
+
+export interface PatternWalkForwardStep {
+  stepIndex: number;
+  drawDate: string;
+  trainingDepth: number;
+  cycleLengthUsed: number;
+  predictedTop5: number[];
+  actualWinners: number[];
+  exactHits: number;
+  brierScore: number;
+  meanWinnerRank: number;
+}
+
+export interface PatternWalkForwardResult {
+  drawName: string;
+  cycleLengthMode: number | 'auto' | 'multiscale';
+  evaluatedDraws: number;
+  meanHitsPerDraw: number;
+  baselineHitsPerDraw: number;
+  atLeastOneHitRate: number;
+  baselineAtLeastOneHitRate: number;
+  liftVsRandom: number;
+  meanBrierScore: number;
+  baselineBrierScore: number;
+  brierSkillScore: number;
+  meanWinnerRank: number;
+  zScore: number;
+  pValue: number;
+  verdict: 'OUTPERFORMS_H0' | 'PARITY_H0' | 'UNDERPERFORMS_H0';
+  calibratedChannelWeights: StoufferChannelWeights;
+  hasMachineChannel: boolean;
+  steps: PatternWalkForwardStep[];
+  elapsedMs: number;
+}
+
+export interface PatternConvergenceSignal {
+  drawName: string;
+  optimalCycleLength: number;
+  maxCredibility: number;
+  zScoresByBall: Record<number, number>;
+  modifiersByBall: Record<number, number>;
 }
 
 const TOTAL_BALLS = LOTTERY_CONSTANTS.TOTAL_NUMBERS; // 90
@@ -408,6 +514,33 @@ export const patternDiscoveryService = {
     const totalDraws = isolatedHistory.length;
     const cycleLength = Math.max(3, Math.min(30, options.cycleLength ?? 10));
     const maxPerCat = options.maxPatternsPerCategory ?? 25;
+    const channelWeightsUsed: StoufferChannelWeights = {
+      primed: Math.max(0.1, options.channelWeights?.primed ?? 1),
+      transition: Math.max(0.1, options.channelWeights?.transition ?? 1),
+      periodic: Math.max(0.1, options.channelWeights?.periodic ?? 1),
+      phase: Math.max(0.1, options.channelWeights?.phase ?? 1),
+      synergy: Math.max(0.1, options.channelWeights?.synergy ?? 1),
+      machine: Math.max(0.1, options.channelWeights?.machine ?? 1),
+    };
+    const hasMachineChannel =
+      drawHasMachineNumbers(drawName, isolatedHistory) &&
+      isolatedHistory.filter((d) => Array.isArray(d.machine) && d.machine.length > 0).length >= 4;
+
+    const lastDrawNumbers = Array.isArray(isolatedHistory[0]?.gagnants)
+      ? isolatedHistory[0].gagnants.filter((n) => n >= 1 && n <= TOTAL_BALLS)
+      : [];
+    const drawsSinceLastSeenByBall: Record<number, number> = {};
+    for (let n = 1; n <= TOTAL_BALLS; n++) {
+      drawsSinceLastSeenByBall[n] = totalDraws;
+    }
+    for (let dIdx = 0; dIdx < totalDraws; dIdx++) {
+      const g = isolatedHistory[dIdx]?.gagnants || [];
+      for (const n of g) {
+        if (n >= 1 && n <= TOTAL_BALLS && drawsSinceLastSeenByBall[n] === totalDraws) {
+          drawsSinceLastSeenByBall[n] = dIdx;
+        }
+      }
+    }
 
     if (totalDraws < cycleLength) {
       return {
@@ -1216,25 +1349,25 @@ export const patternDiscoveryService = {
     allTriplets.forEach(calibratePatternCredibility);
     topCrossCycleTransitions.forEach(calibratePatternCredibility);
 
-    topCrossCycleTransitions.sort(
+    const sortedCrossCycleTransitions = [...topCrossCycleTransitions].sort(
       (a, b) =>
         (b.reasoning?.compositeScore ?? b.confidence) -
         (a.reasoning?.compositeScore ?? a.confidence)
     );
-    const prunedTransitions = topCrossCycleTransitions.slice(0, maxPerCat);
+    const prunedTransitions = sortedCrossCycleTransitions.slice(0, maxPerCat);
 
     // 7. Phase-Specific Motifs (Motifs à préférence de phase statistiquement significative par Chi-deux)
-    const topPhaseMotifs = [...allPairs, ...allTriplets]
+    const allPhaseMotifs = [...allPairs, ...allTriplets]
       .filter((p) => p.isPhaseSignificant || (p.phaseChiSquare ?? 0) >= 4.605)
       .sort(
         (a, b) =>
           (b.phaseChiSquare ?? 0) * (b.reasoning?.phaseAlignment ?? 50) -
           (a.phaseChiSquare ?? 0) * (a.reasoning?.phaseAlignment ?? 50)
-      )
-      .slice(0, maxPerCat);
+      );
+    const topPhaseMotifs = allPhaseMotifs.slice(0, maxPerCat);
 
     // 8. Periodic Resonance Patterns (Motifs sous-dispersés démontrant une régularité périodique vs H0 géométrique)
-    const topPeriodicResonancePatterns = [...allPairs, ...allTriplets]
+    const allPeriodicResonancePatterns = [...allPairs, ...allTriplets]
       .filter(
         (p) =>
           (p.isPeriodicitySignificant || (p.dispersionIndex !== undefined && p.dispersionIndex < 0.80)) &&
@@ -1245,21 +1378,99 @@ export const patternDiscoveryService = {
         (a, b) =>
           (b.reasoning?.renewalHazard ?? 0) * (b.reasoning?.regularityIndex ?? 50) -
           (a.reasoning?.renewalHazard ?? 0) * (a.reasoning?.regularityIndex ?? 50)
-      )
-      .slice(0, maxPerCat);
+      );
+    const topPeriodicResonancePatterns = allPeriodicResonancePatterns.slice(0, maxPerCat);
 
-    // 9. Active Primed Patterns (Alerts for current & upcoming draws)
-    const activePrimed = [
-      ...topRecurringPairs.filter((p) => p.activeAlertStatus === 'PRIMED'),
-      ...topRecurringTriplets.filter((p) => p.activeAlertStatus === 'PRIMED'),
-      ...prunedTransitions.filter((p) => p.activeAlertStatus === 'PRIMED'),
+    // 9. Active Primed Patterns (Alerts for current & upcoming draws - ALL un-truncated for Stouffer, sliced for display)
+    const allActivePrimed = [
+      ...allPairs.filter((p) => p.activeAlertStatus === 'PRIMED'),
+      ...allTriplets.filter((p) => p.activeAlertStatus === 'PRIMED'),
+      ...sortedCrossCycleTransitions.filter((p) => p.activeAlertStatus === 'PRIMED'),
     ].sort(
       (a, b) =>
         (b.completionProbability || 0) * (b.reasoning?.compositeScore || 50) -
         (a.completionProbability || 0) * (a.reasoning?.compositeScore || 50)
     );
+    const activePrimed = allActivePrimed.slice(0, Math.max(maxPerCat, 40));
 
-    // 10. Agrégation Multi-Motifs Homogène par la Méthode de Stouffer (5 canaux Z-scores sous H0)
+    // Comptage exact des motifs validés FDR (ebCredibility >= 0.5) sur l'ensemble découvert
+    const validatedFdrCount = [
+      ...allPairs,
+      ...allTriplets,
+      ...sortedCrossCycleTransitions,
+    ].filter((m) => m.hasEmpiricalProof).length;
+
+    // Extraction décalée d'un demi-cycle pour neutraliser l'effet de frontière fixe des blocs
+    const shiftOffset = Math.floor(cycleLength / 2);
+    let shiftedActiveNumbers: number[] = [];
+    let shiftedPairSupports: Uint32Array | null = null;
+    let shiftedNumCycles = 0;
+    if (shiftOffset >= 2 && totalDraws >= cycleLength + shiftOffset) {
+      const shiftedLen = totalDraws - shiftOffset;
+      const shiftedFlat = flatChrono.subarray(shiftOffset * BALLS_PER_DRAW);
+      const shiftedHpc = mineCyclePatternsHpc(
+        shiftedFlat,
+        shiftedLen,
+        BALLS_PER_DRAW,
+        cycleLength,
+        0,
+        false
+      );
+      shiftedActiveNumbers = Array.from(shiftedHpc.activeCycleNumbers);
+      shiftedPairSupports = shiftedHpc.pairCycleSupports;
+      shiftedNumCycles = shiftedHpc.completedCyclesCount;
+    }
+
+    // Canal M : Transition Machine -> Gagnants (uniquement si le tirage possède de vraies boules Machine)
+    const machineZByBall = new Float64Array(TOTAL_BALLS + 1);
+    if (hasMachineChannel) {
+      const machineToWinnerMatrix = new Int32Array((TOTAL_BALLS + 1) * (TOTAL_BALLS + 1));
+      const machineSourceCounts = new Int32Array(TOTAL_BALLS + 1);
+      for (let t = 0; t < totalDraws - 1; t++) {
+        const mach = (chronological[t].machine || []).filter(
+          (n) => n >= 1 && n <= TOTAL_BALLS
+        );
+        if (mach.length === 0) continue;
+        const nextWin = (chronological[t + 1].gagnants || []).filter(
+          (n) => n >= 1 && n <= TOTAL_BALLS
+        );
+        for (const m of mach) {
+          machineSourceCounts[m]++;
+          for (const g of nextWin) {
+            machineToWinnerMatrix[m * (TOTAL_BALLS + 1) + g]++;
+          }
+        }
+      }
+      const latestMachineDraw =
+        chronological[totalDraws - 1]?.machine?.filter((n) => n >= 1 && n <= TOTAL_BALLS) || [];
+      const activeMachinePool =
+        latestMachineDraw.length > 0
+          ? latestMachineDraw
+          : (chronological
+              .slice(Math.max(0, totalDraws - activeCycleDrawsCount))
+              .flatMap((d) => d.machine || [])
+              .filter((n) => n >= 1 && n <= TOTAL_BALLS)
+              .slice(-BALLS_PER_DRAW));
+
+      if (activeMachinePool.length > 0) {
+        const p0Machine = BALLS_PER_DRAW / TOTAL_BALLS;
+        for (let n = 1; n <= TOTAL_BALLS; n++) {
+          let hitsM = 0;
+          let trialsM = 0;
+          for (const m of activeMachinePool) {
+            hitsM += machineToWinnerMatrix[m * (TOTAL_BALLS + 1) + n];
+            trialsM += machineSourceCounts[m];
+          }
+          if (trialsM > 0) {
+            const rawZM = computeBinomialUpperTailZScore(hitsM, trialsM, p0Machine);
+            const credM = trialsM / (trialsM + Math.sqrt(trialsM) * BALLS_PER_DRAW);
+            machineZByBall[n] = credM * rawZM;
+          }
+        }
+      }
+    }
+
+    // 10. Agrégation Multi-Motifs Homogène par la Méthode de Stouffer (sans troncature pre-Stouffer)
     const ballEvidence = Array.from({ length: TOTAL_BALLS + 1 }, (_, n) => ({
       number: n,
       primedZChannels: [] as Array<{ z: number; weight: number }>,
@@ -1275,13 +1486,26 @@ export const patternDiscoveryService = {
       coveredPatternIds: new Set<string>(),
     }));
 
+    // Construction sur l'ensemble NON TRONQUÉ des motifs positifs, périodiques ou amorcés
     const highPrecisionMotifs = Array.from(
       new Map(
         [
-          ...topRecurringPairs,
-          ...topRecurringTriplets,
-          ...topPeriodicResonancePatterns,
-          ...activePrimed,
+          ...allPairs.filter(
+            (p) =>
+              p.zScore > 0 ||
+              p.activeAlertStatus === 'PRIMED' ||
+              p.isPeriodicitySignificant ||
+              p.isPhaseSignificant
+          ),
+          ...allTriplets.filter(
+            (t) =>
+              t.zScore > 0 ||
+              t.activeAlertStatus === 'PRIMED' ||
+              t.isPeriodicitySignificant ||
+              t.isPhaseSignificant
+          ),
+          ...allPeriodicResonancePatterns,
+          ...allActivePrimed,
         ].map((m) => [m.id, m])
       ).values()
     );
@@ -1446,8 +1670,8 @@ export const patternDiscoveryService = {
       }
     });
 
-    // Canal B : Transitions Markoviennes inter-cycles actives (ajustées FDR)
-    prunedTransitions.forEach((tr) => {
+    // Canal B : Transitions Markoviennes inter-cycles actives (TOUTES les transitions, sans troncature pre-Stouffer)
+    sortedCrossCycleTransitions.forEach((tr) => {
       if (tr.activeAlertStatus === 'PRIMED' && tr.completionCandidates?.[0]) {
         const target = tr.completionCandidates[0];
         const source = tr.sequence[0];
@@ -1471,18 +1695,22 @@ export const patternDiscoveryService = {
       }
     });
 
-    // Canal E : Synergie simultanée intra-tirage avec les numéros déjà actifs (modèle nul hypergéométrique exact 5/90)
+    // Canal E : Synergie simultanée intra-tirage + pont de frontière demi-cycle (modèle nul hypergéométrique exact 5/90)
     const pPairSameDrawSingle =
       (BALLS_PER_DRAW * (BALLS_PER_DRAW - 1)) / (TOTAL_BALLS * (TOTAL_BALLS - 1)); // 20/8010 = 2/801
+    const lastDrawSet = new Set<number>(lastDrawNumbers);
+    const shiftedPartnerPool = shiftedActiveNumbers.filter((a) => !activeNumberSet.has(a));
 
     const candidateRankings: PatternCandidateSelection[] = [];
     for (let n = 1; n <= TOTAL_BALLS; n++) {
       const ev = ballEvidence[n];
+      const zMachineVal = hasMachineChannel ? machineZByBall[n] : 0;
       const hasMotifEvidence =
         ev.primedZChannels.length > 0 ||
         ev.transitionZChannels.length > 0 ||
         ev.periodicZChannels.length > 0 ||
-        ev.coveredPatternIds.size > 0;
+        ev.coveredPatternIds.size > 0 ||
+        (hasMachineChannel && Math.abs(zMachineVal) > 0.5);
       if (!hasMotifEvidence) continue;
 
       const activePartnersExcludingSelf = activeCycleNumbers.filter((a) => a !== n);
@@ -1493,14 +1721,46 @@ export const patternDiscoveryService = {
 
       const lambdaSynergy =
         completedDrawsCount * activePartnersExcludingSelf.length * pPairSameDrawSingle;
-      let zSynergy = 0;
-      const hasSynergyChannel = lambdaSynergy > 0;
-      if (hasSynergyChannel) {
+      let zSameDrawSynergy = 0;
+      const hasSameDrawSynergy = lambdaSynergy > 0;
+      if (hasSameDrawSynergy) {
         const rawZSyn = computePoissonUpperTailZScore(activeSameDrawHits, lambdaSynergy);
         const synCred =
           completedDrawsCount / (completedDrawsCount + cycleLength * bayesPriorScale);
-        zSynergy = synCred * rawZSyn;
+        zSameDrawSynergy = synCred * rawZSyn;
       }
+
+      // Pont de frontière en demi-cycle (neutralise l'effet de frontière fixe sans gonfler √k sous H0)
+      let zShiftedBridge = 0;
+      let hasShiftedBridge = false;
+      if (shiftedPairSupports && shiftedNumCycles >= 3 && shiftedPartnerPool.length > 0) {
+        let shiftedPairHits = 0;
+        let shiftedTrials = 0;
+        for (const a of shiftedPartnerPool) {
+          if (a === n) continue;
+          const idx = getTriangularPairIndex(n, a);
+          if (idx >= 0 && idx < shiftedPairSupports.length) {
+            shiftedPairHits += shiftedPairSupports[idx];
+            shiftedTrials += shiftedNumCycles;
+          }
+        }
+        if (shiftedTrials > 0) {
+          const rawZShift = computeBinomialUpperTailZScore(
+            shiftedPairHits,
+            shiftedTrials,
+            expPairCycleProb
+          );
+          const credShift = shiftedTrials / (shiftedTrials + cycleLength * bayesPriorScale);
+          zShiftedBridge = credShift * rawZShift;
+          hasShiftedBridge = true;
+        }
+      }
+
+      const hasSynergyChannel = hasSameDrawSynergy || hasShiftedBridge;
+      const zSynergy = combineCorrelatedChannelZScores([
+        { z: zSameDrawSynergy, weight: hasSameDrawSynergy ? 1 : 0 },
+        { z: zShiftedBridge, weight: hasShiftedBridge ? 0.5 : 0 },
+      ]);
 
       const zPrimed =
         ev.primedZChannels.length > 0
@@ -1520,11 +1780,12 @@ export const patternDiscoveryService = {
           : 0;
 
       const stouffer = combinePatternStoufferZScores([
-        { z: zPrimed, weight: ev.primedZChannels.length > 0 ? 1 : 0 },
-        { z: zTransition, weight: ev.transitionZChannels.length > 0 ? 1 : 0 },
-        { z: zPeriodic, weight: ev.periodicZChannels.length > 0 ? 1 : 0 },
-        { z: zPhase, weight: ev.phaseZChannels.length > 0 ? 1 : 0 },
-        { z: zSynergy, weight: hasSynergyChannel ? 1 : 0 },
+        { z: zPrimed, weight: ev.primedZChannels.length > 0 ? channelWeightsUsed.primed : 0 },
+        { z: zTransition, weight: ev.transitionZChannels.length > 0 ? channelWeightsUsed.transition : 0 },
+        { z: zPeriodic, weight: ev.periodicZChannels.length > 0 ? channelWeightsUsed.periodic : 0 },
+        { z: zPhase, weight: ev.phaseZChannels.length > 0 ? channelWeightsUsed.phase : 0 },
+        { z: zSynergy, weight: hasSynergyChannel ? channelWeightsUsed.synergy : 0 },
+        { z: zMachineVal, weight: hasMachineChannel ? channelWeightsUsed.machine : 0 },
       ]);
 
       const stoufferZScore = Number(stouffer.zScore.toFixed(4));
@@ -1561,14 +1822,15 @@ export const patternDiscoveryService = {
       }
 
       const zSign = stoufferZScore >= 0 ? '+' : '';
+      const machineSuffix = hasMachineChannel ? `, Z_mach=${zMachineVal.toFixed(2)}σ` : '';
       const reasoningSummary =
         selectionRole === 'PIVOT_CONVERGENT'
-          ? `Convergence Stouffer Z=${zSign}${stoufferZScore.toFixed(2)}σ : ${ev.primedMotifsCount} motif(s) amorcé(s) + ${ev.transitionDriversCount} transition(s) Markov.`
+          ? `Convergence Stouffer Z=${zSign}${stoufferZScore.toFixed(2)}σ : ${ev.primedMotifsCount} motif(s) amorcé(s) + ${ev.transitionDriversCount} transition(s) Markov${machineSuffix}.`
           : selectionRole === 'COMPLETION_PRIMED'
-          ? `Complétion amorcée (Z=${zSign}${stoufferZScore.toFixed(2)}σ, Z_primed=${zPrimed.toFixed(2)}σ) sur ${ev.primedMotifsCount} motif(s) actif(s).`
+          ? `Complétion amorcée (Z=${zSign}${stoufferZScore.toFixed(2)}σ, Z_primed=${zPrimed.toFixed(2)}σ) sur ${ev.primedMotifsCount} motif(s) actif(s)${machineSuffix}.`
           : selectionRole === 'TRANSITION_CIBLE'
-          ? `Cible Markov (Z=${zSign}${stoufferZScore.toFixed(2)}σ, Z_trans=${zTransition.toFixed(2)}σ) sur ${ev.transitionDriversCount} chaîne(s).`
-          : `Résonance cyclique (Z=${zSign}${stoufferZScore.toFixed(2)}σ, Z_per=${zPeriodic.toFixed(2)}σ, Z_syn=${zSynergy.toFixed(2)}σ).`;
+          ? `Cible Markov (Z=${zSign}${stoufferZScore.toFixed(2)}σ, Z_trans=${zTransition.toFixed(2)}σ) sur ${ev.transitionDriversCount} chaîne(s)${machineSuffix}.`
+          : `Résonance cyclique (Z=${zSign}${stoufferZScore.toFixed(2)}σ, Z_per=${zPeriodic.toFixed(2)}σ, Z_syn=${zSynergy.toFixed(2)}σ${machineSuffix}).`;
 
       candidateRankings.push({
         number: n,
@@ -1581,6 +1843,7 @@ export const patternDiscoveryService = {
           zPeriodic: Number(zPeriodic.toFixed(4)),
           zPhase: Number(zPhase.toFixed(4)),
           zSynergy: Number(zSynergy.toFixed(4)),
+          ...(hasMachineChannel ? { zMachine: Number(zMachineVal.toFixed(4)) } : {}),
           activeChannels: stouffer.activeChannels,
         },
         primedMotifsCount: ev.primedMotifsCount,
@@ -1592,6 +1855,8 @@ export const patternDiscoveryService = {
         supportingPatterns: uniqueSupporting,
         selectionRole,
         reasoningSummary,
+        recencyGap: drawsSinceLastSeenByBall[n],
+        lastDrawHit: lastDrawSet.has(n),
       });
     }
 
@@ -1799,8 +2064,8 @@ export const patternDiscoveryService = {
 
     const zTicketSign = ticketStouffer.zScore >= 0 ? '+' : '';
     const selectionRationale: string[] = [
-      `Agrégation homogène de Stouffer sur 5 Z-scores N(0, 1) sous H0 (amorçage, Markov inter-cycles, résonance périodique, phase χ², synergie simultanée) : Z_ticket = ${zTicketSign}${ticketStouffer.zScore.toFixed(2)}σ.`,
-      `Couverture sous-modulaire en espace Z de ${coveredPatternsGlobal.size} motif(s) distinct(s) sur ${numCyclesForStats} cycles analysés.`,
+      `Agrégation homogène de Stouffer sur ${hasMachineChannel ? '6' : '5'} canaux Z N(0, 1) sous H0 (amorçage, Markov, résonance, phase χ², synergie + pont demi-cycle${hasMachineChannel ? ', Machine→Gagnants' : ''}) : Z_ticket = ${zTicketSign}${ticketStouffer.zScore.toFixed(2)}σ.`,
+      `Couverture sous-modulaire en espace Z de ${coveredPatternsGlobal.size} motif(s) distinct(s) sur ${numCyclesForStats} cycles analysés (${validatedFdrCount} validé(s) FDR).`,
       `Alignement de phase (${activePhaseWeights.label} : ${activeCycleDrawsCount}/${cycleLength} tirages) à ${phaseCoherenceScore}% et cohésion inter-boules à ${pairwiseSynergyScore}%.`,
     ];
 
@@ -1830,9 +2095,592 @@ export const patternDiscoveryService = {
         ticketStoufferZScore: Number(ticketStouffer.zScore.toFixed(4)),
         ticketPValue: Number(ticketStouffer.pValue.toFixed(6)),
         scoringMethod: 'STOUFFER_Z',
+        channelWeights: channelWeightsUsed,
+        ebMaxCredibility: parseFloat(zEvidenceGain.toFixed(4)),
         selectionRationale,
       },
       overallCycleEntropy,
+      lastDrawNumbers,
+      drawsSinceLastSeenByBall,
+      hasMachineChannel,
+      shiftedActiveNumbers,
+      validatedFdrCount,
+      channelWeightsUsed,
     };
   },
 };
+
+export const PATTERN_MULTI_SCALE_RESOLUTIONS = [5, 8, 10, 15, 20] as const;
+
+const computeCorrelatedMeanZ = (items: Array<{ z: number; weight: number }>): number => {
+  let wSum = 0;
+  let wTotal = 0;
+  for (const item of items) {
+    if (Number.isFinite(item.z) && Number.isFinite(item.weight) && item.weight > 0) {
+      wSum += item.weight * item.z;
+      wTotal += item.weight;
+    }
+  }
+  return wTotal > 0 ? wSum / wTotal : 0;
+};
+
+/**
+ * Fusion Multi-Échelles sur les résolutions [5, 8, 10, 15, 20] + sélection de la résolution optimale
+ * (minimisation d'entropie cyclique & maximisation Z_ticket).
+ * Combine les Z-scores homogènes entre résolutions corrélées sans inflation √K sous H0.
+ */
+export function discoverMultiScalePatterns(
+  drawName: string,
+  history: DrawResult[],
+  options: Omit<PatternDiscoveryOptions, 'cycleLength'> = {}
+): MultiScalePatternAnalysis {
+  const purified = purifyHistoryForDraw(drawName, history);
+  const totalDraws = purified.length;
+  const availableScales = PATTERN_MULTI_SCALE_RESOLUTIONS.filter((c) => c <= totalDraws);
+  const scalesToRun = availableScales.length > 0 ? availableScales : [Math.max(3, Math.min(10, totalDraws || 10))];
+
+  const channelWeights: StoufferChannelWeights = {
+    primed: Math.max(0.1, options.channelWeights?.primed ?? 1),
+    transition: Math.max(0.1, options.channelWeights?.transition ?? 1),
+    periodic: Math.max(0.1, options.channelWeights?.periodic ?? 1),
+    phase: Math.max(0.1, options.channelWeights?.phase ?? 1),
+    synergy: Math.max(0.1, options.channelWeights?.synergy ?? 1),
+    machine: Math.max(0.1, options.channelWeights?.machine ?? 1),
+  };
+
+  const summaries = scalesToRun.map((cLen) =>
+    patternDiscoveryService.discoverPatterns(drawName, purified, {
+      ...options,
+      cycleLength: cLen,
+      channelWeights,
+    })
+  );
+
+  const resolutions: MultiScaleResolutionSnapshot[] = summaries.map((s) => {
+    const entropy = s.overallCycleEntropy ?? 1.0;
+    const zTicket = s.recommendedSelection?.ticketStoufferZScore ?? 0;
+    const scaleObjective = zTicket + (1.0 - entropy) * Math.sqrt(BALLS_PER_DRAW);
+    return {
+      cycleLength: s.cycleLength,
+      totalCycles: s.totalCycles,
+      activeCycleDrawsCount: s.activeCycleDrawsCount,
+      overallCycleEntropy: s.overallCycleEntropy,
+      primedCount: s.activePrimedPatterns.length,
+      validatedFdrCount: s.validatedFdrCount ?? 0,
+      ticketStoufferZScore: Number(zTicket.toFixed(4)),
+      selectionConfidence: s.recommendedSelection?.selectionConfidence ?? 25.4,
+      optimalFive: s.recommendedSelection?.optimalFive ?? [],
+      reserveNumbers: s.recommendedSelection?.reserveNumbers ?? [],
+      scaleObjective: Number(scaleObjective.toFixed(4)),
+    };
+  });
+
+  const sortedByObjective = [...resolutions].sort(
+    (a, b) => b.scaleObjective - a.scaleObjective || a.cycleLength - b.cycleLength
+  );
+  const optimalCycleLength = sortedByObjective[0]?.cycleLength ?? 10;
+  const hasMachineChannel = summaries.some((s) => Boolean(s.hasMachineChannel));
+
+  // Agrégation par boule sur toutes les échelles disponibles (pondérée par netteté exp(-H))
+  const perBallAccumulator = Array.from({ length: TOTAL_BALLS + 1 }, () => ({
+    primed: [] as Array<{ z: number; weight: number }>,
+    transition: [] as Array<{ z: number; weight: number }>,
+    periodic: [] as Array<{ z: number; weight: number }>,
+    phase: [] as Array<{ z: number; weight: number }>,
+    synergy: [] as Array<{ z: number; weight: number }>,
+    machine: [] as Array<{ z: number; weight: number }>,
+    primedMotifsCount: 0,
+    transitionDriversCount: 0,
+    periodicMotifsCount: 0,
+    sameDrawSynergyCount: 0,
+    partners: new Map<number, number>(),
+    supporting: [] as string[],
+    scaleSupport: 0,
+    recencyGap: totalDraws,
+    lastDrawHit: false,
+  }));
+
+  let maxScaleEbCred = 0;
+  for (const s of summaries) {
+    const entropy = s.overallCycleEntropy ?? 1.0;
+    const scaleWeight = Math.exp(-entropy);
+    maxScaleEbCred = Math.max(maxScaleEbCred, s.recommendedSelection?.ebMaxCredibility ?? 0);
+
+    for (const cand of s.candidateRankings || []) {
+      const acc = perBallAccumulator[cand.number];
+      acc.scaleSupport++;
+      acc.primedMotifsCount += cand.primedMotifsCount;
+      acc.transitionDriversCount += cand.transitionDriversCount;
+      acc.periodicMotifsCount += cand.periodicMotifsCount;
+      acc.sameDrawSynergyCount = Math.max(acc.sameDrawSynergyCount, cand.sameDrawSynergyCount);
+      if (cand.recencyGap !== undefined) acc.recencyGap = Math.min(acc.recencyGap, cand.recencyGap);
+      if (cand.lastDrawHit) acc.lastDrawHit = true;
+
+      const ch = cand.channelZScores;
+      if (ch) {
+        acc.primed.push({ z: ch.zPrimed, weight: scaleWeight });
+        acc.transition.push({ z: ch.zTransition, weight: scaleWeight });
+        acc.periodic.push({ z: ch.zPeriodic, weight: scaleWeight });
+        acc.phase.push({ z: ch.zPhase, weight: scaleWeight });
+        acc.synergy.push({ z: ch.zSynergy, weight: scaleWeight });
+        if (ch.zMachine !== undefined) {
+          acc.machine.push({ z: ch.zMachine, weight: scaleWeight });
+        }
+      }
+      cand.synergyPartners.forEach((p, idx) => {
+        acc.partners.set(p, (acc.partners.get(p) || 0) + (4 - idx) * scaleWeight);
+      });
+      if (cand.supportingPatterns[0]) {
+        acc.supporting.push(`[${s.cycleLength}T] ${cand.supportingPatterns[0]}`);
+      }
+    }
+  }
+
+  const fusedCandidateRankings: PatternCandidateSelection[] = [];
+  for (let n = 1; n <= TOTAL_BALLS; n++) {
+    const acc = perBallAccumulator[n];
+    if (acc.scaleSupport === 0) continue;
+
+    const zPrimed = computeCorrelatedMeanZ(acc.primed);
+    const zTransition = computeCorrelatedMeanZ(acc.transition);
+    const zPeriodic = computeCorrelatedMeanZ(acc.periodic);
+    const zPhase = computeCorrelatedMeanZ(acc.phase);
+    const zSynergy = computeCorrelatedMeanZ(acc.synergy);
+    const zMachine = acc.machine.length > 0 ? computeCorrelatedMeanZ(acc.machine) : 0;
+
+    const stouffer = combinePatternStoufferZScores([
+      { z: zPrimed, weight: acc.primed.length > 0 ? channelWeights.primed : 0 },
+      { z: zTransition, weight: acc.transition.length > 0 ? channelWeights.transition : 0 },
+      { z: zPeriodic, weight: acc.periodic.length > 0 ? channelWeights.periodic : 0 },
+      { z: zPhase, weight: acc.phase.length > 0 ? channelWeights.phase : 0 },
+      { z: zSynergy, weight: acc.synergy.length > 0 ? channelWeights.synergy : 0 },
+      { z: zMachine, weight: hasMachineChannel && acc.machine.length > 0 ? channelWeights.machine : 0 },
+    ]);
+
+    const stoufferZScore = Number(stouffer.zScore.toFixed(4));
+    const stoufferPValue = Number(stouffer.pValue.toFixed(6));
+    const convergenceScore = Number((normalCdf(stouffer.zScore) * 100).toFixed(1));
+    const phaseAffinityScore = Number((normalCdf(zPhase) * 100).toFixed(1));
+
+    let selectionRole: CandidateSelectionRole = 'RESONANCE_CYCLIQUE';
+    if (acc.primedMotifsCount >= 1 && acc.transitionDriversCount >= 1) {
+      selectionRole = 'PIVOT_CONVERGENT';
+    } else if (acc.primedMotifsCount >= 1 && zPrimed >= Math.max(zTransition, zPeriodic)) {
+      selectionRole = 'COMPLETION_PRIMED';
+    } else if (acc.transitionDriversCount >= 1 && zTransition >= zPeriodic) {
+      selectionRole = 'TRANSITION_CIBLE';
+    }
+
+    const topPartners = Array.from(acc.partners.entries())
+      .sort((a, b) => b[1] - a[1] || a[0] - b[0])
+      .slice(0, 4)
+      .map(([p]) => p);
+
+    fusedCandidateRankings.push({
+      number: n,
+      convergenceScore,
+      stoufferZScore,
+      stoufferPValue,
+      channelZScores: {
+        zPrimed: Number(zPrimed.toFixed(4)),
+        zTransition: Number(zTransition.toFixed(4)),
+        zPeriodic: Number(zPeriodic.toFixed(4)),
+        zPhase: Number(zPhase.toFixed(4)),
+        zSynergy: Number(zSynergy.toFixed(4)),
+        ...(hasMachineChannel ? { zMachine: Number(zMachine.toFixed(4)) } : {}),
+        activeChannels: stouffer.activeChannels,
+      },
+      primedMotifsCount: acc.primedMotifsCount,
+      transitionDriversCount: acc.transitionDriversCount,
+      periodicMotifsCount: acc.periodicMotifsCount,
+      sameDrawSynergyCount: acc.sameDrawSynergyCount,
+      phaseAffinityScore,
+      synergyPartners: topPartners,
+      supportingPatterns: acc.supporting.slice(0, 3),
+      selectionRole,
+      reasoningSummary: `Multi-échelles (${acc.scaleSupport}/${scalesToRun.length} résolutions) : Stouffer Z=${stoufferZScore >= 0 ? '+' : ''}${stoufferZScore.toFixed(2)}σ.`,
+      recencyGap: acc.recencyGap,
+      lastDrawHit: acc.lastDrawHit,
+    });
+  }
+
+  fusedCandidateRankings.sort(
+    (a, b) =>
+      (b.stoufferZScore ?? 0) - (a.stoufferZScore ?? 0) ||
+      b.convergenceScore - a.convergenceScore ||
+      a.number - b.number
+  );
+
+  // Sélection sous-modulaire 5 + 2 en espace Z sur les candidats fusionnés (avec diversification dizaine)
+  const pool = fusedCandidateRankings.slice(0, 30);
+  const selectedSeven: number[] = [];
+  const divSigma = 1 / Math.sqrt(BALLS_PER_DRAW);
+  while (selectedSeven.length < 7 && selectedSeven.length < pool.length) {
+    let bestCand: PatternCandidateSelection | null = null;
+    let bestUtil = -Infinity;
+    for (const c of pool) {
+      if (selectedSeven.includes(c.number)) continue;
+      const baseZ = c.stoufferZScore ?? 0;
+      const decade = Math.min(8, Math.floor((c.number - 1) / 10));
+      const sameDec = selectedSeven.filter((x) => Math.min(8, Math.floor((x - 1) / 10)) === decade).length;
+      const partnerBonus = c.synergyPartners.filter((p) => selectedSeven.includes(p)).length * (divSigma * 0.5);
+      const util = baseZ + partnerBonus - sameDec * divSigma;
+      if (util > bestUtil) {
+        bestUtil = util;
+        bestCand = c;
+      }
+    }
+    if (!bestCand) break;
+    selectedSeven.push(bestCand.number);
+  }
+
+  const fusedOptimalFive = selectedSeven.slice(0, 5).sort((a, b) => a - b);
+  const fusedReserveNumbers = selectedSeven.slice(5, 7);
+  const optimalRecords = fusedOptimalFive
+    .map((n) => pool.find((c) => c.number === n))
+    .filter((c): c is PatternCandidateSelection => Boolean(c));
+
+  const fusedTicket = combinePatternStoufferZScores(
+    optimalRecords.map((c) => ({ z: c.stoufferZScore ?? 0, weight: 1 }))
+  );
+
+  const baselineH0Conf =
+    (1 - combinations(TOTAL_BALLS - 5, 5) / combinations(TOTAL_BALLS, 5)) * 100;
+  const meanFusedConv =
+    optimalRecords.length > 0
+      ? optimalRecords.reduce((a, c) => a + c.convergenceScore, 0) / optimalRecords.length
+      : 50;
+  const fusedPhaseCoherenceScore =
+    optimalRecords.length > 0
+      ? parseFloat(
+          (
+            optimalRecords.reduce((a, c) => a + c.phaseAffinityScore, 0) / optimalRecords.length
+          ).toFixed(1)
+        )
+      : 50;
+  const optimalSummary = summaries.find((s) => s.cycleLength === optimalCycleLength) ?? summaries[0];
+  const fusedPairwiseSynergyScore =
+    optimalSummary?.recommendedSelection?.pairwiseSynergyScore ?? 50;
+  const internalFusedScore =
+    0.55 * meanFusedConv + 0.25 * fusedPairwiseSynergyScore + 0.2 * fusedPhaseCoherenceScore;
+  const fusedSelectionConfidence = parseFloat(
+    (
+      baselineH0Conf +
+      (Math.min(95, internalFusedScore) - baselineH0Conf) * maxScaleEbCred
+    ).toFixed(1)
+  );
+
+  return {
+    drawName,
+    totalDraws,
+    optimalCycleLength,
+    resolutions,
+    fusedCandidateRankings: fusedCandidateRankings.slice(0, 15),
+    fusedOptimalFive,
+    fusedReserveNumbers,
+    fusedTicketStoufferZ: Number(fusedTicket.zScore.toFixed(4)),
+    fusedTicketPValue: Number(fusedTicket.pValue.toFixed(6)),
+    fusedSelectionConfidence,
+    fusedPairwiseSynergyScore,
+    fusedPhaseCoherenceScore,
+    fusedRationale: [
+      `Fusion Stouffer multi-échelles sur ${scalesToRun.join('T · ')}T (résolution optimale par entropie/Z : ${optimalCycleLength}T).`,
+      `Z_ticket multi-échelles = ${fusedTicket.zScore >= 0 ? '+' : ''}${fusedTicket.zScore.toFixed(2)}σ (p = ${fusedTicket.pValue.toFixed(4)}).`,
+      `Crédibilité maximale Empirical-Bayes retenue : ${(maxScaleEbCred * 100).toFixed(1)}%${hasMachineChannel ? ' · Canal Machine→Gagnants actif.' : ''}`,
+    ],
+    hasMachineChannel,
+    calibratedChannelWeights: channelWeights,
+  };
+}
+
+/**
+ * Évaluation Walk-Forward Hors-Échantillon (Anti-Fuite Strict) & Calibration Empirique des Poids Stouffer.
+ * Chaque pas t prédit le tirage purified[t] en n'observant exclusivement que purified.slice(t + 1).
+ */
+export function evaluatePatternDiscoveryWalkForward(
+  drawName: string,
+  history: DrawResult[],
+  options: {
+    steps?: number;
+    cycleLength?: number | 'auto' | 'multiscale';
+  } = {}
+): PatternWalkForwardResult {
+  const startMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  const purified = purifyHistoryForDraw(drawName, history);
+  const mode = options.cycleLength ?? 10;
+  const minTrainDraws = mode === 'multiscale' || mode === 'auto' ? 20 : Math.max(12, Number(mode) * 2);
+  const maxPossibleSteps = Math.max(0, purified.length - minTrainDraws);
+  const evalSteps = Math.max(0, Math.min(options.steps ?? 8, maxPossibleSteps));
+  const hasMachineChannel =
+    drawHasMachineNumbers(drawName, purified) &&
+    purified.filter((d) => Array.isArray(d.machine) && d.machine.length > 0).length >= 4;
+
+  const baselineHitsPerDraw = BALLS_PER_DRAW * (BALLS_PER_DRAW / TOTAL_BALLS); // 25/90 = 0.2778
+  const baselineAtLeastOneHitRate =
+    1 - combinations(TOTAL_BALLS - BALLS_PER_DRAW, BALLS_PER_DRAW) / combinations(TOTAL_BALLS, BALLS_PER_DRAW); // 0.2540
+  const p0 = BALLS_PER_DRAW / TOTAL_BALLS;
+  const baselineBrierScore = p0 * (1 - p0); // ≈ 0.052469
+
+  if (evalSteps === 0) {
+    return {
+      drawName,
+      cycleLengthMode: mode,
+      evaluatedDraws: 0,
+      meanHitsPerDraw: baselineHitsPerDraw,
+      baselineHitsPerDraw,
+      atLeastOneHitRate: baselineAtLeastOneHitRate,
+      baselineAtLeastOneHitRate,
+      liftVsRandom: 1,
+      meanBrierScore: baselineBrierScore,
+      baselineBrierScore,
+      brierSkillScore: 0,
+      meanWinnerRank: (TOTAL_BALLS + 1) / 2,
+      zScore: 0,
+      pValue: 0.5,
+      verdict: 'PARITY_H0',
+      calibratedChannelWeights: { ...DEFAULT_STOUFFER_CHANNEL_WEIGHTS },
+      hasMachineChannel,
+      steps: [],
+      elapsedMs: 0,
+    };
+  }
+
+  const channelCovSums = {
+    primed: [] as number[],
+    transition: [] as number[],
+    periodic: [] as number[],
+    phase: [] as number[],
+    synergy: [] as number[],
+    machine: [] as number[],
+  };
+
+  const steps: PatternWalkForwardStep[] = [];
+  let totalHits = 0;
+  let hitsGe1Count = 0;
+  let totalBrier = 0;
+  let totalWinnerRankSum = 0;
+  let totalWinnerRankCount = 0;
+
+  for (let t = 0; t < evalSteps; t++) {
+    const actualDraw = purified[t];
+    const trainHistory = purified.slice(t + 1); // Causalité stricte : uniquement t+1..N-1
+    const actualWinners = (actualDraw.gagnants || []).filter((n) => n >= 1 && n <= TOTAL_BALLS);
+    const winnerSet = new Set<number>(actualWinners);
+
+    let predictedTop5: number[] = [];
+    let cycleLengthUsed = typeof mode === 'number' ? mode : 10;
+    let rankedCandidates: PatternCandidateSelection[] = [];
+    let ebCred = 0;
+
+    if (mode === 'multiscale' || mode === 'auto') {
+      const ms = discoverMultiScalePatterns(drawName, trainHistory, { maxPatternsPerCategory: 30 });
+      cycleLengthUsed = ms.optimalCycleLength;
+      predictedTop5 =
+        mode === 'auto'
+          ? ms.resolutions.find((r) => r.cycleLength === ms.optimalCycleLength)?.optimalFive ||
+            ms.fusedOptimalFive
+          : ms.fusedOptimalFive;
+      rankedCandidates = ms.fusedCandidateRankings;
+      ebCred = Math.max(0, Math.min(1, (ms.fusedSelectionConfidence - 25.4) / (95 - 25.4)));
+    } else {
+      const summary = patternDiscoveryService.discoverPatterns(drawName, trainHistory, {
+        cycleLength: mode,
+        maxPatternsPerCategory: 30,
+      });
+      cycleLengthUsed = summary.cycleLength;
+      predictedTop5 = summary.recommendedSelection?.optimalFive || [];
+      rankedCandidates = summary.candidateRankings || [];
+      ebCred = summary.recommendedSelection?.ebMaxCredibility ?? 0;
+    }
+
+    // Score vector 1..90 pour le rang moyen et Brier calibré EB
+    const zMap = new Float64Array(TOTAL_BALLS + 1);
+    rankedCandidates.forEach((c) => {
+      zMap[c.number] = c.stoufferZScore ?? 0;
+      const y = winnerSet.has(c.number) ? 1 : 0;
+      const residual = y - p0;
+      const ch = c.channelZScores;
+      if (ch) {
+        if (ch.zPrimed !== 0) channelCovSums.primed.push(residual * ch.zPrimed);
+        if (ch.zTransition !== 0) channelCovSums.transition.push(residual * ch.zTransition);
+        if (ch.zPeriodic !== 0) channelCovSums.periodic.push(residual * ch.zPeriodic);
+        if (ch.zPhase !== 0) channelCovSums.phase.push(residual * ch.zPhase);
+        if (ch.zSynergy !== 0) channelCovSums.synergy.push(residual * ch.zSynergy);
+        if (ch.zMachine !== undefined && ch.zMachine !== 0) {
+          channelCovSums.machine.push(residual * ch.zMachine);
+        }
+      }
+    });
+
+    const orderedBalls = Array.from({ length: TOTAL_BALLS }, (_, i) => i + 1).sort(
+      (a, b) => zMap[b] - zMap[a] || a - b
+    );
+    const rankOf = new Int32Array(TOTAL_BALLS + 1);
+    orderedBalls.forEach((b, idx) => {
+      rankOf[b] = idx + 1;
+    });
+
+    // Probabilités marginales normalisées à somme 5.0 avec rétraction EB stricte vers 5/90
+    const rawProbs = new Float64Array(TOTAL_BALLS + 1);
+    let rawSum = 0;
+    for (let b = 1; b <= TOTAL_BALLS; b++) {
+      const pRaw = Math.max(1e-6, normalCdf(zMap[b]) * (p0 / 0.5));
+      rawProbs[b] = pRaw;
+      rawSum += pRaw;
+    }
+    let stepBrier = 0;
+    for (let b = 1; b <= TOTAL_BALLS; b++) {
+      const pModel = rawSum > 0 ? (rawProbs[b] / rawSum) * BALLS_PER_DRAW : p0;
+      const pCal = p0 + ebCred * (pModel - p0);
+      const y = winnerSet.has(b) ? 1 : 0;
+      stepBrier += Math.pow(pCal - y, 2);
+    }
+    stepBrier /= TOTAL_BALLS;
+
+    let stepWinnerRank = 0;
+    actualWinners.forEach((w) => {
+      stepWinnerRank += rankOf[w];
+    });
+    const meanStepRank = actualWinners.length > 0 ? stepWinnerRank / actualWinners.length : 45.5;
+    totalWinnerRankSum += stepWinnerRank;
+    totalWinnerRankCount += actualWinners.length;
+
+    const exactHits = predictedTop5.filter((n) => winnerSet.has(n)).length;
+    totalHits += exactHits;
+    if (exactHits >= 1) hitsGe1Count++;
+    totalBrier += stepBrier;
+
+    steps.push({
+      stepIndex: t,
+      drawDate: actualDraw.date || `T-${t}`,
+      trainingDepth: trainHistory.length,
+      cycleLengthUsed,
+      predictedTop5,
+      actualWinners,
+      exactHits,
+      brierScore: parseFloat(stepBrier.toFixed(6)),
+      meanWinnerRank: parseFloat(meanStepRank.toFixed(1)),
+    });
+  }
+
+  const meanHitsPerDraw = totalHits / evalSteps;
+  const atLeastOneHitRate = hitsGe1Count / evalSteps;
+  const meanBrierScore = totalBrier / evalSteps;
+  const brierSkillScore =
+    baselineBrierScore > 0 ? 1 - meanBrierScore / baselineBrierScore : 0;
+  const meanWinnerRank =
+    totalWinnerRankCount > 0 ? totalWinnerRankSum / totalWinnerRankCount : 45.5;
+  const liftVsRandom = baselineHitsPerDraw > 0 ? meanHitsPerDraw / baselineHitsPerDraw : 1;
+
+  // Z-score hypergéométrique exact sur les hits cumulés (n = 5 * evalSteps tirages binaires approx. ou exact variance hypergéométrique)
+  const varPerDraw =
+    BALLS_PER_DRAW * p0 * (1 - p0) * ((TOTAL_BALLS - BALLS_PER_DRAW) / (TOTAL_BALLS - 1));
+  const totalStd = Math.sqrt(Math.max(1e-9, evalSteps * varPerDraw));
+  const zScore = Number(((totalHits - evalSteps * baselineHitsPerDraw) / totalStd).toFixed(3));
+  const pValue = Number(patternNormalUpperPValue(zScore).toFixed(5));
+
+  const verdict: PatternWalkForwardResult['verdict'] =
+    zScore >= 1.645
+      ? 'OUTPERFORMS_H0'
+      : zScore <= -1.645
+      ? 'UNDERPERFORMS_H0'
+      : 'PARITY_H0';
+
+  // Calibration empirique Bayésienne des poids des canaux Stouffer depuis l'OOS
+  const calibrateChannelWeight = (samples: number[]): number => {
+    if (samples.length < 5) return 1.0;
+    const meanCov = samples.reduce((a, b) => a + b, 0) / samples.length;
+    const varCov =
+      samples.reduce((a, b) => a + Math.pow(b - meanCov, 2), 0) / Math.max(1, samples.length - 1);
+    const seCov = Math.sqrt(Math.max(1e-9, varCov / samples.length));
+    const tStat = meanCov / seCov;
+    const cred = samples.length / (samples.length + TOTAL_BALLS);
+    return parseFloat(
+      Math.max(0.45, Math.min(2.0, Math.exp(cred * Math.tanh(tStat / Math.sqrt(6))))).toFixed(4)
+    );
+  };
+
+  const calibratedChannelWeights: StoufferChannelWeights = {
+    primed: calibrateChannelWeight(channelCovSums.primed),
+    transition: calibrateChannelWeight(channelCovSums.transition),
+    periodic: calibrateChannelWeight(channelCovSums.periodic),
+    phase: calibrateChannelWeight(channelCovSums.phase),
+    synergy: calibrateChannelWeight(channelCovSums.synergy),
+    machine: hasMachineChannel ? calibrateChannelWeight(channelCovSums.machine) : 1.0,
+  };
+
+  const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+  return {
+    drawName,
+    cycleLengthMode: mode,
+    evaluatedDraws: evalSteps,
+    meanHitsPerDraw: parseFloat(meanHitsPerDraw.toFixed(4)),
+    baselineHitsPerDraw: parseFloat(baselineHitsPerDraw.toFixed(4)),
+    atLeastOneHitRate: parseFloat(atLeastOneHitRate.toFixed(4)),
+    baselineAtLeastOneHitRate: parseFloat(baselineAtLeastOneHitRate.toFixed(4)),
+    liftVsRandom: parseFloat(liftVsRandom.toFixed(3)),
+    meanBrierScore: parseFloat(meanBrierScore.toFixed(6)),
+    baselineBrierScore: parseFloat(baselineBrierScore.toFixed(6)),
+    brierSkillScore: parseFloat(brierSkillScore.toFixed(4)),
+    meanWinnerRank: parseFloat(meanWinnerRank.toFixed(2)),
+    zScore,
+    pValue,
+    verdict,
+    calibratedChannelWeights,
+    hasMachineChannel,
+    steps,
+    elapsedMs: Math.round(Math.max(0, endMs - startMs)),
+  };
+}
+
+/**
+ * Pont léger et déterministe vers le moteur principal (Orchestrateur / Scorer / EpiGenome).
+ * Retourne des modulateurs continus strictement rétractés par maxCredibility (Empirical-Bayes FDR) :
+ * vaut ~0 sur bruit pur i.i.d. et s'active continûment lorsqu'un signal multi-cycles prouvé existe.
+ */
+export function computePatternConvergenceSignal(
+  drawName: string,
+  history: DrawResult[],
+  cycleLength: number = 10
+): PatternConvergenceSignal {
+  const purified = purifyHistoryForDraw(drawName, history);
+  const zScoresByBall: Record<number, number> = {};
+  const modifiersByBall: Record<number, number> = {};
+  for (let n = 1; n <= TOTAL_BALLS; n++) {
+    zScoresByBall[n] = 0;
+    modifiersByBall[n] = 0;
+  }
+
+  if (purified.length < 15) {
+    return {
+      drawName,
+      optimalCycleLength: cycleLength,
+      maxCredibility: 0,
+      zScoresByBall,
+      modifiersByBall,
+    };
+  }
+
+  const ms = discoverMultiScalePatterns(drawName, purified, { maxPatternsPerCategory: 40 });
+  const maxCredibility = Math.max(
+    0,
+    Math.min(1, (ms.fusedSelectionConfidence - 25.4) / (95.0 - 25.4))
+  );
+  const maturity = 1.0 - Math.exp(-purified.length / (TOTAL_BALLS / 3)); // ~1 - exp(-N/30)
+  const gate = maxCredibility * maturity;
+
+  for (const cand of ms.fusedCandidateRankings) {
+    const z = cand.stoufferZScore ?? 0;
+    zScoresByBall[cand.number] = z;
+    modifiersByBall[cand.number] = parseFloat((gate * Math.tanh(z / Math.sqrt(BALLS_PER_DRAW))).toFixed(6));
+  }
+
+  return {
+    drawName,
+    optimalCycleLength: ms.optimalCycleLength,
+    maxCredibility: parseFloat(maxCredibility.toFixed(4)),
+    zScoresByBall,
+    modifiersByBall,
+  };
+}

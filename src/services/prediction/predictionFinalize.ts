@@ -28,6 +28,7 @@ import { applyPCADenoising } from "./scoringEngine";
 import { resolveForensicAdjustments } from "./forensicAdjustments";
 import { normalizeDrawName } from "../../constants";
 import type { PredictionSourceModule, AppliedInferenceConfig } from "../../types";
+import { computePatternConvergenceSignal } from "./patternDiscoveryService";
 
 const TICKET_SIZE = 5;
 
@@ -648,12 +649,31 @@ export const refinalizePredictionSelection = async (params: {
     drawName
   );
   const forensicAdjustments = await resolveForensicAdjustments(syntheticContext, baseScores);
+  const mergedModifiers: Record<number, Partial<Record<string, number>>> = {};
+  for (const [k, v] of Object.entries(forensicAdjustments.dynamicWeightModifiers || {})) {
+    mergedModifiers[Number(k)] = { ...(v || {}) };
+  }
+  const patternSignal = computePatternConvergenceSignal(drawName, boundedHistory);
+  if (patternSignal.maxCredibility > 0) {
+    const channelNorm = Math.max(1, Object.keys(AlgoKey).length);
+    for (let n = 1; n <= 90; n++) {
+      const mod = patternSignal.modifiersByBall[n] || 0;
+      if (mod !== 0) {
+        if (!mergedModifiers[n]) mergedModifiers[n] = {};
+        const delta = mod / Math.sqrt(channelNorm);
+        mergedModifiers[n][AlgoKey.SEQUENCE_PATTERN] =
+          (mergedModifiers[n][AlgoKey.SEQUENCE_PATTERN] || 0) + delta;
+        mergedModifiers[n][AlgoKey.AFFINITY] =
+          (mergedModifiers[n][AlgoKey.AFFINITY] || 0) + delta;
+      }
+    }
+  }
   const enrichedMetrics: EnhancedMetrics = {
     ...enhancedMetrics,
     proximityDiagnostic: forensicAdjustments.proximityScores,
     missedModulator: forensicAdjustments.missedScores,
     driftCorrection: forensicAdjustments.driftScores,
-    dynamicWeightModifiers: forensicAdjustments.dynamicWeightModifiers,
+    dynamicWeightModifiers: mergedModifiers,
   };
   const rescored = calculateScores(
     features,

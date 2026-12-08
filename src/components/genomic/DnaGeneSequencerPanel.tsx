@@ -28,7 +28,15 @@ import {
   type DnaGeneProofStatus,
 } from "../../services/prediction/dnaGeneSequenceService";
 import { evaluateDnaGeneSequencerWalkForwardAsync } from "../../services/prediction/epigenomeWalkForwardLauncher";
-import { getDrawNetworkId, INTER_DRAW_NETWORKS } from "../../constants";
+import {
+  blendWeightsWithEpigenome,
+  computeContinuousEpigenomeApplyFactor,
+} from "../../services/prediction/epigenomeLiveAdapter";
+import {
+  drawHasMachineNumbers,
+  getDrawNetworkId,
+  INTER_DRAW_NETWORKS,
+} from "../../constants";
 import { fetchResults } from "../../services/lotteryService";
 import type { DrawResult } from "../../types";
 import { AlgoKey } from "../../shared/prediction.types";
@@ -415,6 +423,33 @@ export const DnaGeneSequencerPanel: React.FC<{
         100
       : 0;
 
+  const hasMachine = drawHasMachineNumbers(drawName, history);
+  const networkId = getDrawNetworkId(drawName);
+  const networkLabel = networkId
+    ? `${networkId === "hebdomadaire" ? "Hebdomadaire" : "Quotidien"} (${INTER_DRAW_NETWORKS[networkId].drawNames.length})`
+    : "Isolé";
+  const { applyFactor: liveGammaEpi, weightedMeanEbCredibility } =
+    computeContinuousEpigenomeApplyFactor(result);
+  const liveBlendedWeights = blendWeightsWithEpigenome(
+    globalWeights,
+    {
+      synthesis: result,
+      applyFactor: liveGammaEpi,
+      weightedMeanEbCredibility,
+      scoringContext: {
+        applyFactor: liveGammaEpi,
+        epistaticCoherenceScore: sequenceMetrics.epistaticCoherenceScore,
+        couplings: epistaticCouplings,
+        codons,
+        geneWeights: result.optimizedWeights,
+        sequenceSignature: sequenceMetrics.sequenceSignature,
+      },
+      epigenomeDriftConfidencePct: 0,
+      summary: {} as never,
+    },
+    hasMachine
+  );
+
   return (
     <div className="space-y-6">
       {/* En-tête de calibration et actions principales */}
@@ -425,6 +460,12 @@ export const DnaGeneSequencerPanel: React.FC<{
               <span className="text-cyan-400 font-semibold">Séquenceur Épistasique ADN</span>
               <span aria-hidden="true">·</span>
               <span>{drawName}</span>
+              <span aria-hidden="true">·</span>
+              <span>Réseau {networkLabel}</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-emerald-400 tabular-nums">
+                γ_epi {(liveGammaEpi * 100).toFixed(1)}%
+              </span>
               <span aria-hidden="true">·</span>
               <span>Régime {regimeContext.regime} (H={regimeContext.hurst.toFixed(3)})</span>
               <span aria-hidden="true">·</span>
@@ -506,11 +547,11 @@ export const DnaGeneSequencerPanel: React.FC<{
           </div>
 
           <div className="p-4 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
-            <div className="text-xs text-slate-400 font-medium">Régulation &amp; Sources Fusionnées</div>
+            <div className="text-xs text-slate-400 font-medium">Régulation Live γ_epi &amp; Sources</div>
             <div className="text-2xl font-mono font-bold text-white tabular-nums">
-              {(sequenceMetrics.maxWeightDelta * 100).toFixed(2)}
-              <span className="text-xs text-slate-400 font-normal ml-1.5">
-                % Δmax (τ={(sequenceMetrics.criticalThreshold * 100).toFixed(1)}%)
+              {(liveGammaEpi * 100).toFixed(1)}
+              <span className="text-xs text-cyan-400 font-normal ml-1.5">
+                % (Δmax {(sequenceMetrics.maxWeightDelta * 100).toFixed(2)}%)
               </span>
             </div>
             <div className="text-xs font-mono text-slate-400 tabular-nums">
@@ -747,6 +788,22 @@ export const DnaGeneSequencerPanel: React.FC<{
               </button>
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">{selectedGeneNode.rationale}</p>
+            <div className="grid grid-cols-3 gap-3 p-3 bg-slate-900/70 border border-slate-800 rounded-lg text-xs font-mono tabular-nums">
+              <div>
+                <span className="text-slate-400 block">Base Persisté wᵢ</span>
+                <span className="text-slate-100 font-semibold">{(selectedGeneNode.initialWeight * 100).toFixed(2)}%</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Cible Synthétisée EpiGenome</span>
+                <span className="text-cyan-400 font-semibold">{(selectedGeneNode.optimizedWeight * 100).toFixed(2)}%</span>
+              </div>
+              <div>
+                <span className="text-slate-400 block">Live Inférence (γ_epi {(liveGammaEpi * 100).toFixed(0)}%)</span>
+                <span className="text-emerald-400 font-semibold">
+                  {((liveBlendedWeights[selectedGeneNode.key] ?? selectedGeneNode.optimizedWeight) * 100).toFixed(2)}%
+                </span>
+              </div>
+            </div>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 text-xs font-mono tabular-nums pt-2 border-t border-slate-800">
               <div>
                 <span className="text-slate-400 block">Forensic</span>
@@ -998,9 +1055,10 @@ export const DnaGeneSequencerPanel: React.FC<{
                     onClick={() => handleSort("optimizedWeight")}
                     className="inline-flex items-center gap-1 hover:text-white cursor-pointer"
                   >
-                    Poids Synthétisé <ArrowUpDown size={11} />
+                    Base → Synthétisé <ArrowUpDown size={11} />
                   </button>
                 </th>
+                <th className="py-3 px-3 text-right">Live γ_epi</th>
                 <th className="py-3 px-3 text-right">
                   <button
                     onClick={() => handleSort("weightDelta")}
@@ -1032,6 +1090,8 @@ export const DnaGeneSequencerPanel: React.FC<{
               {filteredAndSortedGenes.map((node) => {
                 const exp = EXPRESSION_LABELS[node.expressionState];
                 const isSelected = selectedGeneKey === node.key;
+                const liveBlendedPct =
+                  (liveBlendedWeights[node.key] ?? node.optimizedWeight) * 100;
                 return (
                   <tr
                     key={node.key}
@@ -1074,6 +1134,9 @@ export const DnaGeneSequencerPanel: React.FC<{
                       <span className="font-bold text-white">
                         {(node.optimizedWeight * 100).toFixed(2)}%
                       </span>
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-cyan-400 font-semibold whitespace-nowrap">
+                      {liveBlendedPct.toFixed(2)}%
                     </td>
                     <td
                       className={`py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap ${

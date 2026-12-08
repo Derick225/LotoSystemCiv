@@ -104,6 +104,8 @@ export type PredictionSourceModule =
   | "orchestration"
   | "combinations"
   | "clustering"
+  | "decision_forest"
+  | "pattern_discovery"
   | "what_if"
   | "scenario_adopted"
   | "manual";
@@ -871,6 +873,9 @@ export interface ForestVote {
   candidate: number;
   score: number;
   rawScore?: number;
+  modeAffinity?: number;
+  mahalanobisDistance?: number;
+  rank?: number;
   votes: { temporal: number; spatial: number; structural: number };
   decisionPath: DecisionNode;
   features: { isConsensusTrap: boolean; values?: number[] };
@@ -881,6 +886,9 @@ export interface DecisionNode {
   type: "condition" | "leaf" | "outcome";
   label: string;
   prob?: number;
+  threshold?: number;
+  featureValue?: number;
+  branchDirection?: "right" | "left";
   children?: DecisionNode[];
 }
 

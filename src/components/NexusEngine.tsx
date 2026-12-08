@@ -66,6 +66,8 @@ const DERIVED_SOURCE_MODULES = new Set<PredictionSourceModule>([
   "orchestration",
   "combinations",
   "clustering",
+  "decision_forest",
+  "pattern_discovery",
   "meta_platinum",
   "scenario_adopted",
   "what_if",

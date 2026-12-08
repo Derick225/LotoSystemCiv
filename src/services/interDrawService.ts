@@ -2052,15 +2052,31 @@ export const calculateInterDrawVector = (
     }
   }
 
-  // 2. Récupération de l'historique du prédécesseur (Zéro autocorrélation avec soi-même)
+  // 2. Récupération de l'historique du prédécesseur (Zéro autocorrélation avec soi-même, étanchéité inter-réseaux AGENTS.md)
+  let sourceDrawName = relation.predecessor.name;
   let predHistory: DrawResult[] = [];
   if (predecessorHistory && predecessorHistory.length > 0) {
-    predHistory = purifyHistoryForDraw(relation.predecessor.name, predecessorHistory);
+    const explicitDrawName = predecessorHistory.find((d) => typeof d.drawName === 'string' && d.drawName.trim().length > 0)?.drawName;
+    if (explicitDrawName) {
+      if (
+        normalizeDrawName(explicitDrawName) !== normalizeDrawName(drawName) &&
+        areDrawsInSameNetwork(drawName, explicitDrawName)
+      ) {
+        // Graphe complet intra-réseau (AGENTS.md) : tout tirage pair du même réseau peut servir de source explicite.
+        sourceDrawName = explicitDrawName;
+        predHistory = purifyHistoryForDraw(sourceDrawName, predecessorHistory);
+      } else {
+        // Rejet strict d'une injection inter-réseaux ou d'auto-corrélation sur soi-même.
+        predHistory = [];
+      }
+    } else {
+      predHistory = purifyHistoryForDraw(sourceDrawName, predecessorHistory);
+    }
   } else {
-    const predHistoryKey = globalCache.generateKey('history', relation.predecessor.name);
+    const predHistoryKey = globalCache.generateKey('history', sourceDrawName);
     const cachedPredHistory = purifyHistoryForDraw(
-      relation.predecessor.name,
-      (globalCache.getSync<DrawResult[]>(predHistoryKey, relation.predecessor.name) || [])
+      sourceDrawName,
+      (globalCache.getSync<DrawResult[]>(predHistoryKey, sourceDrawName) || [])
         .filter(d => !d.id?.startsWith('deterministic-'))
     );
     if (cachedPredHistory.length > 0) {
@@ -2068,7 +2084,7 @@ export const calculateInterDrawVector = (
     } else {
       // ZÉRO FAUSSE DONNÉE : sans historique réel du prédécesseur, le vecteur de report
       // reste neutre et inopérant plutôt que d'inférer sur une base fictive.
-      logger.warn(`[InterDrawService] Données prédécesseur non synchronisées pour '${relation.predecessor.name}' : vecteur inter-tirages neutre (aucune donnée simulée).`);
+      logger.warn(`[InterDrawService] Données prédécesseur non synchronisées pour '${sourceDrawName}' : vecteur inter-tirages neutre (aucune donnée simulée).`);
       vec.fill(THEORETICAL_SINGLE_PROB);
       return vec;
     }
@@ -2091,8 +2107,8 @@ export const calculateInterDrawVector = (
 
   // 1. Exécution du modèle bayésien continu initial avec auto-calibration
   const predLaggedHistory = predHistory.slice(0, 5).map(d => d.gagnants);
-  const retroAlpha = deriveRetrospectiveOptimalAlpha(pairedPairs, predLaggedHistory, drawName, relation.predecessor.name);
-  const engine = runBayesianResonanceEngine(pairedPairs, lastWinners, predLaggedHistory, retroAlpha, undefined, drawName, relation.predecessor.name);
+  const retroAlpha = deriveRetrospectiveOptimalAlpha(pairedPairs, predLaggedHistory, drawName, sourceDrawName);
+  const engine = runBayesianResonanceEngine(pairedPairs, lastWinners, predLaggedHistory, retroAlpha, undefined, drawName, sourceDrawName);
   for (let n = 1; n <= 90; n++) {
     vec[n] = engine.fullCandidateScores[n] || THEORETICAL_SINGLE_PROB;
   }
@@ -2105,7 +2121,7 @@ export const calculateInterDrawVector = (
 
   for (const otherName of networkDrawNames) {
     if (normalizeDrawName(otherName) === normalizeDrawName(drawName) ||
-        normalizeDrawName(otherName) === normalizeDrawName(relation.predecessor.name)) {
+        normalizeDrawName(otherName) === normalizeDrawName(sourceDrawName)) {
       continue;
     }
 

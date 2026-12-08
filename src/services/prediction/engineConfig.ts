@@ -36,6 +36,8 @@ export const PREDICTION_SOURCE_LABELS: Record<PredictionSourceModule, string> = 
   orchestration: "Orchestration Harmonique",
   combinations: "Architecte Combinatoire",
   clustering: "Profils & Clustering",
+  decision_forest: "Arbres de Décision & Forêts",
+  pattern_discovery: "Motifs Répétitifs (Multi-Cycles)",
   what_if: "Simulateur What-If",
   scenario_adopted: "Scénario Adopté",
   manual: "Saisie Manuelle",
