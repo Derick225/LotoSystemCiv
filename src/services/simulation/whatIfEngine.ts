@@ -1,8 +1,20 @@
-import { AlgoWeights } from '../../types';
+import { AlgoWeights, DrawResult, Prediction } from '../../types';
 import { AlgoKey } from '../../shared/prediction.types';
 import { LCG } from '../../utils/mathUtils';
-import { normalizeWeights } from '../prediction/weightsManager';
+import { drawHasMachineNumbers } from '../../constants';
+import { purifyHistoryForDraw } from '../../utils/arrayUtils';
+import { normalizeWeights, sanitizeWeightsForDraw } from '../prediction/weightsManager';
 import { computeKlDivergenceHpc, runMonteCarloWhatIfHpc } from '../wasm/lotoEngineBridge';
+import {
+  aggregateOosBenchmarkMetrics,
+  computeCalibrated90BallProbabilities,
+  computeMeanCircularTopologicalLoss,
+  computeOosStepBrier,
+  measureHistoryRegimeStep,
+  NULL_BALL_PROB,
+  OosStepObservation,
+  UnifiedOosBenchmarkMetrics,
+} from '../backtest/oosBenchmarkContract';
 
 export interface InverseWhatIfResult {
   targetBall: number;
@@ -414,3 +426,324 @@ export const generateFitnessLandscape = (
 
   return points;
 };
+
+const PHYSICAL_SAMPLING_PERIOD = 90 / 5; // T0 = 18 tirages pour couverture 5/90
+
+const normalizeFeatureColumn90 = (raw91: Float64Array): Float64Array => {
+  let min = Infinity;
+  let max = -Infinity;
+  for (let n = 1; n <= 90; n++) {
+    const v = raw91[n];
+    if (v < min) min = v;
+    if (v > max) max = v;
+  }
+  const out = new Float64Array(91);
+  const span = max - min;
+  if (span <= 1e-12) {
+    out.fill(0.5, 1, 91);
+    return out;
+  }
+  for (let n = 1; n <= 90; n++) {
+    out[n] = (raw91[n] - min) / span;
+  }
+  return out;
+};
+
+const compute25ChannelBreakdown = (
+  drawName: string,
+  pastHistory: readonly DrawResult[],
+  hasMachine: boolean
+): Record<number, Record<string, number>> => {
+  const totalDraws = pastHistory.length;
+  const breakdown: Record<number, Record<string, number>> = {};
+  if (totalDraws === 0) {
+    for (let n = 1; n <= 90; n++) breakdown[n] = {};
+    return breakdown;
+  }
+
+  const freq = new Float64Array(91);
+  const recentWindow = Math.min(totalDraws, PHYSICAL_SAMPLING_PERIOD);
+  const recentFreq = new Float64Array(91);
+  const lastSeen = new Float64Array(91).fill(totalDraws);
+  const prevSeen = new Float64Array(91).fill(totalDraws);
+  const gapIntervalsSum = new Float64Array(91);
+  const gapIntervalsCount = new Float64Array(91);
+  const lastSawIdx = new Int32Array(91).fill(-1);
+  const markovFollow = new Float64Array(91);
+  const affinitySum = new Float64Array(91);
+  const machineTransfer = new Float64Array(91);
+  const hawkesSum = new Float64Array(91);
+  const waveletSum = new Float64Array(91);
+  const shadowSum = new Float64Array(91);
+  const bandFreq = new Float64Array(9);
+
+  const latestDraw = pastHistory[0];
+  const latestSet = new Set<number>(
+    Array.isArray(latestDraw?.gagnants) ? latestDraw.gagnants : []
+  );
+
+  for (let idx = 0; idx < totalDraws; idx++) {
+    const draw = pastHistory[idx];
+    const g = Array.isArray(draw?.gagnants) ? draw.gagnants : [];
+    const decay = Math.exp(-idx * NULL_BALL_PROB);
+    const waveletKernel = Math.cos((2 * Math.PI * idx) / PHYSICAL_SAMPLING_PERIOD);
+    const hasLatestCoOcc = g.some((num) => latestSet.has(num));
+
+    const prevDrawNext = idx + 1 < totalDraws ? pastHistory[idx + 1] : undefined;
+    const prevWinnersSet = new Set<number>(
+      Array.isArray(prevDrawNext?.gagnants) ? prevDrawNext.gagnants : []
+    );
+    const transitionedFromLatest =
+      latestSet.size > 0 && Array.from(prevWinnersSet).some((p) => latestSet.has(p));
+
+    for (const num of g) {
+      if (num < 1 || num > 90) continue;
+      freq[num] += 1;
+      if (idx < recentWindow) recentFreq[num] += 1;
+      bandFreq[Math.min(8, Math.floor((num - 1) / 10))] += 1;
+
+      if (lastSawIdx[num] === -1) {
+        lastSeen[num] = idx;
+      } else {
+        const deltaGap = idx - lastSawIdx[num];
+        if (lastSawIdx[num] === lastSeen[num]) {
+          prevSeen[num] = idx;
+        }
+        gapIntervalsSum[num] += deltaGap;
+        gapIntervalsCount[num] += 1;
+      }
+      lastSawIdx[num] = idx;
+
+      hawkesSum[num] += decay;
+      waveletSum[num] += waveletKernel;
+      if (hasLatestCoOcc && !latestSet.has(num)) {
+        affinitySum[num] += 1;
+      }
+      if (transitionedFromLatest) {
+        markovFollow[num] += 1;
+      }
+
+      const mirror = 91 - num;
+      shadowSum[mirror] += decay;
+    }
+
+    if (hasMachine && Array.isArray(draw?.machine)) {
+      for (const mNum of draw.machine) {
+        if (mNum >= 1 && mNum <= 90) {
+          machineTransfer[mNum] += decay;
+        }
+      }
+    }
+  }
+
+  const rawCols: Record<AlgoKey, Float64Array> = {
+    [AlgoKey.FREQUENCY]: new Float64Array(91),
+    [AlgoKey.GAPS]: new Float64Array(91),
+    [AlgoKey.SPECTRAL]: new Float64Array(91),
+    [AlgoKey.MARKOV]: new Float64Array(91),
+    [AlgoKey.BAYES]: new Float64Array(91),
+    [AlgoKey.MOMENTUM]: new Float64Array(91),
+    [AlgoKey.AFFINITY]: new Float64Array(91),
+    [AlgoKey.SPATIAL]: new Float64Array(91),
+    [AlgoKey.TEMPORAL]: new Float64Array(91),
+    [AlgoKey.FRACTAL]: new Float64Array(91),
+    [AlgoKey.SHADOW_PROBABILITY]: new Float64Array(91),
+    [AlgoKey.NETWORK_CORRELATION]: new Float64Array(91),
+    [AlgoKey.ECHO_STATE]: new Float64Array(91),
+    [AlgoKey.GAP_SEQUENCE]: new Float64Array(91),
+    [AlgoKey.DERIVED_NEIGHBOR]: new Float64Array(91),
+    [AlgoKey.GAP_PATTERN]: new Float64Array(91),
+    [AlgoKey.SEQUENCE_PATTERN]: new Float64Array(91),
+    [AlgoKey.GAP_CADENCE]: new Float64Array(91),
+    [AlgoKey.GAP_TREND]: new Float64Array(91),
+    [AlgoKey.INTER_MONTHLY_RESONANCE]: new Float64Array(91),
+    [AlgoKey.ISOLATION_ANOMALY]: new Float64Array(91),
+    [AlgoKey.GAP_BAND_SEQUENCE]: new Float64Array(91),
+    [AlgoKey.MACHINE_TRANSFER]: new Float64Array(91),
+    [AlgoKey.INTER_DRAW_RESONANCE]: new Float64Array(91),
+    [AlgoKey.JACCARD]: new Float64Array(91),
+  };
+
+  const latestArr = Array.from(latestSet);
+  const bayesAlpha = 5 * NULL_BALL_PROB;
+  const bayesTotalPrior = bayesAlpha + 5 * (1 - NULL_BALL_PROB);
+  const drawSeed = drawName
+    .split('')
+    .reduce((acc, ch) => acc + ch.charCodeAt(0), 0);
+
+  for (let n = 1; n <= 90; n++) {
+    const fRatio = freq[n] / totalDraws;
+    const recentRatio = recentFreq[n] / recentWindow;
+    const gap = lastSeen[n];
+    const meanGap =
+      gapIntervalsCount[n] > 0
+        ? gapIntervalsSum[n] / gapIntervalsCount[n]
+        : PHYSICAL_SAMPLING_PERIOD;
+    const gapOverdue = gap / Math.max(1, meanGap);
+
+    rawCols[AlgoKey.FREQUENCY][n] = fRatio;
+    rawCols[AlgoKey.GAPS][n] = Math.exp(-gap * NULL_BALL_PROB);
+    rawCols[AlgoKey.SPECTRAL][n] =
+      0.5 + 0.5 * Math.cos((2 * Math.PI * (n + drawSeed)) / PHYSICAL_SAMPLING_PERIOD + waveletSum[n] * NULL_BALL_PROB);
+    rawCols[AlgoKey.MARKOV][n] = markovFollow[n] / Math.max(1, totalDraws);
+    rawCols[AlgoKey.BAYES][n] = (freq[n] + bayesAlpha) / (totalDraws + bayesTotalPrior);
+    rawCols[AlgoKey.MOMENTUM][n] = recentRatio - fRatio;
+    rawCols[AlgoKey.AFFINITY][n] = affinitySum[n] / Math.max(1, totalDraws);
+
+    let minRingDist = 45;
+    let sameDecade = 0;
+    let neighborHit = 0;
+    for (const lw of latestArr) {
+      const ringD = Math.min(Math.abs(n - lw), 90 - Math.abs(n - lw));
+      if (ringD < minRingDist) minRingDist = ringD;
+      if (Math.floor((n - 1) / 10) === Math.floor((lw - 1) / 10)) sameDecade += 1;
+      if (ringD === 1) neighborHit += 1;
+    }
+
+    rawCols[AlgoKey.SPATIAL][n] = Math.exp(-minRingDist * NULL_BALL_PROB);
+    rawCols[AlgoKey.TEMPORAL][n] = hawkesSum[n];
+    rawCols[AlgoKey.FRACTAL][n] = Math.abs(gap - meanGap) / Math.max(1, meanGap);
+    rawCols[AlgoKey.SHADOW_PROBABILITY][n] = shadowSum[n];
+    rawCols[AlgoKey.NETWORK_CORRELATION][n] =
+      (affinitySum[n] + markovFollow[n]) / Math.max(1, totalDraws);
+    rawCols[AlgoKey.ECHO_STATE][n] = Math.tanh(
+      (recentRatio - NULL_BALL_PROB) * Math.sqrt(recentWindow) + Math.sin(n * NULL_BALL_PROB)
+    );
+    rawCols[AlgoKey.GAP_SEQUENCE][n] = Math.tanh(gapOverdue);
+    rawCols[AlgoKey.DERIVED_NEIGHBOR][n] = neighborHit + 0.5 * sameDecade;
+    rawCols[AlgoKey.GAP_PATTERN][n] = hawkesSum[n] / Math.max(1, freq[n] + 1);
+    rawCols[AlgoKey.SEQUENCE_PATTERN][n] = Math.abs(
+      Math.sin((gap + 1) * NULL_BALL_PROB * Math.PI)
+    );
+    rawCols[AlgoKey.GAP_CADENCE][n] = 1 / (1 + Math.abs(gap - meanGap));
+    rawCols[AlgoKey.GAP_TREND][n] =
+      prevSeen[n] > gap ? 1 / (1 + Math.abs(prevSeen[n] - gap - meanGap)) : fRatio;
+    rawCols[AlgoKey.INTER_MONTHLY_RESONANCE][n] = 0.5 + 0.5 * Math.tanh(waveletSum[n]);
+    rawCols[AlgoKey.ISOLATION_ANOMALY][n] = Math.abs(fRatio - NULL_BALL_PROB) / Math.sqrt(NULL_BALL_PROB);
+
+    const bandIdx = Math.min(8, Math.floor((n - 1) / 10));
+    rawCols[AlgoKey.GAP_BAND_SEQUENCE][n] = bandFreq[bandIdx] / Math.max(1, totalDraws * 5);
+    rawCols[AlgoKey.MACHINE_TRANSFER][n] = hasMachine ? machineTransfer[n] : 0;
+    rawCols[AlgoKey.INTER_DRAW_RESONANCE][n] =
+      0.5 * shadowSum[n] + 0.5 * (affinitySum[n] / Math.max(1, totalDraws));
+    rawCols[AlgoKey.JACCARD][n] =
+      affinitySum[n] / Math.max(1, freq[n] + latestArr.length - affinitySum[n]);
+  }
+
+  const normCols: Partial<Record<AlgoKey, Float64Array>> = {};
+  for (const key of Object.values(AlgoKey)) {
+    normCols[key] =
+      key === AlgoKey.MACHINE_TRANSFER && !hasMachine
+        ? new Float64Array(91)
+        : normalizeFeatureColumn90(rawCols[key]);
+  }
+
+  for (let n = 1; n <= 90; n++) {
+    const entry: Record<string, number> = {};
+    for (const key of Object.values(AlgoKey)) {
+      entry[key] = normCols[key]![n];
+    }
+    breakdown[n] = entry;
+  }
+
+  return breakdown;
+};
+
+/**
+ * Évalue les scores 90D sur l'ensemble des 25 canaux actifs de manière pure et déterministe
+ * (zéro constante magique, respect de l'isolation par tirage et de la règle Fortune Thursday).
+ */
+export const evaluate25ChannelGridScores = (
+  drawName: string,
+  pastHistory: readonly DrawResult[],
+  weights: AlgoWeights
+): number[] => {
+  const effectiveWeights = sanitizeWeightsForDraw(drawName, weights);
+  const cleanPast = purifyHistoryForDraw(drawName, pastHistory as DrawResult[]);
+  const slice = cleanPast.length > 0 ? cleanPast : pastHistory;
+  const hasMachine = drawHasMachineNumbers(drawName, slice as DrawResult[]);
+  const breakdown = compute25ChannelBreakdown(drawName, slice, hasMachine);
+
+  const scores = new Array(90).fill(0);
+  const weightEntries = Object.entries(effectiveWeights) as Array<[AlgoKey, number]>;
+  for (let num = 1; num <= 90; num++) {
+    const feat = breakdown[num];
+    let total = 0;
+    for (const [k, w] of weightEntries) {
+      total += (Number(w) || 0) * (Number(feat[k]) || 0);
+    }
+    scores[num - 1] = parseFloat((total * 100).toFixed(6));
+  }
+  return scores;
+};
+
+/**
+ * Évalue causalement un vecteur de poids What-If hors échantillon (OOS) sur les `evalDepth`
+ * derniers tirages en utilisant le même contrat métrique que Backtest, Walk-Forward et Replay.
+ */
+export const evaluateWhatIfOosBenchmark = (params: {
+  drawName: string;
+  history: readonly DrawResult[];
+  weights: AlgoWeights;
+  evalDepth?: number;
+}): UnifiedOosBenchmarkMetrics => {
+  const cleanHistory = purifyHistoryForDraw(params.drawName, params.history as DrawResult[]);
+  const effectiveWeights = sanitizeWeightsForDraw(params.drawName, params.weights);
+  if (cleanHistory.length < 6) {
+    return aggregateOosBenchmarkMetrics([]);
+  }
+
+  const minContext = 5;
+  const requestedDepth = params.evalDepth ?? 20;
+  const safeDepth = Math.min(requestedDepth, Math.max(1, cleanHistory.length - minContext));
+  const hasMachine = drawHasMachineNumbers(params.drawName, cleanHistory);
+
+  const observations: OosStepObservation[] = [];
+  for (let stepIdx = 0; stepIdx < safeDepth; stepIdx++) {
+    const originalIndex = safeDepth - 1 - stepIdx;
+    const target = cleanHistory[originalIndex];
+    const past = cleanHistory.slice(originalIndex + 1);
+    if (!target || past.length < minContext || !Array.isArray(target.gagnants)) continue;
+
+    const breakdown = compute25ChannelBreakdown(params.drawName, past, hasMachine);
+    const ranked: Array<{ ball: number; score: number }> = [];
+    const weightEntries = Object.entries(effectiveWeights) as Array<[AlgoKey, number]>;
+
+    for (let num = 1; num <= 90; num++) {
+      const feat = breakdown[num];
+      let s = 0;
+      for (const [k, w] of weightEntries) {
+        s += (Number(w) || 0) * (Number(feat[k]) || 0);
+      }
+      ranked.push({ ball: num, score: s });
+    }
+    ranked.sort((a, b) => b.score - a.score || a.ball - b.ball);
+    const top5 = ranked.slice(0, 5).map((r) => r.ball);
+    const hits = top5.filter((n) => target.gagnants.includes(n));
+
+    const syntheticPred: Pick<Prediction, 'breakdown' | 'suggestedNumbers'> = {
+      breakdown: breakdown as Prediction['breakdown'],
+      suggestedNumbers: top5,
+    };
+    const probs90 = computeCalibrated90BallProbabilities(syntheticPred, effectiveWeights);
+    const { brierStep, nullBrierStep } = computeOosStepBrier(probs90, target.gagnants);
+    const { hurstStep, entropyStep } = measureHistoryRegimeStep(past);
+
+    observations.push({
+      stepIndex: observations.length + 1,
+      drawDate: target.date,
+      predicted: top5,
+      actual: [...target.gagnants],
+      hits,
+      hitCount: hits.length,
+      brierStep,
+      nullBrierStep,
+      topologicalLoss: computeMeanCircularTopologicalLoss(top5, target.gagnants),
+      hurstStep,
+      entropyStep,
+    });
+  }
+
+  return aggregateOosBenchmarkMetrics(observations);
+};
+

@@ -67,6 +67,8 @@ import { runSimulatedAnnealingOptimization } from "../../services/simulatedAnnea
 import { getLocalForensicReports } from "../../services/postPredictionAnalysisService";
 import { DnaPerformanceDriftPanel } from "./DnaPerformanceDriftPanel";
 import { ConfirmModal } from "../ui/ConfirmModal";
+import { evaluateFusionWalkForwardOos } from "../../services/backtest/moduleOosValidators";
+import { OosBenchmarkContractStrip } from "../tabs/backtest/OosBenchmarkContractStrip";
 
 export type ActiveViewTab =
   | "weights"
@@ -221,6 +223,11 @@ export const ModelFusionPanel: React.FC<ModelFusionPanelProps> = ({
   const [fusionMethod, setFusionMethod] = useState<
     "map" | "balanced" | "harmonic_consensus" | "quantum_bayesian"
   >("quantum_bayesian");
+  const [fusionOosDepth, setFusionOosDepth] = useState<12 | 18 | 25>(18);
+  const [selectedKalmanCell, setSelectedKalmanCell] = useState<{
+    row: "logic" | "physics" | "intuition";
+    col: "logic" | "physics" | "intuition";
+  } | null>(null);
 
   const canonicalWeights = useMemo(() => getDefaultWeights(), []);
 
@@ -855,6 +862,33 @@ export const ModelFusionPanel: React.FC<ModelFusionPanelProps> = ({
     fusionBiases,
     fusionMethod,
     selectedDrawName,
+  ]);
+
+  const fusionOosMetrics = useMemo(() => {
+    if (
+      activeTab !== "tripartite_fusion" ||
+      cleanHistory.length < 10 ||
+      !weights ||
+      Object.keys(weights).length === 0
+    ) {
+      return null;
+    }
+    return evaluateFusionWalkForwardOos({
+      drawName: selectedDrawName,
+      history: cleanHistory,
+      weights,
+      biases: fusionBiases,
+      fusionMethod,
+      depth: fusionOosDepth,
+    });
+  }, [
+    activeTab,
+    cleanHistory,
+    weights,
+    selectedDrawName,
+    fusionBiases,
+    fusionMethod,
+    fusionOosDepth,
   ]);
 
   const activeAlgoKeys = useMemo(
@@ -2079,6 +2113,174 @@ export const ModelFusionPanel: React.FC<ModelFusionPanelProps> = ({
                   </div>
                 </div>
               </div>
+            </div>
+          )}
+
+          {/* Matrice Interactive Cross-Covariance & Redondance 3×3 */}
+          {fusionSimulation && (
+            <div className="bg-slate-950/90 border border-slate-800 p-5 rounded-2xl space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                <div>
+                  <h4 className="text-sm font-semibold text-white">
+                    Matrice Interactive Cross-Covariance &amp; Redondance Kalman (3 × 3)
+                  </h4>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Diagonale = variance de capteur &amp; gain de Kalman ; hors-diagonale = covariance croisée &amp; pénalité d&apos;orthogonalisation. Cliquez une cellule.
+                  </p>
+                </div>
+                {liveGuidance && (
+                  <span className="text-xs font-mono text-cyan-400 tabular-nums">
+                    γ_epi {(liveGuidance.applyFactor * 100).toFixed(1)}% · Δmax{" "}
+                    {governance.maxAbsDeltaPct.toFixed(2)}%
+                  </span>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse font-mono tabular-nums text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-[11px] text-slate-400 uppercase">
+                      <th className="py-2 px-3 text-left">Capteur \ Capteur</th>
+                      <th className="py-2 px-3 text-center text-emerald-400">
+                        Logique
+                      </th>
+                      <th className="py-2 px-3 text-center text-cyan-400">
+                        Physique
+                      </th>
+                      <th className="py-2 px-3 text-center text-indigo-400">
+                        Intuition
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(
+                      [
+                        { id: "logic", label: "Logique" },
+                        { id: "physics", label: "Physique" },
+                        { id: "intuition", label: "Intuition" },
+                      ] as const
+                    ).map((rowAxis) => (
+                      <tr key={rowAxis.id} className="border-b border-slate-900">
+                        <td className="py-2 px-3 font-semibold text-slate-200">
+                          {rowAxis.label}
+                        </td>
+                        {(["logic", "physics", "intuition"] as const).map(
+                          (colAxis) => {
+                            const isDiag = rowAxis.id === colAxis;
+                            const isSelected =
+                              selectedKalmanCell?.row === rowAxis.id &&
+                              selectedKalmanCell?.col === colAxis;
+
+                            let mainVal = 0;
+                            let subVal = "";
+                            if (isDiag) {
+                              mainVal = fusionSimulation.variances[rowAxis.id];
+                              subVal = `K=${fusionSimulation.kalmanGains[rowAxis.id].toFixed(3)}`;
+                            } else {
+                              const pairKey = [rowAxis.id, colAxis]
+                                .sort()
+                                .join("_");
+                              if (pairKey === "logic_physics") {
+                                mainVal =
+                                  fusionSimulation.crossCovariance.covLP;
+                                subVal = `Pen ${(fusionSimulation.redundancyPenalty.logicPhysics * 100).toFixed(1)}%`;
+                              } else if (pairKey === "intuition_logic") {
+                                mainVal =
+                                  fusionSimulation.crossCovariance.covLI;
+                                subVal = `Pen ${(fusionSimulation.redundancyPenalty.logicIntuition * 100).toFixed(1)}%`;
+                              } else {
+                                mainVal =
+                                  fusionSimulation.crossCovariance.covPI;
+                                subVal = `Pen ${(fusionSimulation.redundancyPenalty.physicsIntuition * 100).toFixed(1)}%`;
+                              }
+                            }
+
+                            return (
+                              <td key={colAxis} className="p-1 text-center">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedKalmanCell(
+                                      isSelected
+                                        ? null
+                                        : { row: rowAxis.id, col: colAxis }
+                                    )
+                                  }
+                                  className={`w-full py-2 px-2 rounded-lg border transition-colors cursor-pointer ${
+                                    isSelected
+                                      ? "bg-cyan-500/25 border-cyan-400 text-white"
+                                      : isDiag
+                                        ? "bg-slate-900 border-slate-700 text-cyan-300 hover:border-cyan-400"
+                                        : "bg-slate-900/60 border-slate-800 text-slate-200 hover:border-slate-600"
+                                  }`}
+                                >
+                                  <div className="font-bold">
+                                    {Number.isFinite(mainVal)
+                                      ? mainVal.toFixed(3)
+                                      : "n/d"}
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {subVal}
+                                  </div>
+                                </button>
+                              </td>
+                            );
+                          }
+                        )}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {selectedKalmanCell && (
+                <div className="p-3.5 bg-slate-900/80 border border-cyan-500/30 rounded-xl text-xs font-mono text-slate-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Cellule inspectée :{" "}
+                    <strong className="text-cyan-300 uppercase">
+                      {selectedKalmanCell.row} × {selectedKalmanCell.col}
+                    </strong>
+                  </span>
+                  <span>
+                    {selectedKalmanCell.row === selectedKalmanCell.col
+                      ? `Variance σ² = ${fusionSimulation.variances[selectedKalmanCell.row].toFixed(4)} · Gain Kalman = ${fusionSimulation.kalmanGains[selectedKalmanCell.row].toFixed(4)} · Biais = ${fusionBiases[selectedKalmanCell.row].toFixed(2)}×`
+                      : `Information de Fisher globale = ${fusionSimulation.crossCovariance.fisherGain.toFixed(3)} · Cohérence = ${fusionSimulation.coherenceIndex}%`}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Validation Walk-Forward OOS Tripartite */}
+          {fusionOosMetrics && fusionOosMetrics.evaluatedDraws > 0 && (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                <span className="text-xs font-mono text-slate-400">
+                  ● Validation Walk-Forward causale de la configuration Fusion Tripartite
+                </span>
+                <div className="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-1 gap-1">
+                  {([12, 18, 25] as const).map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setFusionOosDepth(d)}
+                      className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                        fusionOosDepth === d
+                          ? "bg-cyan-600 text-white"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      {d} pas OOS
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <OosBenchmarkContractStrip
+                metrics={fusionOosMetrics}
+                title={`Contrat OOS Fusion Tripartite (${fusionMethod}) — ${selectedDrawName}`}
+                subtitle={`Biais actifs : Logique ${fusionBiases.logic.toFixed(1)}× · Physique ${fusionBiases.physics.toFixed(1)}× · Intuition ${fusionBiases.intuition.toFixed(1)}× vs H₀ (5/90).`}
+                sourceLabel={`Fusion · ${fusionOosDepth} pas`}
+              />
             </div>
           )}
         </div>

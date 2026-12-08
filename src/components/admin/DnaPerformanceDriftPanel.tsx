@@ -13,6 +13,7 @@ import {
   type DnaPerformanceDriftReport,
 } from "../../services/prediction/dnaAuditLogService";
 import {
+  blendWeightsWithEpigenome,
   resolveLiveEpigenomeGuidance,
   type LiveEpigenomeGuidance,
 } from "../../services/prediction/epigenomeLiveAdapter";
@@ -28,6 +29,9 @@ import { NumberBall } from "../NumberBall";
 import { audioEngine } from "../../utils/audioEngine";
 import { useToast } from "../ui/Toast";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
+import { evaluateDriftCalibrationWalkForwardOos } from "../../services/backtest/moduleOosValidators";
+import { OosBenchmarkContractStrip } from "../tabs/backtest/OosBenchmarkContractStrip";
+import { normalizeWeights } from "../../services/prediction/weightsManager";
 
 interface DnaPerformanceDriftPanelProps {
   drawName: string;
@@ -85,6 +89,14 @@ export const DnaPerformanceDriftPanel: React.FC<
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [applyingFix, setApplyingFix] = useState(false);
+  const [oosDepth, setOosDepth] = useState<15 | 20 | 30>(20);
+  const [activeOosCurve, setActiveOosCurve] = useState<
+    "proposed" | "baseline" | "epigenome"
+  >("proposed");
+  const [selectedCrossCell, setSelectedCrossCell] = useState<{
+    driftStatus: string;
+    proofStatus: DnaGeneProofStatus;
+  } | null>(null);
 
   const cleanHistory = useMemo(
     () => purifyHistoryForDraw(drawName, history),
@@ -143,6 +155,82 @@ export const DnaPerformanceDriftPanel: React.FC<
     () => new Map(governance.rows.map((r) => [r.key, r])),
     [governance.rows]
   );
+
+  const proposedCalibratedWeights = useMemo<AlgoWeights>(() => {
+    const next: AlgoWeights = { ...activeWeights };
+    if (report?.recommendedDnaAdjustments) {
+      report.recommendedDnaAdjustments.forEach((adj) => {
+        if (adj && adj.algoKey) {
+          if (adj.algoKey === AlgoKey.MACHINE_TRANSFER && !hasMachine) {
+            next[AlgoKey.MACHINE_TRANSFER] = 0;
+          } else {
+            (next as Record<string, number>)[adj.algoKey] =
+              adj.recommendedWeight;
+          }
+        }
+      });
+    }
+    return normalizeWeights(next);
+  }, [activeWeights, report, hasMachine]);
+
+  const liveEpigenomeWeights = useMemo<AlgoWeights | null>(() => {
+    if (!liveGuidance) return null;
+    return blendWeightsWithEpigenome(activeWeights, liveGuidance, hasMachine);
+  }, [activeWeights, liveGuidance, hasMachine]);
+
+  const driftOosPreview = useMemo(() => {
+    if (!report || cleanHistory.length < 10) return null;
+    return evaluateDriftCalibrationWalkForwardOos({
+      drawName,
+      history: cleanHistory,
+      baselineWeights: activeWeights,
+      calibratedWeights: proposedCalibratedWeights,
+      epigenomeWeights: liveEpigenomeWeights,
+      depth: oosDepth,
+    });
+  }, [
+    report,
+    cleanHistory,
+    drawName,
+    activeWeights,
+    proposedCalibratedWeights,
+    liveEpigenomeWeights,
+    oosDepth,
+  ]);
+
+  const crossMatrixCounts = useMemo(() => {
+    const driftKeys = [
+      "OPTIMAL",
+      "UNDER_WEIGHTED",
+      "OVER_WEIGHTED",
+      "DIVERGENT",
+    ] as const;
+    const proofKeys: DnaGeneProofStatus[] = [
+      "VALIDATED_WY",
+      "EMERGING_FDR",
+      "NEUTRAL_H0",
+      "UNDERPERFORMING",
+      "EXCLUDED_NO_DATA",
+    ];
+    const grid: Record<string, Record<DnaGeneProofStatus, number>> = {};
+    for (const d of driftKeys) {
+      grid[d] = {
+        VALIDATED_WY: 0,
+        EMERGING_FDR: 0,
+        NEUTRAL_H0: 0,
+        UNDERPERFORMING: 0,
+        EXCLUDED_NO_DATA: 0,
+      };
+    }
+    for (const algo of report?.algorithmDriftBreakdown || []) {
+      const gov = governanceByKey.get(algo.algoKey as AlgoKey);
+      const pStatus: DnaGeneProofStatus = gov?.proofStatus ?? "NEUTRAL_H0";
+      if (grid[algo.status]) {
+        grid[algo.status][pStatus] = (grid[algo.status][pStatus] || 0) + 1;
+      }
+    }
+    return { driftKeys, proofKeys, grid };
+  }, [report, governanceByKey]);
 
   const handleApplyAdjustments = async () => {
     if (
@@ -206,7 +294,15 @@ export const DnaPerformanceDriftPanel: React.FC<
     const q = searchQuery.trim().toLowerCase();
     return (report?.algorithmDriftBreakdown || []).filter((algo) => {
       const gov = governanceByKey.get(algo.algoKey as AlgoKey);
-      if (filterStatus === "PROVEN") {
+      if (selectedCrossCell) {
+        const pStatus = gov?.proofStatus ?? "NEUTRAL_H0";
+        if (
+          algo.status !== selectedCrossCell.driftStatus ||
+          pStatus !== selectedCrossCell.proofStatus
+        ) {
+          return false;
+        }
+      } else if (filterStatus === "PROVEN") {
         if (
           !gov ||
           (gov.proofStatus !== "VALIDATED_WY" &&
@@ -225,7 +321,7 @@ export const DnaPerformanceDriftPanel: React.FC<
       }
       return true;
     });
-  }, [report, filterStatus, searchQuery, governanceByKey]);
+  }, [report, filterStatus, searchQuery, governanceByKey, selectedCrossCell]);
 
   const statusCounts = useMemo(() => {
     const list = report?.algorithmDriftBreakdown || [];
@@ -457,6 +553,200 @@ export const DnaPerformanceDriftPanel: React.FC<
                 </div>
               </div>
             ))}
+          </div>
+        </section>
+      )}
+
+      {/* 3b. Prévisualisation Walk-Forward OOS avant Calibration */}
+      {driftOosPreview && (
+        <section className="bg-slate-950/90 border border-slate-800 rounded-2xl p-5 space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+            <div>
+              <h4 className="text-sm font-semibold text-white">
+                Prévisualisation Walk-Forward OOS avant Calibration (Base vs Proposition Dérive vs EpiGenome-SQ)
+              </h4>
+              <p className="text-xs text-slate-400 mt-0.5 font-mono tabular-nums">
+                Δ Hit Lift :{" "}
+                <strong
+                  className={
+                    driftOosPreview.hitLiftDelta >= 0
+                      ? "text-emerald-400"
+                      : "text-amber-400"
+                  }
+                >
+                  {driftOosPreview.hitLiftDelta >= 0 ? "+" : ""}
+                  {driftOosPreview.hitLiftDelta.toFixed(3)}x
+                </strong>{" "}
+                · Δ Brier Skill :{" "}
+                <strong
+                  className={
+                    driftOosPreview.brierSkillDeltaPct >= 0
+                      ? "text-emerald-400"
+                      : "text-amber-400"
+                  }
+                >
+                  {driftOosPreview.brierSkillDeltaPct >= 0 ? "+" : ""}
+                  {driftOosPreview.brierSkillDeltaPct.toFixed(2)}%
+                </strong>
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-1 gap-1">
+                {(
+                  [
+                    { id: "proposed", label: "Proposition Dérive" },
+                    { id: "baseline", label: "Base Actuelle" },
+                    ...(driftOosPreview.epigenomeMetrics
+                      ? [{ id: "epigenome", label: "Live EpiGenome-SQ" }]
+                      : []),
+                  ] as const
+                ).map((curve) => (
+                  <button
+                    key={curve.id}
+                    type="button"
+                    onClick={() =>
+                      setActiveOosCurve(
+                        curve.id as "proposed" | "baseline" | "epigenome"
+                      )
+                    }
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      activeOosCurve === curve.id
+                        ? "bg-cyan-600 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {curve.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-1 gap-1">
+                {([15, 20, 30] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setOosDepth(d)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      oosDepth === d
+                        ? "bg-indigo-600 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {d} pas
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <OosBenchmarkContractStrip
+            metrics={
+              activeOosCurve === "baseline"
+                ? driftOosPreview.baselineMetrics
+                : activeOosCurve === "epigenome" &&
+                    driftOosPreview.epigenomeMetrics
+                  ? driftOosPreview.epigenomeMetrics
+                  : driftOosPreview.calibratedMetrics
+            }
+            baselineMetrics={
+              activeOosCurve === "baseline"
+                ? null
+                : driftOosPreview.baselineMetrics
+            }
+            title={`Simulation Causale — ${
+              activeOosCurve === "baseline"
+                ? "Poids Base Actuels"
+                : activeOosCurve === "epigenome"
+                  ? "Régulation Live EpiGenome-SQ"
+                  : "Proposition Calibrée Anti-Dérive"
+            }`}
+            sourceLabel={`Dérive OOS · ${oosDepth} tirages`}
+          />
+        </section>
+      )}
+
+      {/* 3c. Matrice Croisée Interactive Dérive × Preuve Empirique (4 × 5) */}
+      {report && (
+        <section className="bg-slate-950/90 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-semibold text-white">
+                Matrice Croisée Interactive : Statut Dérive × Preuve Statistique (WY / FDR)
+              </h4>
+              <p className="text-xs text-slate-400">
+                Cliquez sur une cellule pour filtrer le registre des 25 canaux sur cette intersection exacte.
+              </p>
+            </div>
+            {selectedCrossCell && (
+              <button
+                type="button"
+                onClick={() => setSelectedCrossCell(null)}
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/20 border border-cyan-500/40 text-cyan-300 text-xs font-mono font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Réinitialiser filtre croisé ({DRIFT_STATUS_META[selectedCrossCell.driftStatus]?.label} ×{" "}
+                {PROOF_STATUS_META[selectedCrossCell.proofStatus]?.label})
+              </button>
+            )}
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse font-mono tabular-nums text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-[10px] text-slate-400 uppercase">
+                  <th className="py-2 px-3 text-left">Dérive \ Preuve</th>
+                  {crossMatrixCounts.proofKeys.map((pk) => (
+                    <th key={pk} className="py-2 px-2 text-center">
+                      <span className={PROOF_STATUS_META[pk].toneClass}>
+                        {PROOF_STATUS_META[pk].glyph} {PROOF_STATUS_META[pk].label}
+                      </span>
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {crossMatrixCounts.driftKeys.map((dk) => {
+                  const dMeta = DRIFT_STATUS_META[dk];
+                  return (
+                    <tr key={dk} className="border-b border-slate-900">
+                      <td className={`py-2 px-3 font-semibold ${dMeta.toneClass}`}>
+                        {dMeta.glyph} {dMeta.label}
+                      </td>
+                      {crossMatrixCounts.proofKeys.map((pk) => {
+                        const cnt = crossMatrixCounts.grid[dk][pk];
+                        const isSelected =
+                          selectedCrossCell?.driftStatus === dk &&
+                          selectedCrossCell?.proofStatus === pk;
+                        return (
+                          <td key={pk} className="p-1 text-center">
+                            <button
+                              type="button"
+                              disabled={cnt === 0}
+                              onClick={() =>
+                                setSelectedCrossCell(
+                                  isSelected
+                                    ? null
+                                    : { driftStatus: dk, proofStatus: pk }
+                                )
+                              }
+                              className={`w-full py-1.5 px-2 rounded border text-xs font-bold transition-colors ${
+                                cnt === 0
+                                  ? "bg-slate-950 border-slate-900 text-slate-700 cursor-default"
+                                  : isSelected
+                                    ? "bg-cyan-500/25 border-cyan-400 text-white cursor-pointer"
+                                    : "bg-slate-900 border-slate-800 text-slate-200 hover:border-cyan-400 cursor-pointer"
+                              }`}
+                            >
+                              {cnt}
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </section>
       )}

@@ -191,6 +191,7 @@ const buildFallbackSequenceSignature = (
 };
 
 const DNA_IN_MEMORY_STORAGE = new Map<string, ModelDnaRecord[]>();
+let autoVersionSequence = 0;
 
 /**
  * Enregistre une version dans la base de connaissances ADN du modèle pour le tirage actif.
@@ -208,7 +209,9 @@ export const recordModelDnaVersion = async (
   const fingerprint = computeModelDnaFingerprint(drawName, normalizedWeights);
   const specializations = extractSpecializations(normalizedWeights);
   const recordId = getDeterministicUUID(`modeldna_${drawName}_${fingerprint}`);
-  const versionVal = entry.version || `v_${Date.now()}`;
+  autoVersionSequence = (autoVersionSequence + 1) % 1000000;
+  const versionVal =
+    entry.version || `v_${Date.now()}_${String(autoVersionSequence).padStart(4, '0')}`;
 
   // Lecture préalable pour déterminer le prédécesseur chronologique et le glissement Kendall-Tau
   const hasLocalStorage = typeof window !== 'undefined' && Boolean(window.localStorage);
@@ -287,7 +290,7 @@ export const recordModelDnaVersion = async (
       let existingList = existingSnapshot.filter(
         r => r.version !== newRecord.version && r.id !== newRecord.id
       );
-      existingList.push(newRecord);
+      existingList.unshift(newRecord);
 
       // Tri chronologique rigoureux décroissant (le plus récent en tête) pour garantir la conformité temporelle
       existingList.sort((a, b) => {
@@ -316,7 +319,7 @@ export const recordModelDnaVersion = async (
     const filtered = existing.filter(
       r => r.version !== newRecord.version && r.id !== newRecord.id
     );
-    filtered.push(newRecord);
+    filtered.unshift(newRecord);
     filtered.sort((a, b) => {
       const tA = new Date(a.timestamp || 0).getTime();
       const tB = new Date(b.timestamp || 0).getTime();

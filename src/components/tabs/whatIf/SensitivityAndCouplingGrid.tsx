@@ -15,6 +15,7 @@ import {
 import { NumberBall } from "../../NumberBall";
 import { AlgoWeights } from "../../../types";
 import { AlgoKey } from "../../../shared/prediction.types";
+import { ALGO_SEQUENCE } from "./whatIfUtils";
 
 interface SensitivityAndCouplingGridProps {
   isSimulating: boolean;
@@ -45,43 +46,46 @@ export const SensitivityAndCouplingGrid: React.FC<SensitivityAndCouplingGridProp
   onChangeHessianAlgoA,
   onChangeHessianAlgoB,
 }) => {
+  const channelCount = Math.max(ALGO_SEQUENCE.length, Object.keys(globalWeights || {}).length);
+
   return (
     <>
-      <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-6 shadow-xl relative">
+      <div className="bg-slate-950/95 border border-slate-800 rounded-2xl p-6 relative">
         {isSimulating && (
-          <div className="absolute inset-0 bg-slate-950/60 backdrop-blur-sm z-10 flex items-center justify-center rounded-3xl">
-            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-400"></div>
+          <div className="absolute inset-0 bg-slate-950/70 backdrop-blur-sm z-10 flex items-center justify-center rounded-2xl">
+            <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-400" />
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-6 border-b border-slate-800 pb-3">
-          <h3 className="font-bold text-white flex items-center gap-2 text-sm">
-            <BarChart2 size={18} className="text-emerald-400" /> Top 10 Attracteurs - Impact Live
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-5 border-b border-slate-800 pb-3">
+          <h3 className="font-mono font-bold text-white flex items-center gap-2 text-xs uppercase tracking-wider">
+            <BarChart2 size={16} className="text-emerald-400 shrink-0" />
+            <span>Top 10 Attracteurs — Impact Contrefactuel</span>
           </h3>
 
-          <div className="flex items-center gap-2 text-xs font-mono">
-            <span className="text-slate-400">Divergence KL:</span>
+          <div className="flex items-center gap-2 text-xs font-mono tabular-nums">
+            <span className="text-slate-400">Divergence KL :</span>
             <span
-              className={`font-bold px-2.5 py-0.5 rounded-full border ${
+              className={`font-bold px-2.5 py-1 rounded border ${
                 klDivergence < 0.05
-                  ? "bg-emerald-500/20 text-emerald-400 border-emerald-500/30"
+                  ? "bg-emerald-950/60 text-emerald-300 border-emerald-500/30"
                   : klDivergence < 0.15
-                  ? "bg-amber-500/20 text-amber-400 border-amber-500/30"
-                  : "bg-rose-500/20 text-rose-400 border-rose-500/30"
+                  ? "bg-amber-950/60 text-amber-300 border-amber-500/30"
+                  : "bg-rose-950/60 text-rose-300 border-rose-500/30"
               }`}
             >
               {klDivergence.toFixed(4)}{" "}
               {klDivergence < 0.05
-                ? "(TRÈS STABLE)"
+                ? "(STABLE)"
                 : klDivergence < 0.15
-                ? "(SENSIS) "
-                : "(DÉVIATION HAUTE)"}
+                ? "(TRANSITION)"
+                : "(DÉVIATION)"}
             </span>
           </div>
         </div>
 
-        <div className="space-y-6">
-          <div className="flex flex-wrap gap-4 justify-center py-2">
+        <div className="space-y-5">
+          <div className="flex flex-wrap gap-3 justify-center py-1">
             {suggested.map((n) => (
               <NumberBall key={n} number={n} size="lg" isAttractor={true} />
             ))}
@@ -110,13 +114,13 @@ export const SensitivityAndCouplingGrid: React.FC<SensitivityAndCouplingGridProp
                 <Tooltip
                   cursor={{ fill: "rgba(99, 102, 241, 0.1)" }}
                   contentStyle={{
-                    borderRadius: "12px",
-                    border: "none",
+                    borderRadius: "10px",
+                    border: "1px solid #1e293b",
                     backgroundColor: "#0f172a",
                     color: "#fff",
                   }}
                 />
-                <Bar dataKey="score" radius={[6, 6, 0, 0]}>
+                <Bar dataKey="score" radius={[4, 4, 0, 0]}>
                   {chartData.map((data) => (
                     <Cell
                       key={data.num}
@@ -130,13 +134,13 @@ export const SensitivityAndCouplingGrid: React.FC<SensitivityAndCouplingGridProp
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-3">
-          <h4 className="text-xs font-black text-indigo-400 uppercase tracking-widest flex items-center gap-2 border-b border-slate-800 pb-2">
-            <Network size={15} /> Dérivées Jacobiennes J_ij (90x20)
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        <div className="bg-slate-950/95 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <h4 className="text-xs font-mono font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-2 border-b border-slate-800 pb-2">
+            <Network size={14} /> Dérivées Jacobiennes J_ij (90×{channelCount})
           </h4>
-          <p className="text-[10px] text-slate-400">
-            Gradients de sensibilité les plus raides sur le Simplex 90D
+          <p className="text-[11px] text-slate-400">
+            Gradients de sensibilité les plus élevés sur le simplexe 90D
           </p>
 
           <div className="h-44 w-full">
@@ -147,7 +151,7 @@ export const SensitivityAndCouplingGrid: React.FC<SensitivityAndCouplingGridProp
               >
                 <defs>
                   <linearGradient id="colorSensitivity" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.4} />
+                    <stop offset="5%" stopColor="#8b5cf6" stopOpacity={0.35} />
                     <stop offset="95%" stopColor="#8b5cf6" stopOpacity={0} />
                   </linearGradient>
                 </defs>
@@ -178,51 +182,51 @@ export const SensitivityAndCouplingGrid: React.FC<SensitivityAndCouplingGridProp
           </div>
         </div>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-5 shadow-xl space-y-3">
-          <h4 className="text-xs font-black text-amber-400 uppercase tracking-widest flex items-center gap-2 border-b border-slate-800 pb-2">
-            <Zap size={15} /> Couplage de 2nd Ordre (Hessienne H_jk)
+        <div className="bg-slate-950/95 border border-slate-800 rounded-2xl p-5 space-y-3">
+          <h4 className="text-xs font-mono font-bold text-amber-400 uppercase tracking-wider flex items-center gap-2 border-b border-slate-800 pb-2">
+            <Zap size={14} /> Couplage de 2nd Ordre (Hessienne H_jk)
           </h4>
-          <p className="text-[10px] text-slate-400">
-            Détection des synergies / antagonismes forts entre algorithmes
+          <p className="text-[11px] text-slate-400">
+            Synergies et antagonismes quadratiques entre canaux
           </p>
 
-          <div className="space-y-3 pt-1">
+          <div className="space-y-3 pt-1 font-mono">
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-[9px] text-slate-500 uppercase font-bold block mb-1">
-                  Algo A
+                  Canal A
                 </label>
                 <select
                   value={hessianAlgoA}
                   onChange={(e) => onChangeHessianAlgoA(e.target.value as AlgoKey)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
                 >
-                  {Object.keys(globalWeights).map((k) => (
+                  {ALGO_SEQUENCE.map((k) => (
                     <option key={k} value={k}>
-                      {labels[k as AlgoKey] || k}
+                      {labels[k] || k}
                     </option>
                   ))}
                 </select>
               </div>
               <div>
                 <label className="text-[9px] text-slate-500 uppercase font-bold block mb-1">
-                  Algo B
+                  Canal B
                 </label>
                 <select
                   value={hessianAlgoB}
                   onChange={(e) => onChangeHessianAlgoB(e.target.value as AlgoKey)}
-                  className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs text-slate-200"
+                  className="w-full bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
                 >
-                  {Object.keys(globalWeights).map((k) => (
+                  {ALGO_SEQUENCE.map((k) => (
                     <option key={k} value={k}>
-                      {labels[k as AlgoKey] || k}
+                      {labels[k] || k}
                     </option>
                   ))}
                 </select>
               </div>
             </div>
 
-            <div className="bg-slate-950 p-3 rounded-2xl border border-slate-800 flex items-center justify-between font-mono">
+            <div className="bg-slate-900/70 p-3 rounded-lg border border-slate-800 flex items-center justify-between tabular-nums">
               <span className="text-xs text-slate-400">Dérivée Seconde H_AB :</span>
               <span
                 className={`text-sm font-bold ${

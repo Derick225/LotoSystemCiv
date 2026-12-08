@@ -6,6 +6,15 @@ import { getPayoutMultiplier, drawHasMachineNumbers } from "../../constants";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { normalizeWeights } from "../prediction/weightsManager";
 import { toEngineOutsiderQuota } from "../prediction/engineConfig";
+import {
+  aggregateOosBenchmarkMetrics,
+  computeMeanCircularTopologicalLoss,
+  computeOosStepBrier,
+  measureHistoryRegimeStep,
+  OosStepObservation,
+  RegimeClassificationLabel,
+  UnifiedOosBenchmarkMetrics,
+} from "./oosBenchmarkContract";
 
 // Walk-forward framework: prediction strategies, metrics, calibration, and Monte Carlo aggregation.
 // Coefficient binomial exact (arrondi entier : les valeurs restent bien sous Number.MAX_SAFE_INTEGER ici).
@@ -53,6 +62,11 @@ export interface WalkForwardMetric {
   maxDrawdown: number;
   avgUFI: number;
   blackSwanCount: number; // Draws where UFI < 50
+  hitLift?: number;
+  brierSkillPct?: number;
+  regimeStabilityPct?: number;
+  regimeLabel?: RegimeClassificationLabel;
+  oosContract?: UnifiedOosBenchmarkMetrics;
   calibrationCurve: {
     binRange: [number, number];
     label: string;
@@ -237,6 +251,7 @@ export class BacktestingFramework {
     const consecutiveLosses: Record<string, number> = {};
     const totalUFIs: Record<string, number> = {};
     const calibrationHits: Record<string, { totalInBin: number; drawsInBin: number }[]> = {};
+    const oosObservationsByStrat: Record<string, OosStepObservation[]> = {};
 
     strategies.forEach(s => {
       bankrolls[s.name] = initialBankroll;
@@ -244,6 +259,7 @@ export class BacktestingFramework {
       maxDrawdowns[s.name] = 0;
       consecutiveLosses[s.name] = 0;
       totalUFIs[s.name] = 0;
+      oosObservationsByStrat[s.name] = [];
 
       calibrationHits[s.name] = results[s.name].calibrationCurve.map(() => ({ totalInBin: 0, drawsInBin: 0 }));
     });
@@ -380,13 +396,8 @@ export class BacktestingFramework {
         }
 
         // Brier Score calculation
-        let brierSum = 0;
-        for (let num = 1; num <= 90; num++) {
-          const actualState = winsSet.has(num) ? 1.0 : 0.0;
-          const estP = probabilities[num] || 0.0;
-          brierSum += Math.pow(estP - actualState, 2);
-        }
-        stratResult.brierScore += brierSum / DOMAIN_SIZE;
+        const { brierStep, nullBrierStep } = computeOosStepBrier(probabilities, target.gagnants);
+        stratResult.brierScore += brierStep;
 
         // Calibration binning
         for (let num = 1; num <= 90; num++) {
@@ -415,6 +426,25 @@ export class BacktestingFramework {
           stratResult.blackSwanCount += 1;
         }
 
+        const { hurstStep, entropyStep } = measureHistoryRegimeStep(trainingContext);
+        oosObservationsByStrat[s.name].push({
+          stepIndex: i + 1,
+          drawDate: target.date,
+          predicted: [...selection],
+          actual: [...target.gagnants],
+          hits: selection.filter(n => winsSet.has(n)),
+          hitCount: hits,
+          brierStep,
+          nullBrierStep,
+          topologicalLoss: computeMeanCircularTopologicalLoss(selection, target.gagnants),
+          hurstStep,
+          entropyStep,
+          ufiStep: ufiScore,
+          balance: currentBalance,
+          bet,
+          profit,
+        });
+
         // Push to historical ledger
         stratResult.history.push({
           date: target.date,
@@ -435,6 +465,13 @@ export class BacktestingFramework {
       metric.roi = parseFloat(((metric.finalBankroll - initialBankroll) / initialBankroll * 100).toFixed(2));
       metric.avgUFI = parseFloat((totalUFIs[s.name] / depth).toFixed(1));
       metric.brierScore = parseFloat((metric.brierScore / depth).toFixed(5));
+
+      const oosContract = aggregateOosBenchmarkMetrics(oosObservationsByStrat[s.name]);
+      metric.oosContract = oosContract;
+      metric.hitLift = oosContract.hitLift;
+      metric.brierSkillPct = oosContract.brierSkillPct;
+      metric.regimeStabilityPct = oosContract.regimeStabilityPct;
+      metric.regimeLabel = oosContract.regimeLabel;
 
       // Calculate ratios and percentages
       (Object.keys(metric.totalHits) as any).forEach((k: "1" | "2" | "3" | "4" | "5") => {

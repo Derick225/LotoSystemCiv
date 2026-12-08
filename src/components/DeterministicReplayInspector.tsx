@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useNexusStore, useUnifiedEngineConfig } from "../store/useNexusStore";
 import { toEngineOutsiderQuota } from "../services/prediction/engineConfig";
 import {
@@ -7,33 +7,42 @@ import {
   SkipForward,
   SkipBack,
   RefreshCw,
-  Download,
   Upload,
-  FileText,
-  Trophy,
-  Target,
-  Activity,
-  TrendingUp,
-  Sliders,
   ShieldCheck,
 } from "lucide-react";
-import { DrawResult, AlgoWeights } from "../types";
+import { AlgoWeights } from "../types";
 import { generateMasterPrediction } from "../services/prediction/predictionFacade";
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
 import { audioEngine } from "../utils/audioEngine";
-import { drawHasMachineNumbers } from "../constants";
+import { drawHasMachineNumbers, getPayoutMultiplier } from "../constants";
 import { AlgoKey } from "../shared/prediction.types";
-import { normalizeWeights } from "../services/prediction/weightsManager";
+import { normalizeWeights, sanitizeWeightsForDraw } from "../services/prediction/weightsManager";
 import { useToast } from "./ui/Toast";
 import {
-  buildUnifiedForensicScenario,
-  exportUnifiedScenarioToJSON,
   importUnifiedScenarioFromJSON,
   reinjectScenarioIntoState,
   extractMathProofMetadata,
   MathematicalProofMetadata,
 } from "../services/forensic/forensicProofStandard";
+import { exportUnifiedScenarioToJSON } from "../services/forensic/forensicProofStandard";
 import { generateUnifiedForensicScenarioPDF } from "../services/exportService";
+import { OosBenchmarkContractStrip } from "./tabs/backtest/OosBenchmarkContractStrip";
+import {
+  aggregateOosBenchmarkMetrics,
+  buildUnifiedForensicFromSimulationScenario,
+  computeCalibrated90BallProbabilities,
+  computeMeanCircularTopologicalLoss,
+  computeOosStepBrier,
+  consumePendingReplayScenario,
+  createSimulationScenarioRecord,
+  extractSimulationScenarioFromImportedForensic,
+  measureHistoryRegimeStep,
+  NULL_BALL_PROB,
+  OosStepObservation,
+  saveSimulationScenario,
+  setPendingWhatIfScenario,
+  UnifiedSimulationScenarioRecord,
+} from "../services/backtest/oosBenchmarkContract";
 
 export interface ReplayStepData {
   stepIndex: number;
@@ -45,6 +54,10 @@ export interface ReplayStepData {
   topologicalLoss: number;
   bankroll: number;
   confidence: number;
+  brierStep: number;
+  nullBrierStep: number;
+  hurstStep: number;
+  entropyStep: number;
   mathProofMetadata?: MathematicalProofMetadata;
 }
 
@@ -54,13 +67,14 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
   const { showToast } = useToast();
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
+  const engineConfig = useUnifiedEngineConfig();
   const {
     temporalDepth,
     isForensicOptimized,
     useSpatioTemporalHawkes,
     adversarialMode,
     forcedOutsiderCount,
-  } = useUnifiedEngineConfig();
+  } = engineConfig;
 
   const cleanHistory = useMemo(() => {
     return purifyHistoryForDraw(drawName, history);
@@ -69,27 +83,91 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
   const [replayWindow, setReplayWindow] = useState<number>(20);
   const [initialBankroll, setInitialBankroll] = useState<number>(50000);
   const [unitBet, setUnitBet] = useState<number>(200);
+  const [payoutModel, setPayoutModel] = useState<string>("LEGACY");
+  const [scenarioLabel, setScenarioLabel] = useState<string>("Replay Maître Blind");
+  const [replayWeights, setReplayWeights] = useState<AlgoWeights>(() =>
+    sanitizeWeightsForDraw(drawName, globalWeights)
+  );
 
   const [steps, setSteps] = useState<ReplayStepData[]>([]);
   const [currentStepIndex, setCurrentStepIndex] = useState<number>(0);
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
-  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1000); // ms per step
+  const [playbackSpeed, setPlaybackSpeed] = useState<number>(1000);
+  const [savedNotice, setSavedNotice] = useState<boolean>(false);
 
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  // Run full deterministic replay simulation
+  useEffect(() => {
+    setReplayWeights(sanitizeWeightsForDraw(drawName, globalWeights));
+  }, [drawName, globalWeights]);
+
+  // Hydrate replay directly when a cross-tab scenario is handed off
+  const hydrateFromScenarioRecord = useCallback(
+    (rec: UnifiedSimulationScenarioRecord) => {
+      setScenarioLabel(rec.label);
+      setReplayWeights(sanitizeWeightsForDraw(drawName, rec.weights));
+      if (rec.simulationParams) {
+        setReplayWindow(Math.max(10, Math.min(150, rec.simulationParams.depth || 20)));
+        setInitialBankroll(rec.simulationParams.initialBankroll || 50000);
+        setUnitBet(rec.simulationParams.unitBet || 200);
+        setPayoutModel(rec.simulationParams.payoutModel || "LEGACY");
+      }
+
+      if (rec.oosMetrics?.steps && rec.oosMetrics.steps.length > 0) {
+        const hydratedSteps: ReplayStepData[] = rec.oosMetrics.steps.map((s, idx) => ({
+          stepIndex: s.stepIndex || idx + 1,
+          drawDate: s.drawDate,
+          actual: s.actual,
+          predicted: s.predicted,
+          hits: s.hits,
+          hitCount: s.hitCount,
+          topologicalLoss: s.topologicalLoss,
+          bankroll: s.balance ?? rec.simulationParams.initialBankroll,
+          confidence: 50,
+          brierStep: s.brierStep,
+          nullBrierStep: s.nullBrierStep,
+          hurstStep: s.hurstStep,
+          entropyStep: s.entropyStep,
+        }));
+        setSteps(hydratedSteps);
+        setCurrentStepIndex(hydratedSteps.length - 1);
+        setSavedNotice(false);
+        showToast(
+          `Scénario "${rec.label}" chargé dans le Replay (${hydratedSteps.length} étapes).`,
+          "info"
+        );
+      }
+    },
+    [drawName, showToast]
+  );
+
+  useEffect(() => {
+    const initial = consumePendingReplayScenario(drawName);
+    if (initial) hydrateFromScenarioRecord(initial);
+
+    const handleReady = () => {
+      const pending = consumePendingReplayScenario(drawName);
+      if (pending) hydrateFromScenarioRecord(pending);
+    };
+    window.addEventListener("NEXUS_REPLAY_SCENARIO_READY", handleReady);
+    return () => {
+      window.removeEventListener("NEXUS_REPLAY_SCENARIO_READY", handleReady);
+    };
+  }, [drawName, hydrateFromScenarioRecord]);
+
   const runDeterministicReplay = async () => {
     if (cleanHistory.length < replayWindow + 5) {
       showToast(
         `Historique insuffisant pour une fenêtre de ${replayWindow} tirages.`,
-        "error",
+        "error"
       );
       return;
     }
 
     setIsExecuting(true);
     setIsPlaying(false);
+    setSavedNotice(false);
     audioEngine.play("scan");
 
     try {
@@ -97,27 +175,23 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
       let currentBankroll = initialBankroll;
 
       const hasMachine = drawHasMachineNumbers(drawName, cleanHistory);
-      const sanitizedWeights = { ...(globalWeights || {}) } as AlgoWeights;
+      const sanitizedWeights = { ...(replayWeights || {}) } as AlgoWeights;
       if (!hasMachine) {
         (sanitizedWeights as any)[AlgoKey.MACHINE_TRANSFER] = 0.0;
       }
       const effectiveWeights = normalizeWeights(sanitizedWeights);
 
-      // Slice historical range from oldest to newest within the window
       const targetWindowHistory = cleanHistory.slice(0, replayWindow).reverse();
 
       for (let i = 0; i < targetWindowHistory.length; i++) {
         const target = targetWindowHistory[i];
-        // Past history for blind evaluation
         const targetIndexInFull = cleanHistory.findIndex(
           (d) =>
             d.id === target.id ||
-            (d.date === target.date && d.drawName === target.drawName),
+            (d.date === target.date && d.drawName === target.drawName)
         );
         const past =
-          targetIndexInFull >= 0
-            ? cleanHistory.slice(targetIndexInFull + 1)
-            : [];
+          targetIndexInFull >= 0 ? cleanHistory.slice(targetIndexInFull + 1) : [];
 
         if (past.length < 5) continue;
 
@@ -134,66 +208,62 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
           isForensicOptimized,
           undefined,
           undefined,
-          useSpatioTemporalHawkes,
+          useSpatioTemporalHawkes
         );
 
         const actualGagnants = Array.isArray(target?.gagnants) ? target.gagnants : [];
-        const hits = pred.suggestedNumbers.filter((n) =>
-          actualGagnants.includes(n),
-        );
+        const safePredNumbers = Array.isArray(pred.suggestedNumbers)
+          ? pred.suggestedNumbers
+          : [];
+        const hits = safePredNumbers.filter((n) => actualGagnants.includes(n));
         const hitCount = hits.length;
 
-        // Compute Topological Loss (mean circular distance between suggested and actuals)
-        let topoDistSum = 0;
-        const safePredNumbers = Array.isArray(pred.suggestedNumbers) ? pred.suggestedNumbers : [];
-        safePredNumbers.forEach((p) => {
-          let minDist = 90;
-          actualGagnants.forEach((a) => {
-            const d = Math.min(Math.abs(p - a), 90 - Math.abs(p - a));
-            if (d < minDist) minDist = d;
-          });
-          topoDistSum += minDist;
-        });
-        const topologicalLoss = safePredNumbers.length > 0 ? topoDistSum / safePredNumbers.length : 0;
+        const topologicalLoss = computeMeanCircularTopologicalLoss(
+          safePredNumbers,
+          actualGagnants
+        );
+        const probs90 = computeCalibrated90BallProbabilities(pred, effectiveWeights);
+        const { brierStep, nullBrierStep } = computeOosStepBrier(probs90, actualGagnants);
+        const { hurstStep, entropyStep } = measureHistoryRegimeStep(past);
 
-        // Payout simulation logic
-        let payoutMultiplier = 0;
-        if (hitCount === 5) payoutMultiplier = 500;
-        else if (hitCount === 4) payoutMultiplier = 50;
-        else if (hitCount === 3) payoutMultiplier = 10;
-        else if (hitCount === 2) payoutMultiplier = 2;
-
-        const pnl = unitBet * payoutMultiplier - unitBet;
+        const mult = getPayoutMultiplier(payoutModel, hitCount);
+        const pnl = unitBet * mult - unitBet;
         currentBankroll += pnl;
 
         const mathProofMetadata = extractMathProofMetadata({
           history: past,
-          weights: globalWeights,
-          suggestedNumbers: pred.suggestedNumbers,
-          actualWinners: target.gagnants,
+          weights: effectiveWeights,
+          suggestedNumbers: safePredNumbers,
+          actualWinners: actualGagnants,
+          brierScore: brierStep,
           topologicalLoss,
         });
 
         generatedSteps.push({
-          stepIndex: i + 1,
+          stepIndex: generatedSteps.length + 1,
           drawDate: target.date,
-          actual: target.gagnants,
-          predicted: pred.suggestedNumbers,
+          actual: actualGagnants,
+          predicted: safePredNumbers,
           hits,
           hitCount,
           topologicalLoss,
           bankroll: currentBankroll,
           confidence: pred.confidence,
+          brierStep,
+          nullBrierStep,
+          hurstStep,
+          entropyStep,
           mathProofMetadata,
         });
       }
 
       setSteps(generatedSteps);
-      setCurrentStepIndex(generatedSteps.length - 1);
+      setCurrentStepIndex(Math.max(0, generatedSteps.length - 1));
+      setScenarioLabel(`Replay Blind · ${replayWindow} tirages (${payoutModel})`);
       audioEngine.play("success");
       showToast(
-        `Simulation de Replay Déterministe achevée (${generatedSteps.length} étapes)`,
-        "success",
+        `Replay Déterministe achevé (${generatedSteps.length} étapes).`,
+        "success"
       );
     } catch (err) {
       console.error(err);
@@ -204,7 +274,6 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
     }
   };
 
-  // Playback timer handling
   useEffect(() => {
     if (isPlaying && steps.length > 0) {
       timerRef.current = setInterval(() => {
@@ -214,8 +283,8 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
           return prev;
         });
       }, playbackSpeed);
-    } else {
-      if (timerRef.current) clearInterval(timerRef.current);
+    } else if (timerRef.current) {
+      clearInterval(timerRef.current);
     }
 
     return () => {
@@ -225,95 +294,90 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
 
   const activeStep = steps[currentStepIndex];
 
+  const oosMetrics = useMemo(() => {
+    const observations: OosStepObservation[] = steps.map((s) => ({
+      stepIndex: s.stepIndex,
+      drawDate: s.drawDate,
+      predicted: s.predicted,
+      actual: s.actual,
+      hits: s.hits,
+      hitCount: s.hitCount,
+      brierStep: Number.isFinite(s.brierStep)
+        ? s.brierStep
+        : computeOosStepBrier(new Array(91).fill(NULL_BALL_PROB), s.actual).brierStep,
+      nullBrierStep: Number.isFinite(s.nullBrierStep)
+        ? s.nullBrierStep
+        : computeOosStepBrier(new Array(91).fill(NULL_BALL_PROB), s.actual).nullBrierStep,
+      topologicalLoss: s.topologicalLoss,
+      hurstStep: s.hurstStep,
+      entropyStep: s.entropyStep,
+      balance: s.bankroll,
+    }));
+    return aggregateOosBenchmarkMetrics(observations);
+  }, [steps]);
+
   const replaySummary = useMemo(() => {
     if (steps.length === 0) return null;
-    const totalHits = steps.reduce((acc, s) => acc + s.hitCount, 0);
-    const avgHits = (totalHits / steps.length).toFixed(2);
-    const successRate = (
-      (steps.filter((s) => s.hitCount >= 1).length / steps.length) *
-      100
-    ).toFixed(1);
     const finalPnl = steps[steps.length - 1].bankroll - initialBankroll;
-    const avgTopoLoss = (
-      steps.reduce((acc, s) => acc + s.topologicalLoss, 0) / steps.length
-    ).toFixed(1);
-
-    return { totalHits, avgHits, successRate, finalPnl, avgTopoLoss };
+    return { finalPnl };
   }, [steps, initialBankroll]);
 
-  const handleExportUniversalJSON = () => {
-    if (steps.length === 0) return;
-    audioEngine.play("click");
-    const activeOrLastStep = activeStep || steps[steps.length - 1];
-    const mathMeta = activeOrLastStep.mathProofMetadata || extractMathProofMetadata({
-      history: cleanHistory,
-      weights: globalWeights,
-      suggestedNumbers: activeOrLastStep.predicted,
-      actualWinners: activeOrLastStep.actual,
-      topologicalLoss: activeOrLastStep.topologicalLoss,
-    });
-
-    const scenario = buildUnifiedForensicScenario({
-      scenarioType: 'DETERMINISTIC_REPLAY',
+  const buildScenarioRecord = (): UnifiedSimulationScenarioRecord | null => {
+    if (steps.length === 0) return null;
+    return createSimulationScenarioRecord({
+      sourceModule: "deterministic_replay",
+      label: scenarioLabel,
       drawName,
-      appliedWeights: globalWeights,
-      mathMetadata: mathMeta,
-      summary: {
-        hitRate: Number(replaySummary?.successRate || 0),
-        accuracyScore: Number(replaySummary?.avgHits || 0) * 20,
-        sampleCount: steps.length,
-        regime: 'DETERMINISTIC_REPLAY',
-        causalAuditTrail: [
-          `Replay déterministe sur ${steps.length} tirages`,
-          `Moyenne hits : ${replaySummary?.avgHits} / 5`,
-          `PnL Final : ${replaySummary?.finalPnl} FCFA`,
-          `Perte topologique moyenne : ${replaySummary?.avgTopoLoss}`,
-        ],
+      weights: replayWeights,
+      engineConfig,
+      simulationParams: {
+        depth: steps.length,
+        strategy: "FLAT",
+        initialBankroll,
+        unitBet,
+        payoutModel,
       },
-      payload: { steps, summary: replaySummary },
+      oosMetrics,
+      financialSummary: replaySummary
+        ? {
+            netProfit: replaySummary.finalPnl,
+            roi: initialBankroll > 0 ? (replaySummary.finalPnl / initialBankroll) * 100 : 0,
+            maxDrawdown: 0,
+            winRate: oosMetrics.atLeastTwoHitsRatePct,
+            sharpeRatio: 0,
+          }
+        : undefined,
     });
+  };
 
-    exportUnifiedScenarioToJSON(scenario);
-    showToast("Scénario de Replay exporté en JSON", "success");
+  const handleSaveScenario = () => {
+    const rec = buildScenarioRecord();
+    if (!rec) return;
+    saveSimulationScenario(rec);
+    setSavedNotice(true);
+    audioEngine.play("success");
+    showToast(`Scénario Replay archivé dans le Coffre Unifié.`, "success");
+  };
+
+  const handleExportUniversalJSON = () => {
+    const rec = buildScenarioRecord();
+    if (!rec) return;
+    audioEngine.play("click");
+    exportUnifiedScenarioToJSON(buildUnifiedForensicFromSimulationScenario(rec, cleanHistory));
+    showToast("Scénario de Replay exporté en JSON Universel.", "success");
   };
 
   const handleExportUniversalPDF = async () => {
-    if (steps.length === 0) return;
+    const rec = buildScenarioRecord();
+    if (!rec) return;
     try {
       audioEngine.play("click");
-      const activeOrLastStep = activeStep || steps[steps.length - 1];
-      const mathMeta = activeOrLastStep.mathProofMetadata || extractMathProofMetadata({
-        history: cleanHistory,
-        weights: globalWeights,
-        suggestedNumbers: activeOrLastStep.predicted,
-        actualWinners: activeOrLastStep.actual,
-        topologicalLoss: activeOrLastStep.topologicalLoss,
-      });
-
-      const scenario = buildUnifiedForensicScenario({
-        scenarioType: 'DETERMINISTIC_REPLAY',
-        drawName,
-        appliedWeights: globalWeights,
-        mathMetadata: mathMeta,
-        summary: {
-          hitRate: Number(replaySummary?.successRate || 0),
-          accuracyScore: Number(replaySummary?.avgHits || 0) * 20,
-          sampleCount: steps.length,
-          regime: 'DETERMINISTIC_REPLAY',
-          causalAuditTrail: [
-            `Replay déterministe sur ${steps.length} tirages`,
-            `Moyenne hits : ${replaySummary?.avgHits} / 5`,
-            `PnL Final : ${replaySummary?.finalPnl} FCFA`,
-            `Perte topologique moyenne : ${replaySummary?.avgTopoLoss}`,
-          ],
-        },
-        payload: { steps, summary: replaySummary },
-      });
-
-      await generateUnifiedForensicScenarioPDF(scenario);
-      showToast("Rapport de Replay exporté en PDF", "success");
+      await generateUnifiedForensicScenarioPDF(
+        buildUnifiedForensicFromSimulationScenario(rec, cleanHistory)
+      );
+      showToast("Rapport de Replay exporté en PDF Universel.", "success");
     } catch (err: any) {
-      showToast("Erreur lors de l'exportation PDF : " + err.message, "error");
+      showToast("Erreur export PDF : " + err?.message, "error");
     }
   };
 
@@ -324,116 +388,157 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
       audioEngine.play("scan");
       const scenario = await importUnifiedScenarioFromJSON(file);
       const res = await reinjectScenarioIntoState(scenario, cleanHistory);
+      const extracted = extractSimulationScenarioFromImportedForensic(scenario);
+      hydrateFromScenarioRecord(extracted);
       showToast(res.message, "success");
       audioEngine.play("success");
     } catch (err: any) {
-      showToast(err.message || "Échec de l'importation du scénario", "error");
+      showToast(err?.message || "Échec de l'importation du scénario", "error");
       audioEngine.play("error");
     } finally {
       e.target.value = "";
     }
   };
 
-  const exportReplayJson = handleExportUniversalJSON;
-
   return (
-    <div className="bg-slate-950 p-6 md:p-8 rounded-[2rem] border border-slate-800 shadow-2xl space-y-8">
+    <div className="bg-slate-950/95 p-6 md:p-8 rounded-2xl border border-slate-800 space-y-6">
       {/* HEADER & SETTINGS */}
-      <div className="flex flex-col md:flex-row justify-between items-start gap-6 border-b border-slate-800/80 pb-6">
+      <div className="flex flex-col lg:flex-row justify-between items-start gap-6 border-b border-slate-800 pb-6">
         <div>
-          <div className="inline-flex items-center gap-2 px-3 py-1 bg-indigo-500/10 text-indigo-400 border border-indigo-500/20 font-black text-[9px] rounded-full uppercase tracking-wider mb-3">
-            <ShieldCheck size={12} /> Exécution 100% Déterministe Seedée
+          <div className="inline-flex items-center gap-2 px-2.5 py-1 bg-slate-900 text-cyan-400 border border-cyan-500/30 font-mono font-bold text-[10px] rounded uppercase tracking-wider mb-2.5">
+            <ShieldCheck size={12} /> ● EXÉCUTION 100% DÉTERMINISTE SEEDÉE
           </div>
-          <h3 className="text-2xl font-black text-white uppercase tracking-tight flex items-center gap-2">
-            Simulation de Replay Pas-à-Pas
+          <h3 className="text-xl md:text-2xl font-black text-white uppercase tracking-tight">
+            Replay Forensique Pas-à-Pas ({drawName})
           </h3>
           <p className="text-xs text-slate-400 mt-1 max-w-xl">
-            Rejoue l'historique de tirages en isolation aveugle. Compare à
-            chaque étape le vecteur de 5 numéros prédits aux numéros réellement
-            tirés.
+            Rejoue l'historique en isolation aveugle ou inspecte pas-à-pas n'importe quel scénario
+            exporté depuis Backtest, Walk-Forward ou What-If.
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-3 items-center">
+        <div className="flex flex-wrap gap-3 items-end font-mono">
           <div>
-            <label className="block text-[9px] font-black uppercase text-slate-400 mb-1">
-              Fenêtre Tirages
+            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+              Fenêtre
             </label>
             <select
               value={replayWindow}
               onChange={(e) => setReplayWindow(Number(e.target.value))}
               disabled={isExecuting}
-              className="bg-slate-900 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-bold text-white focus:outline-none"
+              className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-bold text-white focus:outline-none"
             >
               <option value={10}>10 Tirages</option>
               <option value={20}>20 Tirages</option>
               <option value={50}>50 Tirages</option>
+              <option value={100}>100 Tirages</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+              Barème Gains
+            </label>
+            <select
+              value={payoutModel}
+              onChange={(e) => setPayoutModel(e.target.value)}
+              disabled={isExecuting}
+              className="bg-slate-900 border border-slate-800 rounded-lg px-3 py-2 text-xs font-bold text-white focus:outline-none"
+            >
+              <option value="LEGACY">Classique</option>
+              <option value="STANDARD">LONACI Std</option>
+              <option value="DOUBLE_CHANCE">Double Chance</option>
+              <option value="DOUBLE_CHANCE_MACHINE">Double Chance Mach.</option>
             </select>
           </div>
 
           <button
+            type="button"
             onClick={runDeterministicReplay}
             disabled={isExecuting}
-            className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-500 text-white font-black text-xs uppercase tracking-wider rounded-xl shadow-lg border border-indigo-400/30 transition-all flex items-center gap-2 disabled:opacity-50 mt-4 sm:mt-0"
+            className="px-4 py-2 bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs uppercase tracking-wider rounded-lg border border-indigo-400/40 transition-colors inline-flex items-center gap-2 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <RefreshCw
-              size={14}
-              className={isExecuting ? "animate-spin" : ""}
-            />
-            {isExecuting ? "Calcul Replay..." : "Lancer Replay"}
+            <RefreshCw size={13} className={isExecuting ? "animate-spin" : ""} />
+            <span>{isExecuting ? "Calcul..." : "Lancer Replay"}</span>
           </button>
+
+          <label className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-indigo-300 rounded-lg text-xs font-bold uppercase tracking-wider transition-colors inline-flex items-center gap-1.5 border border-slate-700 whitespace-nowrap shrink-0 cursor-pointer">
+            <Upload size={13} className="text-indigo-400" />
+            <span>Importer JSON</span>
+            <input
+              type="file"
+              accept=".json"
+              onChange={handleImportUniversalJSON}
+              className="hidden"
+            />
+          </label>
         </div>
       </div>
 
-      {/* PLAYBACK CONTROLS & STEP INSPECTOR */}
+      {/* PLAYBACK CONTROLS & OOS CONTRACT */}
       {steps.length > 0 && activeStep && (
         <div className="space-y-6">
+          <OosBenchmarkContractStrip
+            metrics={oosMetrics}
+            title={`Contrat OOS — ${scenarioLabel}`}
+            subtitle={`P&L simulé : ${
+              replaySummary && replaySummary.finalPnl >= 0 ? "+" : ""
+            }${replaySummary?.finalPnl.toLocaleString() || 0} F · Mise ${unitBet} F`}
+            sourceLabel="Replay Déterministe"
+            onSaveScenario={handleSaveScenario}
+            onExportJSON={handleExportUniversalJSON}
+            onExportPDF={handleExportUniversalPDF}
+            onOpenWhatIf={() => {
+              const rec = buildScenarioRecord();
+              if (rec) setPendingWhatIfScenario(rec);
+            }}
+            savedNotice={savedNotice}
+          />
+
           {/* PLAYBACK BAR */}
-          <div className="bg-slate-900/80 p-5 rounded-2xl border border-slate-800 flex flex-col md:flex-row justify-between items-center gap-4">
-            <div className="flex items-center gap-3">
+          <div className="bg-slate-900/70 p-4 rounded-xl border border-slate-800 flex flex-col lg:flex-row justify-between items-center gap-4">
+            <div className="flex items-center gap-2.5">
               <button
-                onClick={() =>
-                  setCurrentStepIndex((prev) => Math.max(0, prev - 1))
-                }
+                type="button"
+                onClick={() => setCurrentStepIndex((prev) => Math.max(0, prev - 1))}
                 disabled={currentStepIndex === 0}
-                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition-colors disabled:opacity-30"
+                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 disabled:opacity-30 cursor-pointer"
               >
-                <SkipBack size={16} />
+                <SkipBack size={15} />
               </button>
 
               <button
+                type="button"
                 onClick={() => {
                   setIsPlaying(!isPlaying);
                   audioEngine.play("click");
                 }}
-                className={`px-4 py-2 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center gap-2 border ${
+                className={`px-3.5 py-2 rounded-lg text-xs font-mono font-bold uppercase tracking-wider inline-flex items-center gap-2 border whitespace-nowrap shrink-0 cursor-pointer ${
                   isPlaying
-                    ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
-                    : "bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30"
+                    ? "bg-amber-950/70 text-amber-300 border-amber-500/40"
+                    : "bg-emerald-950/70 text-emerald-300 border-emerald-500/40 hover:bg-emerald-900/60"
                 }`}
               >
-                {isPlaying ? <Pause size={14} /> : <Play size={14} />}
-                {isPlaying ? "Pause" : "Lecture"}
+                {isPlaying ? <Pause size={13} /> : <Play size={13} />}
+                <span>{isPlaying ? "Pause" : "Lecture"}</span>
               </button>
 
               <button
+                type="button"
                 onClick={() =>
-                  setCurrentStepIndex((prev) =>
-                    Math.min(steps.length - 1, prev + 1),
-                  )
+                  setCurrentStepIndex((prev) => Math.min(steps.length - 1, prev + 1))
                 }
                 disabled={currentStepIndex === steps.length - 1}
-                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl transition-colors disabled:opacity-30"
+                className="p-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 disabled:opacity-30 cursor-pointer"
               >
-                <SkipForward size={16} />
+                <SkipForward size={15} />
               </button>
 
-              <span className="text-xs font-mono font-bold text-indigo-400 ml-2">
+              <span className="text-xs font-mono font-bold text-indigo-300 ml-1 tabular-nums">
                 Étape {activeStep.stepIndex} / {steps.length}
               </span>
             </div>
 
-            {/* TIMELINE SLIDER */}
             <div className="flex-1 max-w-md w-full">
               <input
                 type="range"
@@ -441,11 +546,11 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
                 max={steps.length - 1}
                 value={currentStepIndex}
                 onChange={(e) => setCurrentStepIndex(Number(e.target.value))}
-                className="w-full h-2 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                className="w-full h-2 bg-slate-800 rounded appearance-none cursor-pointer accent-indigo-500"
               />
             </div>
 
-            <div className="flex items-center gap-2 text-[10px] font-bold text-slate-400">
+            <div className="flex items-center gap-1.5 text-[10px] font-mono font-bold text-slate-400">
               <span>Vitesse:</span>
               {[
                 { label: "0.5x", speed: 2000 },
@@ -453,60 +558,29 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
                 { label: "3x", speed: 330 },
               ].map((s) => (
                 <button
+                  type="button"
                   key={s.label}
                   onClick={() => setPlaybackSpeed(s.speed)}
-                  className={`px-2 py-1 rounded transition-colors ${
+                  className={`px-2 py-1 rounded border cursor-pointer ${
                     playbackSpeed === s.speed
-                      ? "bg-indigo-500/30 text-indigo-300 font-black border border-indigo-500/40"
-                      : "bg-slate-800 text-slate-400"
+                      ? "bg-indigo-950/80 text-indigo-200 border-indigo-500/50"
+                      : "bg-slate-800 text-slate-400 border-slate-700"
                   }`}
                 >
                   {s.label}
                 </button>
               ))}
-
-              <button
-                onClick={handleExportUniversalJSON}
-                className="ml-2 px-2.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 cursor-pointer"
-                title="Exporter le Replay en JSON Universel"
-              >
-                <Download size={13} className="text-cyan-400" />
-                <span>JSON</span>
-              </button>
-
-              <button
-                onClick={handleExportUniversalPDF}
-                className="px-2.5 py-1.5 bg-fuchsia-950/60 hover:bg-fuchsia-900/60 text-fuchsia-300 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 border border-fuchsia-800/40 cursor-pointer"
-                title="Exporter le Rapport de Replay en PDF Universel"
-              >
-                <FileText size={13} className="text-fuchsia-400" />
-                <span>PDF</span>
-              </button>
-
-              <label
-                className="px-2.5 py-1.5 bg-indigo-950/60 hover:bg-indigo-900/60 text-indigo-300 rounded-lg text-xs font-bold transition-colors flex items-center gap-1 border border-indigo-800/40 cursor-pointer"
-                title="Importer et Réinjecter un Scénario Forensique"
-              >
-                <Upload size={13} className="text-indigo-400" />
-                <span>Réinjecter</span>
-                <input
-                  type="file"
-                  accept=".json"
-                  onChange={handleImportUniversalJSON}
-                  className="hidden"
-                />
-              </label>
             </div>
           </div>
 
           {/* ACTIVE STEP CARD */}
-          <div className="bg-slate-900 p-6 rounded-3xl border border-slate-800/80 grid grid-cols-1 md:grid-cols-2 gap-8 shadow-xl">
+          <div className="bg-slate-900/70 p-5 rounded-xl border border-slate-800 grid grid-cols-1 md:grid-cols-2 gap-6 font-mono tabular-nums">
             <div>
               <div className="flex justify-between items-center mb-3">
-                <span className="text-[10px] font-black uppercase text-slate-400">
+                <span className="text-[10px] font-bold uppercase text-slate-400">
                   Tirage Réel : {activeStep.drawDate}
                 </span>
-                <span className="text-xs font-mono font-bold text-emerald-400">
+                <span className="text-xs font-bold text-emerald-400">
                   {activeStep.hitCount} / 5 Hits
                 </span>
               </div>
@@ -516,10 +590,10 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
                   return (
                     <div
                       key={i}
-                      className={`w-11 h-11 rounded-full border-2 flex items-center justify-center font-mono text-xs font-black ${
+                      className={`w-10 h-10 rounded-lg border flex items-center justify-center text-xs font-black ${
                         isHit
-                          ? "border-emerald-500 bg-emerald-500/20 text-emerald-300 shadow-[0_0_15px_rgba(16,185,129,0.3)] animate-pulse"
-                          : "border-slate-800 bg-black/40 text-slate-400"
+                          ? "border-emerald-400 bg-emerald-500/20 text-emerald-300"
+                          : "border-slate-700 bg-slate-950 text-slate-400"
                       }`}
                     >
                       {num}
@@ -531,11 +605,12 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
 
             <div>
               <div className="flex justify-between items-center mb-3">
-                <span className="text-[10px] font-black uppercase text-slate-400">
-                  Prédit (Master Inférence)
+                <span className="text-[10px] font-bold uppercase text-slate-400">
+                  Prédit (Inférence Causale)
                 </span>
-                <span className="text-xs font-mono font-bold text-indigo-400">
-                  Confiance : {activeStep.confidence.toFixed(1)}%
+                <span className="text-xs font-bold text-indigo-300">
+                  Perte Topo : {activeStep.topologicalLoss.toFixed(2)} · Solde :{" "}
+                  {activeStep.bankroll.toLocaleString()} F
                 </span>
               </div>
               <div className="flex gap-2">
@@ -544,10 +619,10 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
                   return (
                     <div
                       key={i}
-                      className={`w-11 h-11 rounded-full border-2 flex items-center justify-center font-mono text-xs font-black ${
+                      className={`w-10 h-10 rounded-lg border flex items-center justify-center text-xs font-black ${
                         isHit
-                          ? "border-emerald-500 bg-emerald-500/20 text-emerald-300 shadow-[0_0_15px_rgba(16,185,129,0.3)]"
-                          : "border-indigo-500/30 bg-indigo-500/5 text-indigo-300"
+                          ? "border-emerald-400 bg-emerald-500/20 text-emerald-300"
+                          : "border-indigo-500/30 bg-slate-950 text-indigo-300"
                       }`}
                     >
                       {num}
@@ -558,93 +633,49 @@ export const DeterministicReplayInspector: React.FC<{ drawName: string }> = ({
             </div>
           </div>
 
-          {/* STANDARD MATHEMATICAL PROOF METADATA (ISO/IEC 12.0) */}
-          {activeStep.mathProofMetadata && (
-            <div className="bg-slate-900/80 p-5 rounded-2xl border border-indigo-500/20 space-y-3">
-              <div className="flex justify-between items-center">
-                <span className="text-[10px] font-black uppercase text-slate-300 flex items-center gap-1.5">
-                  <ShieldCheck size={13} className="text-cyan-400" />
-                  Preuves Mathématiques Standardisées de l'Étape (Shannon, Hurst, Hawkes, SHAP)
-                </span>
-                <span className="text-[9px] font-mono text-slate-500">
-                  Zéro Nombre Magique &bull; 100% Déterministe
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs font-mono">
-                <div className="p-2.5 bg-slate-950/60 rounded-xl border border-white/5 space-y-0.5">
-                  <span className="text-[8px] uppercase text-slate-500 block">Entropie Shannon</span>
-                  <span className="text-xs font-black text-indigo-300">
-                    {Number.isFinite(activeStep.mathProofMetadata.shannonEntropy)
-                      ? activeStep.mathProofMetadata.shannonEntropy.toFixed(4)
-                      : "n/d"}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-slate-950/60 rounded-xl border border-white/5 space-y-0.5">
-                  <span className="text-[8px] uppercase text-slate-500 block">Exposant Hurst</span>
-                  <span className="text-xs font-black text-emerald-300">
-                    {activeStep.mathProofMetadata.hurstExponent.toFixed(4)}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-slate-950/60 rounded-xl border border-white/5 space-y-0.5">
-                  <span className="text-[8px] uppercase text-slate-500 block">Intensité Hawkes λ</span>
-                  <span className="text-xs font-black text-cyan-300">
-                    {Number.isFinite(activeStep.mathProofMetadata.hawkesIntensity)
-                      ? activeStep.mathProofMetadata.hawkesIntensity.toFixed(4)
-                      : "n/d"}
-                  </span>
-                </div>
-                <div className="p-2.5 bg-slate-950/60 rounded-xl border border-white/5 space-y-0.5">
-                  <span className="text-[8px] uppercase text-slate-500 block">Discrépance Weyl</span>
-                  <span className="text-xs font-black text-amber-300">
-                    {activeStep.mathProofMetadata.weylDiscrepancy.toFixed(4)}
-                  </span>
-                </div>
-              </div>
+          {/* STEP OOS & MATH METADATA */}
+          <div className="bg-slate-900/70 p-4 rounded-xl border border-slate-800 space-y-3 font-mono tabular-nums">
+            <div className="flex justify-between items-center text-[10px] uppercase text-slate-300">
+              <span className="flex items-center gap-1.5 font-bold">
+                <ShieldCheck size={13} className="text-cyan-400" />
+                Preuves Mathématiques de l'Étape (Brier, Hurst, Entropie)
+              </span>
+              <span className="text-slate-500">100% Déterministe</span>
             </div>
-          )}
 
-          {/* REPLAY SUMMARY CARDS */}
-          {replaySummary && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-              <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800/80">
-                <span className="text-[9px] font-black uppercase text-slate-500">
-                  Moyenne Hits / Tirage
-                </span>
-                <span className="text-xl font-black text-indigo-400 mt-1 block font-mono">
-                  {replaySummary.avgHits} / 5
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800">
+                <span className="text-[9px] uppercase text-slate-500 block">Brier Étape</span>
+                <span className="font-black text-cyan-300">
+                  {activeStep.brierStep.toFixed(5)}
                 </span>
               </div>
-              <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800/80">
-                <span className="text-[9px] font-black uppercase text-slate-500">
-                  Taux de Rentrée (≥1 Hit)
-                </span>
-                <span className="text-xl font-black text-emerald-400 mt-1 block font-mono">
-                  {replaySummary.successRate}%
+              <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800">
+                <span className="text-[9px] uppercase text-slate-500 block">Exposant Hurst</span>
+                <span className="font-black text-emerald-300">
+                  {activeStep.hurstStep.toFixed(4)}
                 </span>
               </div>
-              <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800/80">
-                <span className="text-[9px] font-black uppercase text-slate-500">
-                  Perte Topologique Moy.
-                </span>
-                <span className="text-xl font-black text-amber-400 mt-1 block font-mono">
-                  {replaySummary.avgTopoLoss} dist.
+              <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800">
+                <span className="text-[9px] uppercase text-slate-500 block">Entropie Shannon</span>
+                <span className="font-black text-indigo-300">
+                  {activeStep.entropyStep.toFixed(4)}
                 </span>
               </div>
-              <div className="bg-slate-900/60 p-4 rounded-2xl border border-slate-800/80">
-                <span className="text-[9px] font-black uppercase text-slate-500">
-                  P&L Capital Simulé
+              <div className="p-2.5 bg-slate-950 rounded-lg border border-slate-800">
+                <span className="text-[9px] uppercase text-slate-500 block">
+                  {activeStep.mathProofMetadata ? "Discrépance Weyl" : "P&L Étape Cumulé"}
                 </span>
-                <span
-                  className={`text-xl font-black mt-1 block font-mono ${replaySummary.finalPnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}
-                >
-                  {replaySummary.finalPnl >= 0
-                    ? `+${replaySummary.finalPnl.toLocaleString()} F`
-                    : `${replaySummary.finalPnl.toLocaleString()} F`}
+                <span className="font-black text-amber-300">
+                  {activeStep.mathProofMetadata
+                    ? activeStep.mathProofMetadata.weylDiscrepancy.toFixed(4)
+                    : `${(activeStep.bankroll - initialBankroll >= 0 ? "+" : "")}${(
+                        activeStep.bankroll - initialBankroll
+                      ).toLocaleString()} F`}
                 </span>
               </div>
             </div>
-          )}
+          </div>
         </div>
       )}
     </div>

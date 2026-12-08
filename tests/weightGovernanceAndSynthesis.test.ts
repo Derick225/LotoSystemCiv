@@ -225,4 +225,56 @@ describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25
     expect(stats!.count).toBe(24);
     expect(stats!.entropyNormalized).toBeGreaterThan(0);
   });
+
+  it('préserve chaque version ADN et permet le rollback même lors de transactions exécutées dans la même milliseconde', async () => {
+    const drawName = 'AKWABA';
+    const history = buildDeterministicHistory(drawName, 20, true);
+    const w1 = normalizeWeights({ ...getDefaultWeights(), [AlgoKey.MARKOV]: 0.14 });
+    const w2 = normalizeWeights({ ...getDefaultWeights(), [AlgoKey.SPECTRAL]: 0.18 });
+    const w3 = normalizeWeights({ ...getDefaultWeights(), [AlgoKey.FRACTAL]: 0.22 });
+
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(1765219758000);
+    try {
+      useNexusStore.setState({ drawName, currentDrawName: drawName, history });
+      const res1 = await applyOptimizedWeights({
+        drawName,
+        weights: w1,
+        origin: 'MANUAL_CALIBRATION',
+        allowCriticalDrift: true,
+        history,
+        reason: 'Tx same-ms #1',
+      });
+      const res2 = await applyOptimizedWeights({
+        drawName,
+        weights: w2,
+        origin: 'FORENSIC_AUTOPSY',
+        allowCriticalDrift: true,
+        isRetroactive: true,
+        history,
+        reason: 'Tx same-ms #2',
+      });
+      const res3 = await applyOptimizedWeights({
+        drawName,
+        weights: w3,
+        origin: 'SGD_CYBERNETIC',
+        allowCriticalDrift: true,
+        history,
+        reason: 'Tx same-ms #3',
+      });
+
+      expect(res1.dnaRecord.version).not.toBe(res2.dnaRecord.version);
+      expect(res2.dnaRecord.version).not.toBe(res3.dnaRecord.version);
+
+      const lineage = await getModelDnaHistory(drawName, 20);
+      expect(lineage.some((r) => r.id === res1.dnaRecord.id)).toBe(true);
+      expect(lineage.some((r) => r.id === res2.dnaRecord.id)).toBe(true);
+      expect(lineage.some((r) => r.id === res3.dnaRecord.id)).toBe(true);
+
+      const rolled = await rollbackToModelDnaVersion(drawName, res1.dnaRecord.id);
+      expect(rolled).not.toBeNull();
+      expect(areWeightsEquivalent(useNexusStore.getState().globalWeights, res1.appliedWeights)).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

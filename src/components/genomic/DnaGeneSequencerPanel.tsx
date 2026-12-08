@@ -40,6 +40,12 @@ import {
 import { fetchResults } from "../../services/lotteryService";
 import type { DrawResult } from "../../types";
 import { AlgoKey } from "../../shared/prediction.types";
+import { OosBenchmarkContractStrip } from "../tabs/backtest/OosBenchmarkContractStrip";
+import {
+  NULL_BRIER_5_90,
+  NULL_EXPECTED_HITS_TOP5,
+  type UnifiedOosBenchmarkMetrics,
+} from "../../services/backtest/oosBenchmarkContract";
 
 const ARM_SHORT_LABELS: Record<ChromosomalArm, string> = {
   STOCHASTIC_INFERENCE: "Inférence Stochastique",
@@ -181,6 +187,10 @@ export const DnaGeneSequencerPanel: React.FC<{
   const [wfLoading, setWfLoading] = useState<boolean>(false);
   const [networkWf, setNetworkWf] = useState<NetworkWalkForwardResult | null>(null);
   const [networkWfLoading, setNetworkWfLoading] = useState<boolean>(false);
+  const [selectedCouplingPair, setSelectedCouplingPair] = useState<{
+    geneA: AlgoKey;
+    geneB: AlgoKey;
+  } | null>(null);
 
   const handleRunWalkForward = async () => {
     try {
@@ -376,7 +386,7 @@ export const DnaGeneSequencerPanel: React.FC<{
         </div>
         <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
           {[0, 1, 2, 3].map((idx) => (
-            <div key={idx} className="h-24 bg-slate-950/60 border border-slate-800/80 rounded-xl animate-pulse" />
+            <div key={idx} className="h-24 bg-slate-950/60 border border-slate-800/80 rounded-xl" />
           ))}
         </div>
       </div>
@@ -976,6 +986,133 @@ export const DnaGeneSequencerPanel: React.FC<{
             ))}
           </div>
         )}
+
+        {/* Heatmap Interactive d'Épistasie (Top 8 Gènes Actifs) */}
+        {result.geneSequence.length >= 2 && (() => {
+          const topGenes = result.geneSequence.slice(0, 8);
+          const couplingMap = new Map<string, typeof epistaticCouplings[number]>();
+          for (const c of epistaticCouplings) {
+            couplingMap.set(`${c.geneA}_${c.geneB}`, c);
+            couplingMap.set(`${c.geneB}_${c.geneA}`, c);
+          }
+          const activeCoupling = selectedCouplingPair
+            ? couplingMap.get(`${selectedCouplingPair.geneA}_${selectedCouplingPair.geneB}`) ?? null
+            : null;
+          return (
+            <div className="pt-4 border-t border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h5 className="text-xs font-semibold text-white uppercase tracking-wider">
+                    Matrice Interactive de Couplage Épistasique (Top {topGenes.length} Gènes)
+                  </h5>
+                  <p className="text-[11px] font-mono text-slate-400">
+                    Cliquez une cellule (Gène A × Gène B) pour inspecter l&apos;amplification synergique ou l&apos;antagonisme redondant et ouvrir le locus.
+                  </p>
+                </div>
+                {selectedCouplingPair && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCouplingPair(null)}
+                    className="text-xs font-mono text-cyan-400 hover:text-cyan-300 cursor-pointer"
+                  >
+                    Effacer sélection
+                  </button>
+                )}
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse font-mono tabular-nums text-[11px]">
+                  <thead>
+                    <tr className="border-b border-slate-800 text-slate-400">
+                      <th className="py-1.5 px-2 text-left">Gène \ Gène</th>
+                      {topGenes.map((g) => (
+                        <th key={g.key} className="py-1.5 px-1.5 text-center truncate max-w-[78px]" title={g.label}>
+                          {g.label.slice(0, 8)}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {topGenes.map((rowGene) => (
+                      <tr key={rowGene.key} className="border-b border-slate-900">
+                        <td className="py-1.5 px-2 font-semibold text-slate-200 truncate max-w-[110px]" title={rowGene.label}>
+                          {rowGene.label.slice(0, 14)}
+                        </td>
+                        {topGenes.map((colGene) => {
+                          const isDiag = rowGene.key === colGene.key;
+                          const c = couplingMap.get(`${rowGene.key}_${colGene.key}`);
+                          const strength = isDiag ? 1 : (c?.couplingStrength ?? 0);
+                          const isSelected =
+                            selectedCouplingPair?.geneA === rowGene.key &&
+                            selectedCouplingPair?.geneB === colGene.key;
+                          return (
+                            <td key={colGene.key} className="p-0.5 text-center">
+                              <button
+                                type="button"
+                                disabled={isDiag}
+                                onClick={() => {
+                                  setSelectedCouplingPair(
+                                    isSelected ? null : { geneA: rowGene.key, geneB: colGene.key }
+                                  );
+                                  setSelectedGeneKey(rowGene.key);
+                                }}
+                                className={`w-full py-1.5 px-1 rounded border transition-colors ${
+                                  isDiag
+                                    ? "bg-slate-950 border-slate-900 text-slate-600 cursor-default"
+                                    : isSelected
+                                      ? "bg-cyan-500/25 border-cyan-400 text-white cursor-pointer"
+                                      : strength > 0.05
+                                        ? "bg-emerald-950/50 border-emerald-500/30 text-emerald-300 hover:border-cyan-400 cursor-pointer"
+                                        : strength < -0.05
+                                          ? "bg-amber-950/40 border-amber-500/30 text-amber-300 hover:border-cyan-400 cursor-pointer"
+                                          : "bg-slate-900/70 border-slate-800 text-slate-400 hover:border-slate-600 cursor-pointer"
+                                }`}
+                                title={
+                                  isDiag
+                                    ? rowGene.label
+                                    : `${rowGene.label} × ${colGene.label}: ${(strength * 100).toFixed(1)}%`
+                                }
+                              >
+                                {isDiag ? "—" : `${strength >= 0 ? "+" : ""}${(strength * 100).toFixed(0)}%`}
+                              </button>
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {selectedCouplingPair && (
+                <div className="p-3 bg-slate-950/80 border border-cyan-500/30 rounded-xl text-xs font-mono flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Interaction :{" "}
+                    <strong className="text-white">
+                      {topGenes.find((g) => g.key === selectedCouplingPair.geneA)?.label}
+                    </strong>{" "}
+                    ⊕{" "}
+                    <strong className="text-cyan-300">
+                      {topGenes.find((g) => g.key === selectedCouplingPair.geneB)?.label}
+                    </strong>
+                  </span>
+                  {activeCoupling ? (
+                    <span className="text-slate-300">
+                      Force :{" "}
+                      <strong className={activeCoupling.couplingStrength >= 0 ? "text-emerald-400" : "text-amber-400"}>
+                        {activeCoupling.couplingStrength >= 0 ? "+" : ""}
+                        {(activeCoupling.couplingStrength * 100).toFixed(1)}%
+                      </strong>{" "}
+                      · {activeCoupling.classification} ({activeCoupling.evidenceSources} sources)
+                    </span>
+                  ) : (
+                    <span className="text-slate-400">Couplage orthogonal neutre (0.0%)</span>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
       </section>
 
       {/* Table complète des 25 gènes ADN */}
@@ -1259,6 +1396,75 @@ export const DnaGeneSequencerPanel: React.FC<{
 
             {walkForward.status === "COMPLETED" && (
               <>
+                {(() => {
+                  const epiHits2Plus = walkForward.steps.filter((s) => s.hitsTop5Epigenome >= 2).length;
+                  const baseHits2Plus = walkForward.steps.filter((s) => s.hitsTop5Baseline >= 2).length;
+                  const stepCount = Math.max(1, walkForward.evaluatedDrawsCount);
+                  const stabilityPct = Math.max(
+                    0,
+                    Math.min(100, (1 - Math.abs(regimeContext.hurst - 0.5) * 2) * 100)
+                  );
+                  const regimeLabel =
+                    regimeContext.hurst > 0.55
+                      ? "Persistant"
+                      : regimeContext.hurst < 0.45
+                        ? "Anti-Persistant"
+                        : "Quasi-Stationnaire";
+
+                  const baseContract: UnifiedOosBenchmarkMetrics = {
+                    evaluatedDraws: walkForward.evaluatedDrawsCount,
+                    meanHitsPerDraw: walkForward.meanHitsTop5Baseline,
+                    expectedHitsNull: NULL_EXPECTED_HITS_TOP5,
+                    hitLift: walkForward.meanHitsTop5Baseline / NULL_EXPECTED_HITS_TOP5,
+                    hitLiftDeltaPct:
+                      (walkForward.meanHitsTop5Baseline / NULL_EXPECTED_HITS_TOP5 - 1) * 100,
+                    atLeastOneHitRatePct: walkForward.atLeastOneHitRateBaseline * 100,
+                    atLeastTwoHitsRatePct: (baseHits2Plus / stepCount) * 100,
+                    brierScore: walkForward.meanBrierBaseline,
+                    brierNull: NULL_BRIER_5_90,
+                    brierSkillPct:
+                      ((NULL_BRIER_5_90 - walkForward.meanBrierBaseline) / NULL_BRIER_5_90) * 100,
+                    meanTopologicalLoss: 0,
+                    meanHurst: regimeContext.hurst,
+                    meanEntropy: regimeContext.entropy,
+                    regimeStabilityPct: stabilityPct,
+                    regimeLabel,
+                    binomialPValue: walkForward.permutationTest.pValueTwoSided,
+                    steps: [],
+                  };
+
+                  const epiContract: UnifiedOosBenchmarkMetrics = {
+                    evaluatedDraws: walkForward.evaluatedDrawsCount,
+                    meanHitsPerDraw: walkForward.meanHitsTop5Epigenome,
+                    expectedHitsNull: NULL_EXPECTED_HITS_TOP5,
+                    hitLift: walkForward.meanHitsTop5Epigenome / NULL_EXPECTED_HITS_TOP5,
+                    hitLiftDeltaPct:
+                      (walkForward.meanHitsTop5Epigenome / NULL_EXPECTED_HITS_TOP5 - 1) * 100,
+                    atLeastOneHitRatePct: walkForward.atLeastOneHitRateEpigenome * 100,
+                    atLeastTwoHitsRatePct: (epiHits2Plus / stepCount) * 100,
+                    brierScore: walkForward.meanBrierEpigenome,
+                    brierNull: NULL_BRIER_5_90,
+                    brierSkillPct: walkForward.brierSkillScoreVsH0 * 100,
+                    meanTopologicalLoss: 0,
+                    meanHurst: regimeContext.hurst,
+                    meanEntropy: regimeContext.entropy,
+                    regimeStabilityPct: stabilityPct,
+                    regimeLabel,
+                    binomialPValue: walkForward.permutationTest.pValueOneSidedPositive,
+                    steps: [],
+                  };
+
+                  return (
+                    <OosBenchmarkContractStrip
+                      metrics={epiContract}
+                      baselineMetrics={baseContract}
+                      title={`Contrat OOS Unifié EpiGenome-SQ vs Baseline & H₀ — ${drawName}`}
+                      subtitle="Projection exacte des métriques Walk-Forward EpiGenome-SQ sur le référentiel commun H₀ (5/90)."
+                      sourceLabel={`EpiGenome-SQ · N=${walkForward.evaluatedDrawsCount}`}
+                    />
+                  );
+                })()}
+
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                   <div className="p-3.5 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
                     <div className="text-xs text-slate-400">Test Permutation (N={walkForward.permutationTest.sampleSize})</div>

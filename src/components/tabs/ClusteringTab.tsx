@@ -13,7 +13,7 @@ import {
   saveTicket,
 } from "../../services/userPreferencesService";
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
-import { AlgoKey } from "../../types";
+import type { AlgoKey } from "../../shared/prediction.types";
 import type {
   ClusterPoint,
   ClusterSummary,
@@ -21,6 +21,12 @@ import type {
   Prediction,
   ScoreBreakdown,
 } from "../../types";
+import {
+  CLUSTER_KINDS,
+  evaluateClusteringWalkForwardOos,
+  type ClusterKind,
+} from "../../services/backtest/moduleOosValidators";
+import { OosBenchmarkContractStrip } from "./backtest/OosBenchmarkContractStrip";
 import {
   ScatterChart,
   Scatter,
@@ -46,6 +52,8 @@ import {
   Ticket,
   GitMerge,
   Link,
+  RefreshCw,
+  Grid,
 } from "lucide-react";
 import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
 import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
@@ -57,7 +65,7 @@ interface ClusteringTabProps {
 }
 
 const CLUSTER_CONFIG: Record<
-  string,
+  ClusterKind,
   ClusterSummary & { advice: string; metaphor: string }
 > = {
   Sprinter: {
@@ -92,7 +100,7 @@ const CLUSTER_CONFIG: Record<
     count: 0,
     description: "Comportement standard.",
     color: "#94a3b8",
-    icon: "⚪",
+    icon: "●",
     metaphor: "Bruit de Fond",
     advice: "Utiliser pour compléter",
   },
@@ -121,8 +129,17 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
   > | null>(null);
 
   const [selectedPoint, setSelectedPoint] = useState<ClusterPoint | null>(null);
-  const [activeFilter, setActiveFilter] = useState<string | null>(null);
+  const [activeFilter, setActiveFilter] = useState<ClusterKind | null>(null);
   const [calculating, setCalculating] = useState(false);
+
+  // Nouveaux contrôles console OOS & Matrice de transition 4×4
+  const [oosDepth, setOosDepth] = useState<15 | 25 | 40>(25);
+  const [selectedOosCluster, setSelectedOosCluster] =
+    useState<ClusterKind>("Sprinter");
+  const [selectedTransition, setSelectedTransition] = useState<{
+    from: ClusterKind;
+    to: ClusterKind;
+  } | null>(null);
 
   useEffect(() => {
     if (history.length > 20) {
@@ -141,14 +158,14 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
           setCorrelationData(corrMap);
 
           const counts: Record<string, number> = {};
-          Object.keys(CLUSTER_CONFIG).forEach((k) => (counts[k] = 0));
+          CLUSTER_KINDS.forEach((k) => (counts[k] = 0));
           (kMeansPoints || []).forEach((p) => {
             if (p && counts[p.cluster] !== undefined) counts[p.cluster]++;
           });
 
-          const summaryArray = Object.values(CLUSTER_CONFIG).map((c) => ({
-            ...c,
-            count: counts[c.type] || 0,
+          const summaryArray = CLUSTER_KINDS.map((k) => ({
+            ...CLUSTER_CONFIG[k],
+            count: counts[k] || 0,
           }));
 
           setSummary(summaryArray);
@@ -161,6 +178,15 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
     }
   }, [history, drawName]);
 
+  const clusteringOos = useMemo(() => {
+    if (history.length < 10) return null;
+    return evaluateClusteringWalkForwardOos({
+      drawName,
+      history,
+      depth: oosDepth,
+    });
+  }, [drawName, history, oosDepth]);
+
   const filteredPoints = useMemo(() => {
     if (!activeFilter) return points;
     return points.filter((p) => p.cluster === activeFilter);
@@ -169,9 +195,8 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
   const numberProfile = useMemo(() => {
     if (!selectedPoint) return null;
     const reg = regularity.find((r) => r.number === selectedPoint.number);
-    const config = CLUSTER_CONFIG[selectedPoint.cluster];
+    const config = CLUSTER_CONFIG[selectedPoint.cluster as ClusterKind];
 
-    // Normalisation relative au nuage réel (zéro constante absolue /8 ou /40)
     const maxForm = points.reduce((m, p) => Math.max(m, p.y), 0);
     const maxGapAll = points.reduce((m, p) => Math.max(m, p.x), 0);
     const formScore = maxForm > 0 ? (selectedPoint.y / maxForm) * 100 : 0;
@@ -201,7 +226,7 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
     }
   };
 
-  const handleGenerateFromCluster = async (clusterType: string) => {
+  const handleGenerateFromCluster = async (clusterType: ClusterKind) => {
     audioEngine.play("click");
     const clusterPoints = points.filter((p) => p.cluster === clusterType);
     if (clusterPoints.length < 5) {
@@ -217,13 +242,10 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
     let bestTicket: number[] = [];
     let bestAC = -1;
 
-    // Génération Déterministe basée sur l'optimisation gloutonne (zéro hasard)
-    // On trie le pool par retard et fréquence pour assurer une reproductibilité stricte
     const deterministicPool = [...clusterPoints].sort(
       (a, b) => b.y - a.y || a.x - b.x,
     );
 
-    // On teste les combinaisons gloutonnes (fenêtre glissante) pour maximiser l'AC
     for (let i = 0; i <= deterministicPool.length - 5; i++) {
       const candidate = deterministicPool
         .slice(i, i + 5)
@@ -243,7 +265,6 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
         strategy: `Cluster ${clusterType}`,
       });
 
-      // Scores réels dérivés des métriques mesurées du cluster (zéro constante fabriquée)
       const maxForm = clusterPoints.reduce((m, p) => Math.max(m, p.y), 0) || 1;
       const maxGap = clusterPoints.reduce((m, p) => Math.max(m, p.x), 0) || 1;
       const breakdown: Record<number, ScoreBreakdown> = {};
@@ -254,8 +275,8 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
         const gapScore = pt ? Math.round((pt.x / maxGap) * 100) : 0;
         scoreSum += (freqScore + gapScore) / 2;
         breakdown[num] = {
-          [AlgoKey.FREQUENCY]: freqScore,
-          [AlgoKey.GAPS]: gapScore,
+          ["frequency" as AlgoKey]: freqScore,
+          ["gaps" as AlgoKey]: gapScore,
         };
       });
 
@@ -269,7 +290,7 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
             ? Math.round(scoreSum / bestTicket.length)
             : 0,
         analysis: `Cluster Generation (${clusterType})`,
-        breakdown: breakdown,
+        breakdown,
         sourceModule: "clustering",
         sourceLabel,
         appliedInferenceConfig: { ...engineConfig },
@@ -310,115 +331,366 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
 
   if (nexusLoading || calculating || history.length === 0)
     return (
-      <div className="flex flex-col items-center justify-center h-64 gap-6 bg-slate-900/5 rounded-3xl border border-dashed border-indigo-200 dark:border-slate-700 animate-pulse">
-        <div className="relative">
-          <Network className="animate-spin text-indigo-500" size={48} />
-        </div>
-        <p className="font-black text-indigo-500 text-xs font-mono uppercase tracking-[0.4em]">
-          Profilage des numéros...
+      <div className="flex flex-col items-center justify-center h-64 gap-4 bg-slate-950/95 rounded-2xl border border-slate-800">
+        <RefreshCw className="animate-spin text-cyan-400" size={32} />
+        <p className="font-bold text-cyan-400 text-xs font-mono uppercase tracking-[0.25em]">
+          Profilage & Transition Markov 4×4 ({drawName})...
         </p>
       </div>
     );
 
   return (
-    <div className="space-y-8 animate-fade-in pb-20">
-      <div className="space-y-4">
-        <div className="flex justify-between items-center px-2">
-          <h3 className="text-xl font-black text-slate-800 dark:text-white uppercase tracking-tighter flex items-center gap-3">
-            <UserCheck className="text-indigo-600" /> Profils Comportementaux
-          </h3>
+    <div className="space-y-6 animate-fade-in pb-20">
+      {/* PROFILS COMPORTEMENTAUX */}
+      <section className="bg-slate-950/95 border border-slate-800 rounded-2xl p-5 md:p-6 space-y-4">
+        <div className="flex flex-wrap justify-between items-center gap-3 border-b border-slate-800 pb-3.5">
+          <div>
+            <div className="text-[10px] font-mono uppercase tracking-wider text-cyan-400 font-bold mb-1">
+              ● SEGMENTATION K-MEANS DÉTERMINISTE · {drawName}
+            </div>
+            <h3 className="text-xl font-black text-white uppercase tracking-tight flex items-center gap-2.5">
+              <UserCheck className="text-indigo-400" size={20} />
+              <span>Profils Comportementaux</span>
+            </h3>
+          </div>
           {activeFilter && (
             <button
+              type="button"
               onClick={() => setActiveFilter(null)}
-              className="text-[10px] font-bold text-slate-400 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full hover:bg-slate-200 transition"
+              className="text-[11px] font-mono font-bold text-cyan-300 bg-slate-900 border border-slate-700 px-3 py-1.5 rounded-lg hover:border-cyan-400 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
-              Voir Tout
+              Afficher les 90 numéros
             </button>
           )}
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-          {summary.map((s) => (
-            <div
-              key={s.type}
-              onClick={() => {
-                audioEngine.play("click");
-                setActiveFilter(activeFilter === s.type ? null : s.type);
-                setSelectedPoint(null);
-              }}
-              className={`p-4 rounded-[2rem] border transition-all relative overflow-hidden group text-left cursor-pointer
-                                ${
-                                  activeFilter === s.type
-                                    ? "bg-slate-900 text-white shadow-xl scale-105 z-10 border-transparent"
-                                    : "bg-white dark:bg-slate-800 border-slate-100 dark:border-slate-700 hover:border-indigo-300"
-                                }
-                            `}
-            >
-              <div className="flex justify-between items-start mb-2">
-                <span className="text-2xl">{s.icon}</span>
-                <span
-                  className={`text-xl font-black ${activeFilter === s.type ? "text-white" : "text-slate-800 dark:text-white"}`}
-                >
-                  {s.count}
-                </span>
-              </div>
-              <div className="mb-4">
-                <div
-                  className={`text-[11px] font-black uppercase tracking-wide ${activeFilter === s.type ? "text-white" : ""}`}
-                  style={{
-                    color: activeFilter === s.type ? "white" : s.color,
-                  }}
-                >
-                  {s.type}s
-                </div>
-                <div
-                  className={`text-xs font-medium mt-1 leading-tight ${activeFilter === s.type ? "text-slate-400" : "text-slate-400"}`}
-                >
-                  {s.metaphor}
-                </div>
-              </div>
-
-              {/* Action Button embedded in card */}
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleGenerateFromCluster(s.type);
-                }}
-                className={`w-full py-2 rounded-xl text-xs font-black uppercase flex items-center justify-center gap-2 transition-all shadow-sm ${activeFilter === s.type ? "bg-white text-slate-900 hover:bg-slate-200" : "bg-slate-100 dark:bg-slate-700 text-slate-500 hover:text-indigo-500"}`}
-              >
-                <Ticket size={12} /> Générer
-              </button>
-
+          {summary.map((s) => {
+            const cType = s.type as ClusterKind;
+            const isFiltered = activeFilter === cType;
+            const captureStat =
+              clusteringOos?.transitionMatrix.winnerCaptureLift[cType];
+            return (
               <div
-                className="absolute -right-4 -bottom-4 opacity-10 transform rotate-12 scale-150 pointer-events-none"
-                style={{ color: s.color }}
+                key={s.type}
+                onClick={() => {
+                  audioEngine.play("click");
+                  setActiveFilter(isFiltered ? null : cType);
+                  setSelectedOosCluster(cType);
+                  setSelectedPoint(null);
+                }}
+                className={`p-4 rounded-xl border transition-colors relative overflow-hidden text-left cursor-pointer ${
+                  isFiltered
+                    ? "bg-indigo-950/50 border-cyan-400"
+                    : "bg-slate-900/70 border-slate-800 hover:border-slate-600"
+                }`}
               >
-                {s.type === "Sprinter" ? (
-                  <Zap size={60} />
-                ) : s.type === "Dormeur" ? (
-                  <Clock size={60} />
-                ) : s.type === "Marathonien" ? (
-                  <Activity size={60} />
-                ) : (
-                  <Network size={60} />
-                )}
+                <div className="flex justify-between items-start mb-2">
+                  <span className="text-lg">{s.icon}</span>
+                  <span className="text-xl font-mono font-black text-white tabular-nums">
+                    {s.count}
+                  </span>
+                </div>
+                <div className="mb-3 space-y-0.5">
+                  <div
+                    className="text-xs font-mono font-black uppercase tracking-wide"
+                    style={{ color: s.color }}
+                  >
+                    {s.type}s
+                  </div>
+                  <div className="text-[11px] text-slate-400 leading-tight">
+                    {s.metaphor}
+                  </div>
+                  {captureStat && (
+                    <div className="text-[10px] font-mono text-slate-400 tabular-nums pt-1">
+                      Capture Lift :{" "}
+                      <strong
+                        className={
+                          captureStat.lift >= 1
+                            ? "text-emerald-400"
+                            : "text-amber-400"
+                        }
+                      >
+                        {captureStat.lift.toFixed(2)}x
+                      </strong>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleGenerateFromCluster(cType);
+                  }}
+                  className="w-full py-2 rounded-lg text-[11px] font-mono font-bold uppercase flex items-center justify-center gap-1.5 bg-slate-950 border border-slate-700 text-slate-200 hover:border-indigo-400 hover:text-white whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  <Ticket size={12} />
+                  <span>Générer Top-5</span>
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* VALIDATION WALK-FORWARD HORS ÉCHANTILLON & MATRICE DE TRANSITION 4×4 */}
+      {clusteringOos && (
+        <div className="space-y-6">
+          <section className="bg-slate-950/95 border border-slate-800 rounded-2xl p-5 md:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3.5">
+              <div>
+                <h4 className="text-sm font-black uppercase tracking-wide text-white">
+                  Benchmark Walk-Forward OOS par Profil & Capture des Gagnants
+                </h4>
+                <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                  Classement causal des 4 profils face à H₀. Cliquez sur une ligne pour inspecter son contrat OOS.
+                </p>
+              </div>
+              <div className="inline-flex bg-slate-900 border border-slate-800 rounded-lg p-1 gap-1">
+                {([15, 25, 40] as const).map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setOosDepth(d)}
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      oosDepth === d
+                        ? "bg-indigo-600 text-white"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    {d} pas OOS
+                  </button>
+                ))}
               </div>
             </div>
-          ))}
-        </div>
-      </div>
 
-      <div className="grid lg:grid-cols-3 gap-8">
-        <div className="lg:col-span-2 bg-white dark:bg-slate-900 rounded-3xl p-6 shadow-xl border border-slate-100 dark:border-slate-800 h-[450px] relative">
-          <div className="absolute top-6 left-6 z-10">
-            <h4 className="text-xs font-black uppercase tracking-widest text-slate-400 flex items-center gap-2">
-              <Network size={14} /> Carte des Positions
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse font-mono tabular-nums text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 text-[10px] text-slate-400 uppercase">
+                    <th className="py-2 px-3">Rang / Profil</th>
+                    <th className="py-2 px-3">Hit Lift vs H₀</th>
+                    <th className="py-2 px-3">Brier Skill</th>
+                    <th className="py-2 px-3">Part Gagnants Capturée</th>
+                    <th className="py-2 px-3">Capture Lift</th>
+                    <th className="py-2 px-3">p-value</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {clusteringOos.rankedClusters.map(({ cluster, metrics }, idx) => {
+                    const cap =
+                      clusteringOos.transitionMatrix.winnerCaptureLift[cluster];
+                    const selected = selectedOosCluster === cluster;
+                    return (
+                      <tr
+                        key={cluster}
+                        onClick={() => setSelectedOosCluster(cluster)}
+                        className={`border-b border-slate-900 cursor-pointer transition-colors ${
+                          selected
+                            ? "bg-indigo-950/40 text-white"
+                            : "hover:bg-slate-900/60 text-slate-300"
+                        }`}
+                      >
+                        <td className="py-2.5 px-3 font-bold">
+                          <span className="text-slate-500 mr-2">#{idx + 1}</span>
+                          <span style={{ color: CLUSTER_CONFIG[cluster].color }}>
+                            ● {cluster}
+                          </span>
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 font-bold ${
+                            metrics.hitLift >= 1
+                              ? "text-emerald-400"
+                              : "text-rose-400"
+                          }`}
+                        >
+                          {metrics.hitLift.toFixed(2)}x
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 font-bold ${
+                            metrics.brierSkillPct >= 0
+                              ? "text-emerald-400"
+                              : "text-amber-400"
+                          }`}
+                        >
+                          {metrics.brierSkillPct >= 0 ? "+" : ""}
+                          {metrics.brierSkillPct.toFixed(2)}%
+                        </td>
+                        <td className="py-2.5 px-3 text-cyan-300">
+                          {cap.captureRatePct.toFixed(1)}%
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 font-bold ${
+                            cap.lift >= 1 ? "text-emerald-400" : "text-slate-400"
+                          }`}
+                        >
+                          {cap.lift.toFixed(2)}x
+                        </td>
+                        <td className="py-2.5 px-3 text-slate-400">
+                          {metrics.binomialPValue.toFixed(4)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            <OosBenchmarkContractStrip
+              metrics={clusteringOos.metricsByCluster[selectedOosCluster]}
+              title={`Contrat OOS — Cluster ${selectedOosCluster}`}
+              subtitle="Validation causale des 5 numéros les plus actifs du cluster sélectionné face au modèle nul H₀ (5/90)."
+              sourceLabel={`Profil ${selectedOosCluster} · ${oosDepth} pas`}
+            />
+          </section>
+
+          {/* MATRICE INTERACTIVE DE TRANSITION MARKOV 4 × 4 */}
+          <section className="bg-slate-950/95 border border-slate-800 rounded-2xl p-5 md:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3.5">
+              <div>
+                <h4 className="text-sm font-black uppercase tracking-wide text-white flex items-center gap-2">
+                  <Grid size={15} className="text-cyan-400" />
+                  <span>Matrice de Transition Comportementale 4 × 4 (État t → t+1)</span>
+                </h4>
+                <p className="text-[11px] font-mono text-slate-400 mt-0.5">
+                  Probabilité conditionnelle de mutation inter-tirage et Lift vs probabilité marginale. Cliquez une cellule pour inspecter ou filtrer.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {clusteringOos.transitionMatrix.evaluatedSteps} transitions analysées
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse font-mono tabular-nums text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 text-[10px] text-slate-400 uppercase">
+                    <th className="py-2 px-3 text-left">De (t) \ Vers (t+1)</th>
+                    {CLUSTER_KINDS.map((c2) => (
+                      <th key={c2} className="py-2 px-3 text-center">
+                        <span style={{ color: CLUSTER_CONFIG[c2].color }}>
+                          {c2}
+                        </span>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {CLUSTER_KINDS.map((c1) => (
+                    <tr key={c1} className="border-b border-slate-900">
+                      <td className="py-2 px-3 font-bold">
+                        <span style={{ color: CLUSTER_CONFIG[c1].color }}>
+                          ● {c1}
+                        </span>
+                      </td>
+                      {CLUSTER_KINDS.map((c2) => {
+                        const cell =
+                          clusteringOos.transitionMatrix.cells[c1][c2];
+                        const isSelected =
+                          selectedTransition?.from === c1 &&
+                          selectedTransition?.to === c2;
+                        const hot = cell.liftVsMarginal >= 1.15;
+                        return (
+                          <td key={c2} className="p-1 text-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                audioEngine.play("click");
+                                setSelectedTransition(
+                                  isSelected ? null : { from: c1, to: c2 },
+                                );
+                              }}
+                              className={`w-full py-2 px-2 rounded-lg border transition-colors cursor-pointer ${
+                                isSelected
+                                  ? "bg-cyan-500/25 border-cyan-400 text-white"
+                                  : hot
+                                    ? "bg-emerald-950/50 border-emerald-500/30 text-emerald-300 hover:border-cyan-400"
+                                    : "bg-slate-900/80 border-slate-800 text-slate-300 hover:border-slate-600"
+                              }`}
+                            >
+                              <div className="font-black">
+                                {cell.probabilityPct.toFixed(1)}%
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                Lift {cell.liftVsMarginal.toFixed(2)}x
+                              </div>
+                            </button>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {selectedTransition && (
+              <div className="bg-slate-900/80 border border-cyan-500/30 rounded-xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4 font-mono text-xs">
+                {(() => {
+                  const cell =
+                    clusteringOos.transitionMatrix.cells[
+                      selectedTransition.from
+                    ][selectedTransition.to];
+                  return (
+                    <>
+                      <div className="space-y-1">
+                        <div className="text-[10px] text-cyan-400 uppercase font-bold">
+                          Transition Sélectionnée
+                        </div>
+                        <div className="text-sm font-black text-white">
+                          {cell.from} → {cell.to} :{" "}
+                          <span className="text-emerald-400">
+                            {cell.probabilityPct.toFixed(1)}%
+                          </span>{" "}
+                          ({cell.count} transitions observées · Lift{" "}
+                          {cell.liftVsMarginal.toFixed(2)}x)
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveFilter(cell.from);
+                            setSelectedOosCluster(cell.from);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-slate-200 hover:border-cyan-400 text-[11px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Filtrer {cell.from} sur carte
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleGenerateFromCluster(cell.to)}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-bold uppercase whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          Ticket Cible {cell.to}
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {/* SCATTER CHART & FICHE JOUEUR */}
+      <div className="grid lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 bg-slate-950/95 rounded-2xl p-6 border border-slate-800 h-[450px] relative">
+          <div className="flex items-center justify-between mb-2">
+            <h4 className="text-xs font-mono font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
+              <Network size={14} className="text-indigo-400" />
+              <span>Carte des Positions (Écart × Fréquence)</span>
             </h4>
+            <span className="text-[10px] font-mono text-slate-500">
+              Cliquez un point pour inspecter
+            </span>
           </div>
 
-          <ResponsiveContainer width="100%" height="100%">
-            <ScatterChart margin={{ top: 40, right: 20, bottom: 20, left: 0 }}>
-              <CartesianGrid strokeDasharray="3 3" opacity={0.1} />
+          <ResponsiveContainer width="100%" height="88%">
+            <ScatterChart margin={{ top: 20, right: 20, bottom: 20, left: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
               <XAxis
                 type="number"
                 dataKey="x"
@@ -430,8 +702,8 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
                   fontSize: 10,
                   fill: "#94a3b8",
                 }}
-                tick={{ fontSize: 10, fontWeight: "bold" }}
-                axisLine={false}
+                tick={{ fontSize: 10, fill: "#94a3b8" }}
+                axisLine={{ stroke: "#334155" }}
                 tickLine={false}
               />
               <YAxis
@@ -448,18 +720,19 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
                     fill: "#94a3b8",
                   },
                 }}
-                tick={{ fontSize: 10, fontWeight: "bold" }}
-                axisLine={false}
+                tick={{ fontSize: 10, fill: "#94a3b8" }}
+                axisLine={{ stroke: "#334155" }}
                 tickLine={false}
               />
               <Tooltip
                 content={({ active, payload }) => {
                   if (active && payload && payload.length) {
-                    const p = payload[0].payload;
+                    const p = payload[0].payload as ClusterPoint;
+                    const cfg = CLUSTER_CONFIG[p.cluster as ClusterKind];
                     return (
-                      <div className="bg-slate-900 text-white p-3 rounded-xl text-xs shadow-xl border border-slate-700">
+                      <div className="bg-slate-950 text-white p-3 rounded-xl text-xs font-mono border border-slate-700">
                         <div className="font-black mb-1">Numéro {p.number}</div>
-                        <div style={{ color: CLUSTER_CONFIG[p.cluster].color }}>
+                        <div style={{ color: cfg?.color || "#94a3b8" }}>
                           {p.cluster}
                         </div>
                         <div className="text-slate-400">
@@ -474,7 +747,7 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
               <ReferenceArea
                 x1={20}
                 fill="#f43f5e"
-                fillOpacity={0.03}
+                fillOpacity={0.05}
                 label={{
                   value: "ZONE DE RETARD",
                   position: "insideTopRight",
@@ -485,7 +758,7 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
               <ReferenceArea
                 y1={4}
                 fill="#10b981"
-                fillOpacity={0.03}
+                fillOpacity={0.05}
                 label={{
                   value: "ZONE CHAUDE",
                   position: "insideTopLeft",
@@ -501,89 +774,84 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
                   audioEngine.play("click");
                   setSelectedPoint(p.payload);
                 }}
-                animationDuration={800}
+                animationDuration={500}
               >
                 {filteredPoints.map((p, index) => (
                   <Cell
                     key={`cell-${index}`}
-                    fill={CLUSTER_CONFIG[p.cluster].color}
-                    strokeWidth={selectedPoint?.number === p.number ? 4 : 0}
-                    stroke="#fff"
+                    fill={
+                      CLUSTER_CONFIG[p.cluster as ClusterKind]?.color ||
+                      "#94a3b8"
+                    }
+                    strokeWidth={selectedPoint?.number === p.number ? 3 : 0}
+                    stroke="#ffffff"
                   />
                 ))}
               </Scatter>
             </ScatterChart>
           </ResponsiveContainer>
-          <p className="text-xs text-center text-slate-400 mt-2 italic">
-            Cliquez sur un point pour voir sa fiche joueur.
-          </p>
         </div>
 
         <div className="h-full">
           {numberProfile ? (
-            <div className="bg-slate-900 text-white p-6 rounded-3xl shadow-2xl border border-slate-800 h-full flex flex-col relative overflow-hidden animate-slide-up">
-              <div
-                className="absolute top-0 right-0 w-48 h-48 rounded-full blur-[80px] opacity-20"
-                style={{ backgroundColor: numberProfile.config.color }}
-              ></div>
-
-              <div className="relative z-10 flex flex-col items-center text-center">
-                <div
-                  className="mb-4 transform hover:scale-110 transition-transform cursor-pointer"
-                  title="Numéro"
-                >
+            <div className="bg-slate-950/95 text-white p-6 rounded-2xl border border-slate-800 h-full flex flex-col relative overflow-hidden">
+              <div className="flex flex-col items-center text-center flex-1">
+                <div className="mb-3">
                   <NumberBall number={numberProfile.number} size="xl" />
                 </div>
-                <h4 className="text-2xl font-black">
-                  {numberProfile.config.type}
+                <h4 className="text-xl font-black text-white">
+                  {numberProfile.config?.type}
                 </h4>
-                <p className="text-xs text-slate-400 font-medium mt-1">
-                  {numberProfile.config.metaphor}
+                <p className="text-xs font-mono text-slate-400 mt-0.5">
+                  {numberProfile.config?.metaphor}
                 </p>
 
-                <div className="mt-6 w-full space-y-4">
+                <div className="mt-5 w-full space-y-3 font-mono tabular-nums">
                   <div className="space-y-1">
-                    <div className="flex justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <div className="flex justify-between text-[10px] font-bold uppercase text-slate-400">
                       <span>Forme (Fréquence)</span>
-                      <span>{Math.round(numberProfile.scores.form)}/100</span>
+                      <span className="text-emerald-400">
+                        {Math.round(numberProfile.scores.form)}/100
+                      </span>
                     </div>
-                    <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden">
+                    <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
                       <div
-                        className="h-full bg-emerald-500 transition-all duration-500"
+                        className="h-full bg-emerald-500 transition-all duration-300"
                         style={{ width: `${numberProfile.scores.form}%` }}
-                      ></div>
+                      />
                     </div>
                   </div>
 
                   <div className="space-y-1">
-                    <div className="flex justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    <div className="flex justify-between text-[10px] font-bold uppercase text-slate-400">
                       <span>Pression (Retard)</span>
-                      <span>{Math.round(numberProfile.scores.gap)}/100</span>
+                      <span className="text-rose-400">
+                        {Math.round(numberProfile.scores.gap)}/100
+                      </span>
                     </div>
-                    <div className="h-2 w-full bg-slate-800 rounded-full overflow-hidden">
+                    <div className="h-1.5 w-full bg-slate-800 rounded-sm overflow-hidden">
                       <div
-                        className="h-full bg-rose-500 transition-all duration-500"
+                        className="h-full bg-rose-500 transition-all duration-300"
                         style={{ width: `${numberProfile.scores.gap}%` }}
-                      ></div>
+                      />
                     </div>
                   </div>
                 </div>
 
                 {/* SECTION MARKOV ET CORRELATION */}
-                <div className="mt-6 w-full grid grid-cols-2 gap-3">
+                <div className="mt-5 w-full grid grid-cols-2 gap-2.5 font-mono tabular-nums">
                   {markovData && markovData.matrix[numberProfile.number] && (
-                    <div className="bg-slate-800/50 p-3 rounded-2xl border border-slate-700/50 text-left">
-                      <div className="flex items-center gap-1.5 text-indigo-400 text-[9px] font-black uppercase tracking-widest mb-2 border-b border-indigo-900/30 pb-1">
-                        <GitMerge size={10} /> Chaine de Markov
+                    <div className="bg-slate-900/70 p-3 rounded-xl border border-slate-800 text-left">
+                      <div className="flex items-center gap-1.5 text-indigo-400 text-[9px] font-bold uppercase tracking-wider mb-2 border-b border-slate-800 pb-1">
+                        <GitMerge size={10} /> Markov T+1
                       </div>
-                      <div className="space-y-1.5">
+                      <div className="space-y-1">
                         {Object.entries(markovData.matrix[numberProfile.number])
                           .sort(([, a], [, b]) => b - a)
                           .slice(0, 3)
                           .map(([nextNum, score]) => {
                             const srcTotal =
                               markovData.totals[numberProfile.number];
-                            // P(c|p) = matrice[p][c] / (5 numéros par tirage × total pondéré de p)
                             const prob =
                               typeof srcTotal === "number" && srcTotal > 0
                                 ? (score / (5 * srcTotal)) * 100
@@ -593,14 +861,14 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
                                 key={nextNum}
                                 className="flex justify-between items-center text-[10px]"
                               >
-                                <span className="text-slate-300 font-bold">
-                                  Sort souvent avant le{" "}
-                                  <span className="text-indigo-300">
+                                <span className="text-slate-300">
+                                  Avant{" "}
+                                  <strong className="text-indigo-300">
                                     {nextNum}
-                                  </span>
+                                  </strong>
                                 </span>
                                 {prob !== null && (
-                                  <span className="font-mono text-indigo-400">
+                                  <span className="text-indigo-400">
                                     {prob.toFixed(1)}%
                                   </span>
                                 )}
@@ -613,11 +881,11 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
 
                   {correlationData &&
                     correlationData[numberProfile.number]?.affinities && (
-                      <div className="bg-slate-800/50 p-3 rounded-2xl border border-slate-700/50 text-left">
-                        <div className="flex items-center gap-1.5 text-cyan-400 text-[9px] font-black uppercase tracking-widest mb-2 border-b border-cyan-900/30 pb-1">
-                          <Link size={10} /> Groupe Corrélé
+                      <div className="bg-slate-900/70 p-3 rounded-xl border border-slate-800 text-left">
+                        <div className="flex items-center gap-1.5 text-cyan-400 text-[9px] font-bold uppercase tracking-wider mb-2 border-b border-slate-800 pb-1">
+                          <Link size={10} /> Affinités
                         </div>
-                        <div className="space-y-1.5">
+                        <div className="space-y-1">
                           {Object.entries(
                             correlationData[numberProfile.number].affinities,
                           )
@@ -628,13 +896,13 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
                                 key={corrNum}
                                 className="flex justify-between items-center text-[10px]"
                               >
-                                <span className="text-slate-300 font-bold">
-                                  Sort souvent avec le{" "}
-                                  <span className="text-cyan-300">
+                                <span className="text-slate-300">
+                                  Avec{" "}
+                                  <strong className="text-cyan-300">
                                     {corrNum}
-                                  </span>
+                                  </strong>
                                 </span>
-                                <span className="font-mono text-cyan-400">
+                                <span className="text-cyan-400">
                                   {(score * 100).toFixed(1)}%
                                 </span>
                               </div>
@@ -644,18 +912,23 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
                     )}
                 </div>
 
-                <div className="mt-auto p-4 bg-white/5 rounded-2xl border border-white/5 w-full text-left">
-                  <div className="flex items-center gap-2 mb-2 text-amber-400 text-[10px] font-black uppercase tracking-widest">
+                <div className="mt-4 p-3.5 bg-slate-900/70 rounded-xl border border-slate-800 w-full text-left">
+                  <div className="flex items-center gap-1.5 mb-1 text-amber-400 text-[10px] font-mono font-bold uppercase tracking-wider">
                     <Brain size={12} /> Conseil Stratégique
                   </div>
-                  <p className="text-xs text-slate-300 leading-relaxed font-medium">
-                    "{numberProfile.config.advice}"
+                  <p className="text-xs text-slate-300 leading-relaxed">
+                    {numberProfile.config?.advice}
                   </p>
                 </div>
 
                 <button
+                  type="button"
                   onClick={() => handleToggleWatchlist(numberProfile.number)}
-                  className={`mt-auto w-full py-4 rounded-2xl font-black text-xs uppercase tracking-widest flex items-center justify-center gap-2 transition-all active:scale-95 shadow-lg ${isInWatchlist(numberProfile.number) ? "bg-amber-500 text-black hover:bg-amber-400" : "bg-indigo-600 text-white hover:bg-indigo-500"}`}
+                  className={`mt-4 w-full py-3 rounded-xl font-mono font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-2 transition-colors cursor-pointer ${
+                    isInWatchlist(numberProfile.number)
+                      ? "bg-amber-500 text-slate-950 hover:bg-amber-400"
+                      : "bg-indigo-600 text-white hover:bg-indigo-500"
+                  }`}
                 >
                   <Star
                     size={14}
@@ -663,17 +936,19 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
                       isInWatchlist(numberProfile.number) ? "fill-current" : ""
                     }
                   />
-                  {isInWatchlist(numberProfile.number)
-                    ? "Suivi Actif"
-                    : "Ajouter aux Favoris"}
+                  <span>
+                    {isInWatchlist(numberProfile.number)
+                      ? "Suivi Actif ✓"
+                      : "Ajouter aux Favoris"}
+                  </span>
                 </button>
               </div>
             </div>
           ) : (
-            <div className="h-full bg-slate-50 dark:bg-slate-800/50 rounded-3xl border-2 border-dashed border-slate-200 dark:border-slate-700 flex flex-col items-center justify-center p-8 text-center opacity-60">
-              <Info size={40} className="text-slate-400 mb-4" />
-              <p className="text-sm font-bold text-slate-500 dark:text-slate-400">
-                Sélectionnez un point sur la carte pour voir sa fiche technique.
+            <div className="h-full bg-slate-950/95 rounded-2xl border border-dashed border-slate-800 flex flex-col items-center justify-center p-8 text-center">
+              <Info size={32} className="text-slate-500 mb-3" />
+              <p className="text-xs font-mono text-slate-400">
+                Sélectionnez un point sur la carte pour inspecter son profil K-Means, Markov et corrélations.
               </p>
             </div>
           )}

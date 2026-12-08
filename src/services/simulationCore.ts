@@ -7,6 +7,15 @@ import { AlgoKey } from "../shared/prediction.types";
 import { normalizeWeights } from "./prediction/weightsManager";
 import { toEngineOutsiderQuota } from "./prediction/engineConfig";
 import { extractMathProofMetadata, MathematicalProofMetadata } from "./forensic/forensicProofStandard";
+import {
+  aggregateOosBenchmarkMetrics,
+  computeCalibrated90BallProbabilities,
+  computeMeanCircularTopologicalLoss,
+  computeOosStepBrier,
+  measureHistoryRegimeStep,
+  OosStepObservation,
+  UnifiedOosBenchmarkMetrics,
+} from "./backtest/oosBenchmarkContract";
 
 export type BettingStrategy = "FLAT" | "MARTINGALE" | "KELLY" | "CONFIDENCE_SMART";
 
@@ -23,6 +32,7 @@ export interface BacktestReport {
   bankruptcyDraw: number | null;
   strategy: BettingStrategy;
   mathProofMetadata?: MathematicalProofMetadata;
+  oosContract?: UnifiedOosBenchmarkMetrics;
   history: {
     date: string;
     balance: number;
@@ -95,6 +105,7 @@ export async function runSimulationCore(config: SimulationConfig) {
   let rollingWins = 0;
   let rollingDraws = 0;
   const simHistory = [];
+  const oosObservations: OosStepObservation[] = [];
 
   let stdDevReturn = 0; // Calcul différé pour pouvoir l'utiliser dans la boucle, mais avec les données courantes
 
@@ -212,7 +223,8 @@ export async function runSimulationCore(config: SimulationConfig) {
 
     if (balance < bet) bet = balance;
 
-    const hits = prediction.filter((n) => target.gagnants.includes(n)).length;
+    const hitsList = prediction.filter((n) => target.gagnants.includes(n));
+    const hits = hitsList.length;
     const mult = getPayoutMultiplier(config.payoutModel || "LEGACY", hits);
     const winAmount = bet * mult;
 
@@ -238,6 +250,26 @@ export async function runSimulationCore(config: SimulationConfig) {
     const periodReturn =
       prevBalance > 0 ? (balance - prevBalance) / prevBalance : 0;
     returns.push(periodReturn);
+
+    const probs90 = computeCalibrated90BallProbabilities(predictionResult, effectiveWeights);
+    const { brierStep, nullBrierStep } = computeOosStepBrier(probs90, target.gagnants);
+    const { hurstStep, entropyStep } = measureHistoryRegimeStep(context);
+    oosObservations.push({
+      stepIndex: i + 1,
+      drawDate: target.date,
+      predicted: [...prediction],
+      actual: [...target.gagnants],
+      hits: hitsList,
+      hitCount: hits,
+      brierStep,
+      nullBrierStep,
+      topologicalLoss: computeMeanCircularTopologicalLoss(prediction, target.gagnants),
+      hurstStep,
+      entropyStep,
+      balance,
+      bet,
+      profit,
+    });
 
     simHistory.push({
       date: target.date,
@@ -268,12 +300,15 @@ export async function runSimulationCore(config: SimulationConfig) {
   const maxDrawdownMonetary = peakBalance * maxDrawdown;
   const recoveryFactor = maxDrawdownMonetary <= 0 ? (netProfit > 0 ? 999 : 0) : netProfit / maxDrawdownMonetary;
 
+  const oosContract = aggregateOosBenchmarkMetrics(oosObservations);
+
   const mathProofMetadata = extractMathProofMetadata({
     history,
     weights,
     suggestedNumbers: [],
     actualWinners: [],
-    topologicalLoss: maxDrawdown,
+    brierScore: oosContract.brierScore,
+    topologicalLoss: oosContract.meanTopologicalLoss || maxDrawdown,
   });
 
   return {
@@ -290,5 +325,6 @@ export async function runSimulationCore(config: SimulationConfig) {
     strategy,
     history: simHistory,
     mathProofMetadata,
+    oosContract,
   };
 }
