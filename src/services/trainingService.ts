@@ -4,6 +4,7 @@ import {
   getAlgoWeights,
   hashWeights,
 } from "./prediction/predictionFacade";
+import { toEngineOutsiderQuota } from "./prediction/engineConfig";
 import { detectGameRegime } from "./mathService";
 import type {
   AlgoWeights,
@@ -13,7 +14,10 @@ import type {
 import { logger } from "../utils/logger";
 import { AlgoKey } from "../shared/prediction.types";
 import { normalizeWeights } from "./prediction/weightsManager";
-import { runBacktestTraining as runBacktestTrainingCore } from "./backtest/service";
+import {
+  runBacktestTraining as runBacktestTrainingCore,
+  type BacktestTrainingOptions,
+} from "./backtest/service";
 import { globalCache, CACHE_TTL } from "./cache/CacheService";
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
 
@@ -52,57 +56,208 @@ export {
   terminateActiveWorkers,
 };
 
+export type OptimizerKind = "genetic" | "pso" | "bayesian" | "meta" | "gradient";
+
+export interface EvolutionTelemetryPoint {
+  gen: number;
+  bestFitness: number;
+  avgFitness?: number;
+  diversity?: number;
+  bestGenome: AlgoWeights;
+  source?: string;
+}
+
+export interface EvolutionGeneralizationDetails {
+  holdoutSize: number;
+  trainSize: number;
+  holdoutScore: number | null;
+  trainScore: number | null;
+  bootstrapPValue: number;
+  bootstrapCiLower: number;
+  bootstrapCiUpper: number;
+  bootstrapEffectSize: number;
+  rejectionProbability: number;
+}
+
+export interface EvolutionResult {
+  bestWeights: AlgoWeights;
+  improvement: number;
+  relativeGainPct: number | null;
+  report: TrainingReport;
+  baselineReport?: {
+    score: number;
+    averageHits: number;
+    brierScore?: number;
+    stabilityScore: number;
+  };
+  isGeneralizable?: boolean | "unverifiable";
+  overfittingRatio?: number | null;
+  generalizationDetails?: EvolutionGeneralizationDetails;
+  regimeContext?: {
+    regime: string;
+    hurstExponent: number;
+    entropy: number;
+  };
+  telemetryHistory: EvolutionTelemetryPoint[];
+  firstPredictionDNASnapshot?: any;
+  fromCache?: boolean;
+}
+
+export interface AutomatedBenchmarkSummary {
+  efficiencyScore: number;
+  hitDistribution: { zero: number; one: number; two: number; three: number; four: number; five: number };
+  averageHits: number;
+  brierScore?: number;
+  mrr?: number;
+  ndcg?: number;
+  stabilityScore: number;
+  scoreCI?: [number, number];
+  totalTests: number;
+  report: TrainingReport;
+}
+
+export interface ComparativeBenchmarkResult {
+  sampleSize: number;
+  weightsChanged: boolean;
+  baseline: AutomatedBenchmarkSummary;
+  candidate: AutomatedBenchmarkSummary;
+  scoreDelta: number;
+  hitsDelta: number;
+  brierDelta: number | null;
+}
+
+export const isTrainingAbortError = (err: unknown): boolean => {
+  if (!err) return false;
+  if (err instanceof DOMException && err.name === "AbortError") return true;
+  if (err instanceof Error && (err.name === "AbortError" || /interrompu/i.test(err.message))) {
+    return true;
+  }
+  return false;
+};
+
+const throwIfAborted = (abortSignal?: AbortSignal) => {
+  if (abortSignal?.aborted) {
+    throw new DOMException("Optimisation interrompue par l'utilisateur.", "AbortError");
+  }
+};
+
 export const runBacktestTraining = runBacktestTrainingCore;
 
 /**
- * Backtest automatisé
+ * Backtest automatisé avec support optionnel de poids personnalisés et du contexte moteur unifié.
  */
 export const runAutomatedBacktestSimulation = async (
   drawName: string,
   history: DrawResult[],
-  sampleSize: number = 50
-): Promise<{
-  efficiencyScore: number;
-  hitDistribution: { zero: number; one: number; two: number; three: number; four: number; five: number };
-  averageHits: number;
-  report: TrainingReport;
-}> => {
+  sampleSize: number = 50,
+  customWeights?: AlgoWeights,
+  options?: BacktestTrainingOptions
+): Promise<AutomatedBenchmarkSummary> => {
   const purifiedHistory = purifyHistoryForDraw(drawName, history);
   if (purifiedHistory.length < 5) {
     throw new Error(`Historique insuffisant pour un backtest automatisé (minimum absolu de 5 tirages).`);
   }
-  const actualSampleSize = Math.max(1, Math.min(sampleSize, purifiedHistory.length - 2));
-  const report = await runBacktestTraining(drawName, purifiedHistory, actualSampleSize);
+  const actualSampleSize = Math.max(5, Math.min(sampleSize, purifiedHistory.length - 2));
+  const report = await runBacktestTraining(
+    drawName,
+    purifiedHistory,
+    actualSampleSize,
+    undefined,
+    customWeights,
+    true,
+    options
+  );
   return {
     efficiencyScore: report.score,
     hitDistribution: report.winDistribution,
     averageHits: report.averageHits,
+    brierScore: report.brier_score,
+    mrr: report.mrr,
+    ndcg: report.ndcg,
+    stabilityScore: report.stabilityScore,
+    scoreCI: report.confidence_intervals?.score,
+    totalTests: report.totalTests,
     report,
+  };
+};
+
+/**
+ * Benchmark comparatif Avant / Après (Baseline persistée vs Génome candidat) sur fenêtre identique.
+ */
+export const runComparativeBenchmarkSimulation = async (
+  drawName: string,
+  history: DrawResult[],
+  baselineWeights: AlgoWeights,
+  candidateWeights: AlgoWeights,
+  sampleSize: number = 50,
+  options?: BacktestTrainingOptions
+): Promise<ComparativeBenchmarkResult> => {
+  const baseline = await runAutomatedBacktestSimulation(
+    drawName,
+    history,
+    sampleSize,
+    baselineWeights,
+    options
+  );
+  const weightsChanged = hashWeights(baselineWeights) !== hashWeights(candidateWeights);
+  const candidate = weightsChanged
+    ? await runAutomatedBacktestSimulation(drawName, history, sampleSize, candidateWeights, options)
+    : baseline;
+
+  const brierDelta =
+    baseline.brierScore != null && candidate.brierScore != null
+      ? parseFloat((candidate.brierScore - baseline.brierScore).toFixed(4))
+      : null;
+
+  return {
+    sampleSize: candidate.totalTests,
+    weightsChanged,
+    baseline,
+    candidate,
+    scoreDelta: parseFloat((candidate.efficiencyScore - baseline.efficiencyScore).toFixed(2)),
+    hitsDelta: parseFloat((candidate.averageHits - baseline.averageHits).toFixed(3)),
+    brierDelta,
   };
 };
 
 /**
  * Noyau pur d'apprentissage cybernétique (découplé des appels d'I/O).
  * Effectue l'optimisation des poids, vérifie la généralisation via test bootstrap,
- * et renvoie les résultats calculés.
+ * et renvoie les résultats calculés avec historique complet de télémétrie.
  */
 export const evolveNeuralDNACore = async (
   drawName: string,
   fullHistory: DrawResult[],
   currentWeights: AlgoWeights,
-  options: { generations: number; sampleSize: number; optimizerType?: "genetic" | "pso" | "bayesian" | "meta" | "gradient" },
+  options: {
+    generations: number;
+    sampleSize: number;
+    optimizerType?: OptimizerKind;
+    engineConfig?: BacktestTrainingOptions;
+    abortSignal?: AbortSignal;
+  },
   onTelemetry?: (data: any) => void
-): Promise<{
-  bestWeights: AlgoWeights;
-  improvement: number;
-  relativeGainPct: number | null;
-  report: TrainingReport;
-  isGeneralizable?: boolean | "unverifiable";
-  overfittingRatio?: number | null;
-  firstPredictionDNASnapshot?: any;
-}> => {
+): Promise<EvolutionResult> => {
+  throwIfAborted(options.abortSignal);
   const optType = options.optimizerType || "pso";
-  const oldReport = await runBacktestTraining(drawName, fullHistory, options.sampleSize, undefined, currentWeights);
+  const engineOpts: BacktestTrainingOptions = {
+    temporalDepth: options.engineConfig?.temporalDepth ?? 100,
+    isForensicOptimized: options.engineConfig?.isForensicOptimized ?? false,
+    useSpatioTemporalHawkes: options.engineConfig?.useSpatioTemporalHawkes ?? false,
+    adversarialMode: options.engineConfig?.adversarialMode ?? false,
+    forcedOutsiderCount: options.engineConfig?.forcedOutsiderCount ?? null,
+  };
+
+  const oldReport = await runBacktestTraining(
+    drawName,
+    fullHistory,
+    options.sampleSize,
+    undefined,
+    currentWeights,
+    true,
+    engineOpts
+  );
+  throwIfAborted(options.abortSignal);
 
   const regimeMatch = detectGameRegime(fullHistory);
   const hurstExponent = regimeMatch.hurst ? parseFloat(regimeMatch.hurst.toString()) : 0.5;
@@ -136,7 +291,6 @@ export const evolveNeuralDNACore = async (
   let isHoldoutVerifiable = true;
 
   if (totalLength - holdoutSize < 10) {
-    // Si l'historique est trop petit pour un holdout robuste, on réduit le holdout proportionnellement
     holdoutSize = Math.max(5, Math.floor(totalLength * 0.2));
   }
   if (holdoutSize < 5 || totalLength - holdoutSize < 5) {
@@ -176,6 +330,7 @@ export const evolveNeuralDNACore = async (
   };
 
   const rand = createLCG(lcgSeed + options.generations + options.sampleSize);
+  const outsiderQuota = toEngineOutsiderQuota(engineOpts.forcedOutsiderCount);
 
   // Pré-conversion des décisions en matrice de vote pour accélération chronologique
   const breakdownsByDraw: Record<number, Record<number, Partial<Record<AlgoKey, number>>>> = {};
@@ -183,6 +338,7 @@ export const evolveNeuralDNACore = async (
   let firstPredictionDNASnapshot: Record<number, Record<AlgoKey, number>> | null = null;
 
   for (let idx = 0; idx < trainingSlice.length; idx++) {
+    throwIfAborted(options.abortSignal);
     const targetDraw = trainingSlice[idx];
     const targetIndexInFull = fullHistory.indexOf(targetDraw);
     const contextHistory = fullHistory.slice(targetIndexInFull + 1);
@@ -192,11 +348,17 @@ export const evolveNeuralDNACore = async (
     const pred = await generateMasterPrediction(
       drawName,
       contextHistory,
-      100, // temporalDepth
+      engineOpts.temporalDepth ?? 100,
       currentWeights,
       undefined,
       undefined,
-      true // skipTraining
+      true,
+      engineOpts.adversarialMode,
+      outsiderQuota,
+      engineOpts.isForensicOptimized,
+      undefined,
+      undefined,
+      engineOpts.useSpatioTemporalHawkes
     );
 
     breakdownsByDraw[idx] = pred.breakdown;
@@ -215,6 +377,27 @@ export const evolveNeuralDNACore = async (
     }
   }
 
+  throwIfAborted(options.abortSignal);
+
+  const telemetryHistory: EvolutionTelemetryPoint[] = [];
+  const wrappedTelemetry = (data: any) => {
+    if (
+      typeof data?.gen === "number" &&
+      typeof data?.bestFitness === "number" &&
+      data?.bestGenome
+    ) {
+      telemetryHistory.push({
+        gen: data.gen,
+        bestFitness: data.bestFitness,
+        avgFitness: typeof data.avgFitness === "number" ? data.avgFitness : undefined,
+        diversity: typeof data.diversity === "number" ? data.diversity : undefined,
+        bestGenome: data.bestGenome,
+        source: typeof data.source === "string" ? data.source : optType,
+      });
+    }
+    onTelemetry?.(data);
+  };
+
   // Sélection et exécution de l'optimiseur
   let bestGenome: AlgoWeights;
   const totalGenerations = Math.max(5, options.generations);
@@ -230,7 +413,8 @@ export const evolveNeuralDNACore = async (
         algoKeys,
         totalGenerations,
         rand,
-        onTelemetry
+        wrappedTelemetry,
+        options.abortSignal
       );
       break;
     case "pso":
@@ -243,7 +427,8 @@ export const evolveNeuralDNACore = async (
         algoKeys,
         totalGenerations,
         rand,
-        onTelemetry
+        wrappedTelemetry,
+        options.abortSignal
       );
       break;
     case "bayesian":
@@ -256,7 +441,8 @@ export const evolveNeuralDNACore = async (
         algoKeys,
         totalGenerations,
         rand,
-        onTelemetry
+        wrappedTelemetry,
+        options.abortSignal
       );
       break;
     case "gradient":
@@ -269,7 +455,8 @@ export const evolveNeuralDNACore = async (
         algoKeys,
         totalGenerations,
         rand,
-        onTelemetry
+        wrappedTelemetry,
+        options.abortSignal
       );
       break;
     case "meta":
@@ -283,11 +470,13 @@ export const evolveNeuralDNACore = async (
         algoKeys,
         totalGenerations,
         rand,
-        onTelemetry
+        wrappedTelemetry,
+        options.abortSignal
       );
       break;
   }
 
+  throwIfAborted(options.abortSignal);
   const finalWeightsBeforeVerification = normalizeWeights(bestGenome);
 
   // Vérification de généralisation stricte (disjointe, sans fuite de données)
@@ -295,6 +484,7 @@ export const evolveNeuralDNACore = async (
   let finalWeights = finalWeightsBeforeVerification;
   let overfittingRatio: number | null = null;
   let isGeneralizable: boolean | "unverifiable" = "unverifiable";
+  let generalizationDetails: EvolutionGeneralizationDetails | undefined;
 
   if (isHoldoutVerifiable) {
     const holdoutReport = await runBacktestTraining(
@@ -302,18 +492,22 @@ export const evolveNeuralDNACore = async (
       holdoutHistory,
       Math.min(options.sampleSize, holdoutHistory.length),
       undefined,
-      finalWeightsBeforeVerification
+      finalWeightsBeforeVerification,
+      true,
+      engineOpts
     );
+    throwIfAborted(options.abortSignal);
     const trainReport = await runBacktestTraining(
       drawName,
       trainHistory,
       Math.min(options.sampleSize, trainHistory.length),
       undefined,
-      finalWeightsBeforeVerification
+      finalWeightsBeforeVerification,
+      true,
+      engineOpts
     );
+    throwIfAborted(options.abortSignal);
 
-    // Ratio de surapprentissage : mesuré uniquement si le score holdout est non nul
-    // (division par un score nul = mesure inexistante, pas un ratio de 1).
     overfittingRatio = holdoutReport.score > Number.EPSILON
       ? trainReport.score / holdoutReport.score
       : null;
@@ -332,6 +526,18 @@ export const evolveNeuralDNACore = async (
       isGeneralizable = rejectionProbability < 0.5;
     }
 
+    generalizationDetails = {
+      holdoutSize: holdoutHistory.length,
+      trainSize: trainHistory.length,
+      holdoutScore: parseFloat(holdoutReport.score.toFixed(2)),
+      trainScore: parseFloat(trainReport.score.toFixed(2)),
+      bootstrapPValue: parseFloat(bootstrapTest.pValue.toFixed(4)),
+      bootstrapCiLower: parseFloat(bootstrapTest.ciLower.toFixed(4)),
+      bootstrapCiUpper: parseFloat(bootstrapTest.ciUpper.toFixed(4)),
+      bootstrapEffectSize: bootstrapTest.effectSize,
+      rejectionProbability: parseFloat(rejectionProbability.toFixed(4)),
+    };
+
     // Blending adaptatif
     const blendedWeights: any = {};
     algoKeys.forEach((k) => {
@@ -345,12 +551,20 @@ export const evolveNeuralDNACore = async (
     rejectionProbability = 0.0;
   }
 
+  throwIfAborted(options.abortSignal);
   const safeFinalWeights = normalizeWeights(finalWeights);
-  const newReport = await runBacktestTraining(drawName, fullHistory, options.sampleSize, undefined, safeFinalWeights);
+  const newReport = await runBacktestTraining(
+    drawName,
+    fullHistory,
+    options.sampleSize,
+    undefined,
+    safeFinalWeights,
+    true,
+    engineOpts
+  );
 
   const rawImprovement = newReport.score - oldReport.score;
   const continuousImprovement = parseFloat((rawImprovement * (1 - rejectionProbability)).toFixed(2));
-  // Gain relatif mesuré entre les deux backtests réels (n/d si le score initial est nul).
   const relativeGainPct =
     Math.abs(oldReport.score) > Number.EPSILON
       ? parseFloat(((rawImprovement / Math.abs(oldReport.score)) * 100).toFixed(2))
@@ -361,23 +575,42 @@ export const evolveNeuralDNACore = async (
     improvement: continuousImprovement,
     relativeGainPct,
     report: newReport,
+    baselineReport: {
+      score: parseFloat(oldReport.score.toFixed(2)),
+      averageHits: oldReport.averageHits,
+      brierScore: oldReport.brier_score,
+      stabilityScore: oldReport.stabilityScore,
+    },
     isGeneralizable,
     overfittingRatio: overfittingRatio != null ? parseFloat(overfittingRatio.toFixed(3)) : null,
+    generalizationDetails,
+    regimeContext: {
+      regime: regimeMatch.regime,
+      hurstExponent: parseFloat(hurstExponent.toFixed(3)),
+      entropy: parseFloat(entropyVal.toFixed(3)),
+    },
+    telemetryHistory,
     firstPredictionDNASnapshot,
+    fromCache: false,
   };
 };
 
 /**
  * Enveloppe publique et asynchrone (I/O) d'évolution neuronale.
- * Gère la persistance de cache locale et isole chaque tirage de façon étanche.
+ * Gère la persistance de cache locale (incluant le hash des poids et la configuration moteur)
+ * et isole chaque tirage de façon étanche.
  */
 export const evolveNeuralDNA = async (
   drawName: string,
   options: {
     generations: number;
     sampleSize: number;
-    optimizerType?: "genetic" | "pso" | "bayesian" | "meta" | "gradient";
+    optimizerType?: OptimizerKind;
     history?: DrawResult[];
+    baseWeights?: AlgoWeights;
+    engineConfig?: BacktestTrainingOptions;
+    abortSignal?: AbortSignal;
+    bypassCache?: boolean;
   } = { generations: 20, sampleSize: 30, optimizerType: "pso" },
   onTelemetry?: (data: {
     gen?: number;
@@ -388,43 +621,50 @@ export const evolveNeuralDNA = async (
     source?: string;
     message?: string;
   }) => void
-): Promise<{
-  bestWeights: any;
-  improvement: number;
-  relativeGainPct: number | null;
-  report: TrainingReport;
-  isGeneralizable?: boolean | "unverifiable";
-  overfittingRatio?: number | null;
-  firstPredictionDNASnapshot?: any;
-}> => {
+): Promise<EvolutionResult> => {
+  throwIfAborted(options.abortSignal);
   const optType = options.optimizerType || "pso";
   const rawHistory = options.history && options.history.length > 0
     ? options.history
     : (await fetchResults(drawName)).data;
   const fullHistory = purifyHistoryForDraw(drawName, rawHistory);
 
-  // Clé de cache robuste intégrant le tirage, sa taille, les options et le dernier id stable
+  const currentWeights =
+    options.baseWeights && Object.keys(options.baseWeights).length > 0
+      ? normalizeWeights(options.baseWeights)
+      : await getAlgoWeights(drawName);
+
+  const weightsHash = hashWeights(currentWeights);
+  const cfg = options.engineConfig;
+  const cfgSig = cfg
+    ? `td=${cfg.temporalDepth ?? 100}_fo=${cfg.isForensicOptimized ? 1 : 0}_hw=${cfg.useSpatioTemporalHawkes ? 1 : 0}_adv=${cfg.adversarialMode ? 1 : 0}_out=${cfg.forcedOutsiderCount ?? "auto"}`
+    : "default";
+
+  // Clé de cache robuste intégrant le tirage, sa taille, les options, le hash des poids initiaux et le contexte moteur
   const cacheKey = globalCache.generateKey(
     "neural_dna",
     drawName,
-    `${options.generations}_${options.sampleSize}_${optType}_${fullHistory.length}_${fullHistory[0]?.id || ""}`
+    `${options.generations}_${options.sampleSize}_${optType}_${fullHistory.length}_${fullHistory[0]?.id || ""}_${weightsHash}_${cfgSig}`
   );
 
-  const cachedResult = await globalCache.get<any>(cacheKey, drawName);
-  if (cachedResult) {
-    logger.info(`[Tensor Processing] ADN Neural récupéré du cache pour ${drawName}.`);
-    // Aucune génération n'a été exécutée : aucune courbe de convergence n'est
-    // rejouée. Un message d'information est émis à la place (n/d pour la télémétrie).
-    if (onTelemetry) {
-      onTelemetry({
-        source: `${optType}-cached`,
-        message: `ADN Neural récupéré du cache pour ${drawName} : aucune génération d'optimisation n'a été exécutée (résultat identique à la session précédente).`,
-      });
+  if (!options.bypassCache) {
+    const cachedResult = await globalCache.get<EvolutionResult>(cacheKey, drawName);
+    if (cachedResult) {
+      logger.info(`[Tensor Processing] ADN Neural récupéré du cache pour ${drawName}.`);
+      if (onTelemetry) {
+        onTelemetry({
+          source: `${optType}-cached`,
+          message: `ADN Neural récupéré du cache déterministe (${drawName}) — trajectoire et métriques restaurées à l'identique.`,
+        });
+      }
+      return {
+        ...cachedResult,
+        telemetryHistory: Array.isArray(cachedResult.telemetryHistory) ? cachedResult.telemetryHistory : [],
+        fromCache: true,
+      };
     }
-    return cachedResult;
   }
 
-  const currentWeights = await getAlgoWeights(drawName);
   const result = await evolveNeuralDNACore(drawName, fullHistory, currentWeights, options, onTelemetry);
 
   await globalCache.set(cacheKey, result, CACHE_TTL.LONG, drawName);
@@ -584,7 +824,11 @@ export const calculatePositionalDNAProfiles = (
     const slotWeights: Record<AlgoKey, number> = {} as any;
 
     keys.forEach((k) => {
-      const baseW = baseWeights[k] ?? 0.05;
+      const baseW = baseWeights[k] ?? 0;
+      if (baseW <= 0) {
+        slotWeights[k] = 0;
+        return;
+      }
       let modifier = 1.0;
 
       switch (k) {
@@ -628,12 +872,12 @@ export const calculatePositionalDNAProfiles = (
           break;
       }
 
-      slotWeights[k] = Math.max(0.001, baseW * modifier);
+      slotWeights[k] = Math.max(0.0005, baseW * modifier);
     });
 
     const total = Object.values(slotWeights).reduce((a, b) => a + b, 0) || 1;
     keys.forEach((k) => {
-      slotWeights[k] = parseFloat((slotWeights[k] / total).toFixed(4));
+      slotWeights[k] = slotWeights[k] > 0 ? parseFloat((slotWeights[k] / total).toFixed(4)) : 0;
     });
 
     profiles[pos] = slotWeights;

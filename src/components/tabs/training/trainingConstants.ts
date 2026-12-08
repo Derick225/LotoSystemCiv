@@ -1,11 +1,12 @@
 import { Activity, ShieldCheck, Sparkles, Zap } from "lucide-react";
 import { AlgoKey } from "../../../shared/prediction.types";
 import { LABELS_MAP } from "../../../hooks/useAlgorithmSync";
+import type { OptimizerKind } from "../../../services/trainingService";
 
 export const formatAlgoLabel = (key: string): string =>
   LABELS_MAP[key as AlgoKey] || key;
 
-export type OptimizerType = "meta" | "pso" | "genetic" | "bayesian" | "gradient";
+export type OptimizerType = OptimizerKind;
 export type PresetStrategy =
   | "BALANCED"
   | "CONSERVATIVE"
@@ -92,3 +93,5 @@ export const SOLVER_OPTIONS: Array<{
     detail: "Processus Gaussien RBF & acquisition UCB",
   },
 ];
+
+export const BENCHMARK_WINDOW_OPTIONS = [20, 50, 100] as const;

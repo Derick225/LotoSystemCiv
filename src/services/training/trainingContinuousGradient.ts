@@ -21,7 +21,8 @@ export const runContinuousGradientOptimizer = async (
   algoKeys: AlgoKey[],
   generations: number,
   rand: () => number,
-  onTelemetry?: (data: any) => void
+  onTelemetry?: (data: any) => void,
+  abortSignal?: AbortSignal
 ): Promise<AlgoWeights> => {
   const normCurrent = normalizeWeights(currentWeights);
   let weightsArray = algoKeys.map((k) => normCurrent[k] || 0);
@@ -63,6 +64,9 @@ export const runContinuousGradientOptimizer = async (
   const betaMomentum = 0.85 * Math.max(0.5, Math.min(0.95, hurstExponent));
 
   for (let iter = 1; iter <= generations; iter++) {
+    if (abortSignal?.aborted) {
+      throw new DOMException("Optimisation interrompue par l'utilisateur.", "AbortError");
+    }
     // Décroissance continue de l'apprentissage (Cos-Annealing continu)
     const progress = iter / generations;
     const currentEta = baseEta * 0.5 * (1.0 + Math.cos(Math.PI * progress));

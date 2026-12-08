@@ -81,7 +81,8 @@ export const runGeneticOptimizer = async (
   algoKeys: AlgoKey[],
   generations: number,
   rand: () => number,
-  onTelemetry?: (data: any) => void
+  onTelemetry?: (data: any) => void,
+  abortSignal?: AbortSignal
 ): Promise<AlgoWeights> => {
   const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
   const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
@@ -102,6 +103,9 @@ export const runGeneticOptimizer = async (
   let bestGenome = { ...population[0] };
 
   for (let gen = 1; gen <= generations; gen++) {
+    if (abortSignal?.aborted) {
+      throw new DOMException("Optimisation interrompue par l'utilisateur.", "AbortError");
+    }
     const evaluated = population
       .map((genome) => ({
         genome,
@@ -178,7 +182,8 @@ export const runPSOOptimizer = async (
   algoKeys: AlgoKey[],
   generations: number,
   rand: () => number,
-  onTelemetry?: (data: any) => void
+  onTelemetry?: (data: any) => void,
+  abortSignal?: AbortSignal
 ): Promise<AlgoWeights> => {
   const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
   const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
@@ -211,6 +216,9 @@ export const runPSOOptimizer = async (
   const w_base = Math.tanh(hurstExponent);
 
   for (let gen = 1; gen <= generations; gen++) {
+    if (abortSignal?.aborted) {
+      throw new DOMException("Optimisation interrompue par l'utilisateur.", "AbortError");
+    }
     const ratioProgress = gen / Math.max(1, generations);
     let fitnessSum = 0;
 
@@ -292,7 +300,8 @@ export const runBayesianOptimizer = async (
   algoKeys: AlgoKey[],
   generations: number,
   rand: () => number,
-  onTelemetry?: (data: any) => void
+  onTelemetry?: (data: any) => void,
+  abortSignal?: AbortSignal
 ): Promise<AlgoWeights> => {
   const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
   const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
@@ -318,6 +327,9 @@ export const runBayesianOptimizer = async (
 
   const numInitialSamples = Math.max(5, Math.ceil(Math.sqrt(Math.max(1, activeKeys.length))));
   for (let sIdx = 1; sIdx <= numInitialSamples; sIdx++) {
+    if (abortSignal?.aborted) {
+      throw new DOMException("Optimisation interrompue par l'utilisateur.", "AbortError");
+    }
     const perturbed: Record<string, number> = {};
     for (const k of algoKeys) {
       if (maskedKeys.has(k)) {
@@ -345,6 +357,9 @@ export const runBayesianOptimizer = async (
   const numCandidates = Math.max(40, activeKeys.length * 4);
 
   for (let iter = 1; iter <= generations; iter++) {
+    if (abortSignal?.aborted) {
+      throw new DOMException("Optimisation interrompue par l'utilisateur.", "AbortError");
+    }
     const numSamples = samples.length;
 
     const Phi: number[][] = Array.from({ length: numSamples + 1 }, () =>
@@ -456,7 +471,8 @@ export const runMetaOptimizer = async (
   algoKeys: AlgoKey[],
   generations: number,
   rand: () => number,
-  onTelemetry?: (data: any) => void
+  onTelemetry?: (data: any) => void,
+  abortSignal?: AbortSignal
 ): Promise<AlgoWeights> => {
   const maskedKeys = getMaskedKeys(currentWeights, algoKeys);
   const activeKeys = getActiveAlgoKeys(algoKeys, maskedKeys);
@@ -482,7 +498,8 @@ export const runMetaOptimizer = async (
     algoKeys,
     metaGenerations,
     rand,
-    forwardTelemetry
+    forwardTelemetry,
+    abortSignal
   );
 
   const psoWeights = await runPSOOptimizer(
@@ -494,7 +511,8 @@ export const runMetaOptimizer = async (
     algoKeys,
     metaGenerations,
     rand,
-    forwardTelemetry
+    forwardTelemetry,
+    abortSignal
   );
 
   const bayesianWeights = await runBayesianOptimizer(
@@ -506,7 +524,8 @@ export const runMetaOptimizer = async (
     algoKeys,
     metaGenerations,
     rand,
-    forwardTelemetry
+    forwardTelemetry,
+    abortSignal
   );
 
   const gradientWeights = await runContinuousGradientOptimizer(
@@ -518,7 +537,8 @@ export const runMetaOptimizer = async (
     activeKeys,
     metaGenerations,
     rand,
-    forwardTelemetry
+    forwardTelemetry,
+    abortSignal
   );
 
   const evalGen = evaluateGenomeFitness(

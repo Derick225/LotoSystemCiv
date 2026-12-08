@@ -1,25 +1,25 @@
 import React from "react";
-import { Play, Sliders, Square, Target } from "lucide-react";
-import { audioEngine } from "../../../utils/audioEngine";
 import {
+  Activity,
+  Cpu,
+  History,
+  Play,
+  RotateCcw,
+  Sliders,
+  Square,
+  Target,
+  Zap,
+} from "lucide-react";
+import { audioEngine } from "../../../utils/audioEngine";
+import type { ComparativeBenchmarkResult } from "../../../services/trainingService";
+import type { ModelDnaRecord } from "../../../services/prediction/modelDnaKnowledgeBase";
+import {
+  BENCHMARK_WINDOW_OPTIONS,
   CALIBRATION_PRESETS,
   OptimizerType,
   PresetStrategy,
   SOLVER_OPTIONS,
 } from "./trainingConstants";
-
-interface BenchmarkResult {
-  score: number;
-  averageHits: number;
-  hitDistribution: {
-    zero: number;
-    one: number;
-    two: number;
-    three: number;
-    four: number;
-    five: number;
-  };
-}
 
 interface TrainingConfigPanelProps {
   preset: PresetStrategy;
@@ -28,8 +28,15 @@ interface TrainingConfigPanelProps {
   sampleSize: number;
   maxHistoryLength: number;
   optimizerType: OptimizerType;
+  bypassCache: boolean;
+  hasPendingGenomeChanges: boolean;
+  isOnlineLearning: boolean;
+  isForensicStepping: boolean;
   isBenchmarking: boolean;
-  benchmarkResult: BenchmarkResult | null;
+  benchmarkWindow: number;
+  benchmarkResult: ComparativeBenchmarkResult | null;
+  dnaLineage: ModelDnaRecord[];
+  rollingBackId: string | null;
   lastMetrics?: {
     avgFitness?: number;
     diversity?: number;
@@ -38,10 +45,25 @@ interface TrainingConfigPanelProps {
   onGenerationsChange: (val: number) => void;
   onSampleSizeChange: (val: number) => void;
   onOptimizerChange: (opt: OptimizerType) => void;
+  onBypassCacheChange: (bypass: boolean) => void;
   onStartTraining: () => void;
   onStopTraining: () => void;
+  onRunOnlineLearning: () => void;
+  onRunForensicStep: () => void;
+  onBenchmarkWindowChange: (size: number) => void;
   onRunBenchmark: () => void;
+  onRollbackDna: (recordId: string) => void;
 }
+
+const ORIGIN_SHORT_LABELS: Record<string, string> = {
+  INITIAL: "Initial",
+  SGD_CYBERNETIC: "Online SGD",
+  FORENSIC_AUTOPSY: "Autopsie",
+  GENETIC_EVOLUTION: "Évolution",
+  HYPERPARAM_TUNER: "Tuner",
+  MANUAL_CALIBRATION: "Manuel",
+  EXPERT_BIASES: "Biais",
+};
 
 export const TrainingConfigPanel: React.FC<TrainingConfigPanelProps> = ({
   preset,
@@ -50,30 +72,46 @@ export const TrainingConfigPanel: React.FC<TrainingConfigPanelProps> = ({
   sampleSize,
   maxHistoryLength,
   optimizerType,
+  bypassCache,
+  hasPendingGenomeChanges,
+  isOnlineLearning,
+  isForensicStepping,
   isBenchmarking,
+  benchmarkWindow,
   benchmarkResult,
+  dnaLineage,
+  rollingBackId,
   lastMetrics,
   onApplyPreset,
   onGenerationsChange,
   onSampleSizeChange,
   onOptimizerChange,
+  onBypassCacheChange,
   onStartTraining,
   onStopTraining,
+  onRunOnlineLearning,
+  onRunForensicStep,
+  onBenchmarkWindowChange,
   onRunBenchmark,
+  onRollbackDna,
 }) => {
+  const isBusy = status === "running";
+  const canRunIncremental = !isBusy && !isOnlineLearning && !isForensicStepping && maxHistoryLength >= 2;
+
   return (
-    <div className="lg:col-span-4 space-y-6">
-      <div className="bg-slate-900/60 p-6 rounded-3xl border border-slate-800 space-y-6 shadow-xl">
-        <div className="flex items-center justify-between gap-2">
-          <h3 className="text-xs font-black uppercase tracking-widest text-slate-400 flex items-center gap-2">
-            <Sliders size={14} className="text-indigo-400" /> Profils de Calibration
+    <div className="lg:col-span-4 space-y-4">
+      {/* 1. Optimization Control Rail */}
+      <div className="bg-slate-950/80 p-5 rounded-xl border border-slate-800 space-y-5">
+        <div className="flex items-center justify-between gap-2 pb-3 border-b border-slate-800/80">
+          <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
+            <Sliders size={14} className="text-cyan-400" /> Configuration Solveur
           </h3>
-          <span className="text-[11px] font-medium text-emerald-400 whitespace-nowrap">
-            {preset === "CUSTOM" ? "Personnalisé · Déterministe" : "Déterministe"}
+          <span className="text-[11px] font-mono text-emerald-400 whitespace-nowrap">
+            {preset === "CUSTOM" ? "● Personnalisé" : "● Déterministe"}
           </span>
         </div>
 
-        {/* Calibration Strategy Selector */}
+        {/* Presets */}
         <div className="grid grid-cols-2 gap-2">
           {CALIBRATION_PRESETS.map((p) => {
             const Icon = p.icon;
@@ -83,23 +121,21 @@ export const TrainingConfigPanel: React.FC<TrainingConfigPanelProps> = ({
                 key={p.id}
                 type="button"
                 onClick={() => onApplyPreset(p.id)}
-                disabled={status === "running"}
-                className={`p-3 rounded-2xl border text-left flex flex-col justify-between gap-1.5 transition-all cursor-pointer ${
+                disabled={isBusy}
+                className={`p-2.5 rounded-lg border text-left flex flex-col justify-between gap-1 transition-colors cursor-pointer disabled:opacity-50 ${
                   isActive
-                    ? "bg-indigo-600/20 border-indigo-500 text-white shadow-lg"
-                    : "bg-slate-950/60 border-slate-800 text-slate-400 hover:border-slate-700"
+                    ? "bg-cyan-500/10 border-cyan-500/60 text-white"
+                    : "bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
                 }`}
               >
                 <div className="flex justify-between items-center gap-1">
-                  <span className="text-[10px] font-black uppercase tracking-wider truncate">
-                    {p.label}
-                  </span>
+                  <span className="text-[11px] font-semibold truncate">{p.label}</span>
                   <Icon
                     size={12}
-                    className={`shrink-0 ${isActive ? "text-indigo-400" : "text-slate-500"}`}
+                    className={`shrink-0 ${isActive ? "text-cyan-400" : "text-slate-500"}`}
                   />
                 </div>
-                <span className="text-[10px] font-mono tabular-nums text-slate-500">
+                <span className="text-[10px] font-mono tabular-nums text-slate-400">
                   {p.scopeLabel}
                 </span>
               </button>
@@ -107,14 +143,12 @@ export const TrainingConfigPanel: React.FC<TrainingConfigPanelProps> = ({
           })}
         </div>
 
-        {/* Sliders Configuration */}
-        <div className="space-y-6 pt-4 border-t border-slate-800/80">
-          <div className="space-y-2">
-            <div className="flex justify-between items-end">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                Générations
-              </span>
-              <span className="text-sm font-black text-indigo-400 font-mono tabular-nums">
+        {/* Sliders */}
+        <div className="space-y-4 pt-3 border-t border-slate-800/70">
+          <div className="space-y-1.5">
+            <div className="flex justify-between items-baseline">
+              <span className="text-[11px] font-medium text-slate-300">Générations</span>
+              <span className="text-xs font-semibold text-cyan-300 font-mono tabular-nums">
                 {generations}
               </span>
             </div>
@@ -125,17 +159,17 @@ export const TrainingConfigPanel: React.FC<TrainingConfigPanelProps> = ({
               step="10"
               value={generations}
               onChange={(e) => onGenerationsChange(Number(e.target.value))}
-              disabled={status === "running"}
-              className="w-full h-1.5 bg-slate-800 rounded-full appearance-none cursor-pointer accent-indigo-500"
+              disabled={isBusy}
+              className="w-full h-1.5 bg-slate-800 rounded-full appearance-none cursor-pointer accent-cyan-400"
             />
           </div>
 
-          <div className="space-y-2">
-            <div className="flex justify-between items-end">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
+          <div className="space-y-1.5">
+            <div className="flex justify-between items-baseline">
+              <span className="text-[11px] font-medium text-slate-300">
                 Échantillon Rétrospectif
               </span>
-              <span className="text-sm font-black text-emerald-400 font-mono tabular-nums">
+              <span className="text-xs font-semibold text-emerald-400 font-mono tabular-nums">
                 {sampleSize} tirages
               </span>
             </div>
@@ -146,126 +180,318 @@ export const TrainingConfigPanel: React.FC<TrainingConfigPanelProps> = ({
               step="1"
               value={sampleSize}
               onChange={(e) => onSampleSizeChange(Number(e.target.value))}
-              disabled={status === "running"}
-              className="w-full h-1.5 bg-slate-800 rounded-full appearance-none cursor-pointer accent-indigo-500"
+              disabled={isBusy}
+              className="w-full h-1.5 bg-slate-800 rounded-full appearance-none cursor-pointer accent-emerald-400"
             />
-          </div>
-
-          {/* Solveur Mathématique */}
-          <div className="space-y-2 pt-2 border-t border-slate-800/60">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
-                Moteur d'Optimisation
-              </span>
-              <span className="text-[10px] font-mono text-slate-500">Solveur</span>
-            </div>
-            <div className="grid grid-cols-6 gap-1.5">
-              {SOLVER_OPTIONS.map((opt, idx) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => {
-                    audioEngine.play("click");
-                    onOptimizerChange(opt.id);
-                  }}
-                  disabled={status === "running"}
-                  className={`${
-                    idx < 3 ? "col-span-2" : "col-span-3"
-                  } py-2 px-3 text-[10px] font-black uppercase tracking-wider rounded-xl transition-all cursor-pointer whitespace-nowrap ${
-                    optimizerType === opt.id
-                      ? "bg-indigo-600 text-white shadow-md"
-                      : "bg-slate-950/60 text-slate-400 hover:bg-slate-800"
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-            <p className="text-[11px] text-slate-500 leading-snug pt-0.5">
-              {SOLVER_OPTIONS.find((opt) => opt.id === optimizerType)?.detail}
-            </p>
           </div>
         </div>
 
-        {/* Launch / Stop Button */}
-        <div className="pt-4 border-t border-slate-800">
-          {status === "idle" || status === "completed" ? (
+        {/* Solver Selector */}
+        <div className="space-y-2 pt-3 border-t border-slate-800/70">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-slate-300">Solveur Mathématique</span>
+            <span className="text-[10px] font-mono text-slate-500">Simplexe L1</span>
+          </div>
+          <div className="grid grid-cols-6 gap-1.5">
+            {SOLVER_OPTIONS.map((opt, idx) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  audioEngine.play("click");
+                  onOptimizerChange(opt.id);
+                }}
+                disabled={isBusy}
+                className={`${
+                  idx < 3 ? "col-span-2" : "col-span-3"
+                } py-1.5 px-2.5 text-[11px] font-medium rounded-lg border transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                  optimizerType === opt.id
+                    ? "bg-indigo-600/20 border-indigo-400 text-white"
+                    : "bg-slate-900/50 border-slate-800 text-slate-400 hover:border-slate-700 hover:text-slate-200"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          <p className="text-[11px] text-slate-400 leading-snug">
+            {SOLVER_OPTIONS.find((opt) => opt.id === optimizerType)?.detail}
+          </p>
+        </div>
+
+        {/* Cache bypass toggle + Run/Abort */}
+        <div className="space-y-3 pt-3 border-t border-slate-800/70">
+          <label className="flex items-center justify-between gap-2 text-[11px] text-slate-400 cursor-pointer select-none">
+            <span>Forcer recalcul intégral (ignorer cache)</span>
+            <input
+              type="checkbox"
+              checked={bypassCache}
+              disabled={isBusy}
+              onChange={(e) => onBypassCacheChange(e.target.checked)}
+              className="rounded border-slate-700 bg-slate-900 text-cyan-500 focus:ring-cyan-500/40"
+            />
+          </label>
+
+          {!isBusy ? (
             <button
+              type="button"
               onClick={onStartTraining}
-              className="w-full flex items-center justify-center gap-3 py-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl text-xs font-black uppercase tracking-widest shadow-xl shadow-indigo-600/20 transition-all active:scale-95 cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg text-xs font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Play size={16} className="fill-current" /> Lancer l'Évolution
+              <Play size={14} className="fill-current" /> Lancer l'Évolution
             </button>
           ) : (
             <button
+              type="button"
               onClick={onStopTraining}
-              className="w-full flex items-center justify-center gap-3 py-4 bg-rose-600 hover:bg-rose-500 text-white rounded-2xl text-xs font-black uppercase tracking-widest shadow-xl shadow-rose-600/20 transition-all active:scale-95 cursor-pointer"
+              className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-rose-600 hover:bg-rose-500 text-white rounded-lg text-xs font-semibold tracking-wide transition-colors cursor-pointer whitespace-nowrap"
             >
-              <Square size={16} className="fill-current" /> Interrompre
+              <Square size={14} className="fill-current" /> Interrompre immédiatement
             </button>
           )}
         </div>
       </div>
 
-      {/* Quick Benchmark Card */}
-      <div className="bg-slate-900/60 p-5 rounded-3xl border border-slate-800 space-y-3">
-        <div className="flex justify-between items-center">
-          <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-            <Target size={13} className="text-emerald-400" /> Benchmark Rapide (50 tirages)
+      {/* 2. Incremental Continuous Learning Steps */}
+      <div className="bg-slate-950/80 p-5 rounded-xl border border-slate-800 space-y-3">
+        <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
+            <Zap size={14} className="text-emerald-400" /> Apprentissage Incrémental
           </span>
-          <button
-            onClick={onRunBenchmark}
-            disabled={isBenchmarking}
-            className="px-3 py-1 bg-slate-800 hover:bg-slate-700 text-emerald-400 text-[10px] font-bold rounded-lg transition-all border border-slate-700 cursor-pointer disabled:opacity-50"
-          >
-            {isBenchmarking ? "Calcul..." : "Tester"}
-          </button>
+          <span className="text-[10px] font-mono text-slate-500">Dernier tirage</span>
         </div>
 
-        {benchmarkResult && (
-          <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-800/80 text-center">
-            <div className="p-2.5 bg-slate-950/60 rounded-xl border border-slate-800">
-              <span className="text-[9px] text-slate-500 block uppercase">Score Global</span>
-              <span className="text-base font-black text-emerald-400 font-mono">
-                {benchmarkResult.score.toFixed(1)}/100
-              </span>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-1 gap-2">
+          <button
+            type="button"
+            onClick={onRunOnlineLearning}
+            disabled={!canRunIncremental}
+            className="w-full px-3 py-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-300 text-xs font-medium transition-colors flex items-center justify-between gap-2 cursor-pointer disabled:opacity-40"
+            title="Exécute une mise à jour SGD continue avec taux adaptatif (Lyapunov) et filtre de Kalman"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Cpu size={13} className="shrink-0" />
+              {isOnlineLearning ? "Apprentissage SGD..." : "Pas Online (SGD + Kalman)"}
+            </span>
+            <span className="text-[10px] font-mono text-emerald-400/80 whitespace-nowrap">
+              Applique
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRunForensicStep}
+            disabled={!canRunIncremental}
+            className="w-full px-3 py-2 rounded-lg border border-slate-700 bg-slate-900/70 hover:border-cyan-500/50 text-cyan-300 text-xs font-medium transition-colors flex items-center justify-between gap-2 cursor-pointer disabled:opacity-40"
+            title="Analyse le dernier tirage via le worker forensic et charge le génome candidat pour audit avant sauvegarde"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Activity size={13} className="shrink-0" />
+              {isForensicStepping ? "Audit Forensique..." : "Pas Forensique (Candidat)"}
+            </span>
+            <span className="text-[10px] font-mono text-cyan-400/80 whitespace-nowrap">
+              Prévisualise
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* 3. Comparative Before/After Benchmark */}
+      <div className="bg-slate-950/80 p-5 rounded-xl border border-slate-800 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800/80">
+          <span className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+            <Target size={14} className="text-emerald-400" /> Benchmark Comparatif
+          </span>
+          <div className="flex items-center gap-1.5">
+            <select
+              value={benchmarkWindow}
+              onChange={(e) => onBenchmarkWindowChange(Number(e.target.value))}
+              disabled={isBenchmarking}
+              className="px-2 py-1 text-[11px] font-mono rounded-md bg-slate-900 border border-slate-700 text-slate-200"
+              aria-label="Fenêtre du benchmark"
+            >
+              {BENCHMARK_WINDOW_OPTIONS.map((win) => (
+                <option key={win} value={win}>
+                  {win} tir.
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={onRunBenchmark}
+              disabled={isBenchmarking || maxHistoryLength < 10}
+              className="px-3 py-1 bg-slate-900 hover:bg-slate-800 text-emerald-400 text-[11px] font-semibold rounded-md transition-colors border border-emerald-500/40 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+            >
+              {isBenchmarking ? "Calcul..." : hasPendingGenomeChanges ? "Comparer" : "Tester"}
+            </button>
+          </div>
+        </div>
+
+        {benchmarkResult ? (
+          <div className="space-y-3 text-xs tabular-nums">
+            <div className="grid grid-cols-3 gap-2 font-mono">
+              <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Score (0-100)</span>
+                <span className="text-sm font-bold text-white">
+                  {benchmarkResult.candidate.efficiencyScore.toFixed(1)}
+                </span>
+                {benchmarkResult.weightsChanged && (
+                  <span
+                    className={`block text-[10px] ${
+                      benchmarkResult.scoreDelta >= 0 ? "text-emerald-400" : "text-rose-400"
+                    }`}
+                  >
+                    {benchmarkResult.scoreDelta >= 0 ? "+" : ""}
+                    {benchmarkResult.scoreDelta.toFixed(2)} vs base
+                  </span>
+                )}
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Hits / 5</span>
+                <span className="text-sm font-bold text-cyan-300">
+                  {benchmarkResult.candidate.averageHits.toFixed(2)}
+                </span>
+                {benchmarkResult.weightsChanged && (
+                  <span
+                    className={`block text-[10px] ${
+                      benchmarkResult.hitsDelta >= 0 ? "text-emerald-400" : "text-rose-400"
+                    }`}
+                  >
+                    {benchmarkResult.hitsDelta >= 0 ? "+" : ""}
+                    {benchmarkResult.hitsDelta.toFixed(3)}
+                  </span>
+                )}
+              </div>
+
+              <div className="p-2.5 rounded-lg bg-slate-900/60 border border-slate-800">
+                <span className="text-[10px] text-slate-400 block">Brier</span>
+                <span className="text-sm font-bold text-slate-200">
+                  {benchmarkResult.candidate.brierScore != null
+                    ? benchmarkResult.candidate.brierScore.toFixed(3)
+                    : "n/d"}
+                </span>
+                {benchmarkResult.weightsChanged && benchmarkResult.brierDelta != null && (
+                  <span
+                    className={`block text-[10px] ${
+                      benchmarkResult.brierDelta <= 0 ? "text-emerald-400" : "text-amber-400"
+                    }`}
+                  >
+                    {benchmarkResult.brierDelta > 0 ? "+" : ""}
+                    {benchmarkResult.brierDelta.toFixed(4)}
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="p-2.5 bg-slate-950/60 rounded-xl border border-slate-800">
-              <span className="text-[9px] text-slate-500 block uppercase">Moyenne Hits</span>
-              <span className="text-base font-black text-indigo-400 font-mono">
-                {benchmarkResult.averageHits.toFixed(2)}/5
-              </span>
+
+            {/* Hit Distribution (0-5) */}
+            <div className="pt-2 border-t border-slate-800/70">
+              <div className="flex justify-between text-[10px] font-mono text-slate-400 mb-1.5">
+                <span>Distribution Hits ({benchmarkResult.sampleSize} tirages)</span>
+                <span>
+                  MRR {benchmarkResult.candidate.mrr?.toFixed(3) ?? "n/d"} · Stab{" "}
+                  {benchmarkResult.candidate.stabilityScore.toFixed(2)}
+                </span>
+              </div>
+              <div className="grid grid-cols-6 gap-1 font-mono text-center text-[10px]">
+                {(
+                  [
+                    ["0", benchmarkResult.candidate.hitDistribution.zero],
+                    ["1", benchmarkResult.candidate.hitDistribution.one],
+                    ["2", benchmarkResult.candidate.hitDistribution.two],
+                    ["3", benchmarkResult.candidate.hitDistribution.three],
+                    ["4", benchmarkResult.candidate.hitDistribution.four],
+                    ["5", benchmarkResult.candidate.hitDistribution.five],
+                  ] as const
+                ).map(([label, count]) => (
+                  <div
+                    key={label}
+                    className="py-1 rounded bg-slate-900/80 border border-slate-800 text-slate-300"
+                  >
+                    <span className="block text-[9px] text-slate-500">{label}h</span>
+                    <span className="font-semibold text-white">{count}</span>
+                  </div>
+                ))}
+              </div>
             </div>
           </div>
+        ) : (
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            Évalue la configuration {hasPendingGenomeChanges ? "candidate face à la baseline" : "active"} sur les{" "}
+            {Math.min(benchmarkWindow, Math.max(0, maxHistoryLength - 2))} derniers tirages réels.
+          </p>
         )}
       </div>
 
-      {/* Quick Metrics Badge */}
+      {/* 4. Population Snapshot & Quick DNA Rollback */}
       {lastMetrics && (
-        <div className="grid grid-cols-2 gap-3">
-          <div className="p-4 bg-slate-900/60 border border-slate-800 rounded-2xl">
-            <span className="text-[9px] font-black uppercase text-slate-400 block">
-              Fitness Moyenne (Population)
-            </span>
-            <span
-              className="text-lg font-black font-mono text-indigo-400"
-              title="Score multi-objectif brut de la population à la dernière génération (échelle de fitness, pas un pourcentage)"
-            >
+        <div className="grid grid-cols-2 gap-3 font-mono tabular-nums">
+          <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-xl">
+            <span className="text-[10px] text-slate-400 block">Fitness Moyenne</span>
+            <span className="text-base font-bold text-indigo-300">
               {lastMetrics.avgFitness != null ? lastMetrics.avgFitness.toFixed(3) : "n/d"}
             </span>
           </div>
-          <div className="p-4 bg-slate-900/60 border border-slate-800 rounded-2xl">
-            <span className="text-[9px] font-black uppercase text-slate-400 block">
-              Diversité Génétique
-            </span>
-            <span
-              className="text-lg font-black font-mono text-cyan-400"
-              title="Indice de diversité de la population (1 − Σw²) à la dernière génération"
-            >
+          <div className="p-3.5 bg-slate-950/80 border border-slate-800 rounded-xl">
+            <span className="text-[10px] text-slate-400 block">Diversité (1 − Σw²)</span>
+            <span className="text-base font-bold text-cyan-300">
               {lastMetrics.diversity != null
                 ? `${(lastMetrics.diversity * 100).toFixed(1)}%`
                 : "n/d"}
             </span>
+          </div>
+        </div>
+      )}
+
+      {dnaLineage.length > 0 && (
+        <div className="bg-slate-950/80 p-5 rounded-xl border border-slate-800 space-y-3">
+          <div className="flex items-center justify-between pb-2 border-b border-slate-800/80">
+            <span className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+              <History size={14} className="text-indigo-400" /> Versions ADN ({dnaLineage.length})
+            </span>
+            <span className="text-[10px] font-mono text-slate-500">Rollback direct</span>
+          </div>
+          <div className="space-y-1.5 max-h-48 overflow-y-auto custom-scrollbar pr-1">
+            {dnaLineage.slice(0, 6).map((rec, idx) => {
+              const isRollingBack = rollingBackId === rec.id;
+              return (
+                <div
+                  key={rec.id}
+                  className="px-2.5 py-2 rounded-lg bg-slate-900/50 border border-slate-800/80 flex items-center justify-between gap-2 text-[11px]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 font-mono">
+                      <span className="text-slate-200 font-semibold truncate">
+                        {ORIGIN_SHORT_LABELS[rec.origin] || rec.origin}
+                      </span>
+                      {idx === 0 && (
+                        <span className="text-[10px] text-emerald-400 whitespace-nowrap">
+                          ● Actuel
+                        </span>
+                      )}
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500 block truncate">
+                      {rec.dnaFingerprint.slice(0, 14)} ·{" "}
+                      {typeof rec.performance?.score === "number"
+                        ? `${rec.performance.score.toFixed(1)} pts`
+                        : "non scoré"}
+                    </span>
+                  </div>
+                  {idx > 0 && (
+                    <button
+                      type="button"
+                      disabled={isBusy || isRollingBack}
+                      onClick={() => onRollbackDna(rec.id)}
+                      className="px-2 py-1 rounded border border-slate-700 hover:border-amber-500/50 text-slate-300 hover:text-amber-300 text-[10px] font-medium flex items-center gap-1 cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      title={`Restaurer la version ${rec.version}`}
+                    >
+                      <RotateCcw size={10} />
+                      {isRollingBack ? "..." : "Restaurer"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
       )}

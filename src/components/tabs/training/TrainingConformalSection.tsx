@@ -27,49 +27,53 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
   onRunConformalCalibration,
   onRunNetworkWalkForward,
 }) => {
+  const networkId = getDrawNetworkId(drawName) ?? "hebdomadaire";
+  const networkSize = networkId === "quotidien" ? 22 : 6;
+
   return (
-    <div className="bg-slate-900/40 p-6 rounded-3xl border border-slate-800/80 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/70 pb-3">
+    <div className="bg-slate-950/80 p-5 rounded-xl border border-slate-800 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
         <div>
-          <h4 className="text-xs font-black uppercase tracking-wider text-white flex items-center gap-2">
+          <h4 className="text-xs font-semibold uppercase tracking-wider text-slate-200 flex items-center gap-2">
             <ShieldCheck size={14} className="text-cyan-400" />
             Calibration Conforme & Intervalles par Régime (EpiGenome-SQ OOS)
           </h4>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Couverture distribution-free 1 − 1/√(n+1) sur résidus hors-échantillon · calibration monotone PAVA + Hermite LOO
+            Couverture distribution-free 1 − 1/√(n+1) · calibration monotone PAVA + Hermite LOO · réseau {networkId} ({networkSize} tirages)
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
             onClick={onRunConformalCalibration}
             disabled={isRunningConformalWf || isRunningNetworkWf || cleanHistoryLength < 11}
-            className="px-3.5 py-1.5 rounded-xl bg-cyan-600/90 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-cyan-600/90 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <RefreshCw size={12} className={isRunningConformalWf ? "animate-spin" : ""} />
             {isRunningConformalWf
               ? "Évaluation..."
               : conformalWfResult
-              ? "Actualiser"
+              ? "Actualiser OOS"
               : "Évaluer calibration conforme"}
           </button>
 
           <button
+            type="button"
             onClick={onRunNetworkWalkForward}
             disabled={isRunningNetworkWf || isRunningConformalWf}
-            className="px-3.5 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 disabled:opacity-40 text-cyan-300 border border-cyan-500/40 text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-cyan-300 border border-cyan-500/40 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Activity size={12} className={isRunningNetworkWf ? "animate-spin" : ""} />
             {isRunningNetworkWf
               ? "Réseau..."
-              : `Walk-Forward Réseau (${getDrawNetworkId(drawName) === "quotidien" ? "22" : "6"})`}
+              : `Walk-Forward Réseau (${networkSize})`}
           </button>
         </div>
       </div>
 
       {conformalWfResult && conformalWfResult.status === "COMPLETED" ? (
         <div className="space-y-4">
-          {/* Verdict statistique permutation & comparaison Hedge */}
-          <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3 bg-slate-950/60 border border-slate-800/70 rounded-xl text-xs font-mono tabular-nums">
+          <div className="flex flex-wrap items-center justify-between gap-2 py-2 px-3 bg-slate-900/60 border border-slate-800 rounded-lg text-xs font-mono tabular-nums">
             <span className="text-slate-300">
               Permutation (N={conformalWfResult.permutationTest.sampleSize}) : p={conformalWfResult.permutationTest.pValueTwoSided.toFixed(3)} · p₁={conformalWfResult.permutationTest.pValueOneSidedPositive.toFixed(3)} · IC95% [{conformalWfResult.permutationTest.ciLower95 >= 0 ? "+" : ""}{conformalWfResult.permutationTest.ciLower95.toFixed(3)} ; {conformalWfResult.permutationTest.ciUpper95 >= 0 ? "+" : ""}{conformalWfResult.permutationTest.ciUpper95.toFixed(3)}] ({conformalWfResult.permutationTest.exactEnumeration ? "Exact 2^N" : "MC seedé"})
             </span>
@@ -79,24 +83,24 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
                   ? "text-emerald-400 font-semibold"
                   : conformalWfResult.verdict === "UNDERPERFORMS_BASELINE"
                   ? "text-amber-400 font-semibold"
-                  : "text-slate-400"
+                  : "text-slate-300"
               }
             >
               {conformalWfResult.verdict === "OUTPERFORMS_BASELINE"
-                ? "Gain vérifié vs Baseline"
+                ? "● Gain vérifié vs Baseline"
                 : conformalWfResult.verdict === "UNDERPERFORMS_BASELINE"
-                ? "Sous la Baseline"
-                : "Parité statistique"}
+                ? "● Sous la Baseline"
+                : "● Parité statistique"}
             </span>
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 py-2 border-b border-slate-800/60 tabular-nums">
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 py-2 border-b border-slate-800/70 tabular-nums">
             <div>
               <div className="text-[11px] text-slate-400">Intervalle Conforme Top-5</div>
               <div className="text-base font-bold text-white font-mono mt-0.5">
                 [{conformalWfResult.conformalSummary.globalInterval.lower.toFixed(2)} ; {conformalWfResult.conformalSummary.globalInterval.upper.toFixed(2)}]
               </div>
-              <div className="text-[10px] text-slate-500 font-mono">
+              <div className="text-[11px] text-slate-400 font-mono">
                 Centre {conformalWfResult.conformalSummary.globalInterval.center.toFixed(2)} · Couv. {(conformalWfResult.conformalSummary.adaptiveCoverage * 100).toFixed(1)}%
               </div>
             </div>
@@ -106,7 +110,7 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
               <div className="text-base font-bold text-cyan-300 font-mono mt-0.5">
                 {conformalWfResult.conformalSummary.eceBeforeCalibration.toFixed(4)} → {conformalWfResult.conformalSummary.eceAfterLooCalibration.toFixed(4)}
               </div>
-              <div className="text-[10px] text-slate-500 font-mono">
+              <div className="text-[11px] text-slate-400 font-mono">
                 Gain ECE {conformalWfResult.conformalSummary.calibrationDeltaEce >= 0 ? "+" : ""}{(conformalWfResult.conformalSummary.calibrationDeltaEce * 100).toFixed(2)}%
               </div>
             </div>
@@ -116,7 +120,7 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
               <div className="text-base font-bold text-white font-mono mt-0.5">
                 {conformalWfResult.meanBrierEpigenome.toFixed(5)} / {conformalWfResult.meanBrierBaseline.toFixed(5)}
               </div>
-              <div className="text-[10px] text-slate-500 font-mono">
+              <div className="text-[11px] text-slate-400 font-mono">
                 H0 = {conformalWfResult.h0BrierScore.toFixed(5)} · n = {conformalWfResult.evaluatedDrawsCount}
               </div>
             </div>
@@ -126,7 +130,7 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
               <div className="text-base font-bold text-white font-mono mt-0.5">
                 {conformalWfResult.meanLogLossEpigenome.toFixed(4)} · {conformalWfResult.meanAucEpigenome.toFixed(3)}
               </div>
-              <div className="text-[10px] text-slate-500 font-mono">
+              <div className="text-[11px] text-slate-400 font-mono">
                 Base LL {conformalWfResult.meanLogLossBaseline.toFixed(4)} · τ={conformalWfResult.calibratedTauSummary.finalTauEpi.toFixed(2)}
               </div>
             </div>
@@ -143,7 +147,7 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
                 {conformalWfResult.brierSkillScoreVsBaseline >= 0 ? "+" : ""}
                 {(conformalWfResult.brierSkillScoreVsBaseline * 100).toFixed(2)}%
               </div>
-              <div className="text-[10px] text-slate-500 font-mono">
+              <div className="text-[11px] text-slate-400 font-mono">
                 Hedge {conformalWfResult.hedgeComparison.meanHitsTop5Hedge.toFixed(2)} hits · BSS {(conformalWfResult.hedgeComparison.brierSkillScoreVsBaseline * 100).toFixed(2)}%
               </div>
             </div>
@@ -153,22 +157,22 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs tabular-nums">
                 <thead>
-                  <tr className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
-                    <th className="py-2 pr-3">Régime (Hurst moyen)</th>
-                    <th className="py-2 px-3 text-right">Pas OOS</th>
-                    <th className="py-2 px-3 text-right">Intervalle Top-5</th>
-                    <th className="py-2 px-3 text-right">Couverture</th>
-                    <th className="py-2 px-3 text-right">Brier Epi / Base</th>
-                    <th className="py-2 px-3 text-right">BSS</th>
-                    <th className="py-2 pl-3 text-right">ECE</th>
+                  <tr className="border-b border-slate-800 text-[11px] text-slate-400">
+                    <th className="py-2 pr-3 font-medium">Régime (Hurst moyen)</th>
+                    <th className="py-2 px-3 text-right font-medium">Pas OOS</th>
+                    <th className="py-2 px-3 text-right font-medium">Intervalle Top-5</th>
+                    <th className="py-2 px-3 text-right font-medium">Couverture</th>
+                    <th className="py-2 px-3 text-right font-medium">Brier Epi / Base</th>
+                    <th className="py-2 px-3 text-right font-medium">BSS</th>
+                    <th className="py-2 pl-3 text-right font-medium">ECE</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-800/60 font-mono">
+                <tbody className="divide-y divide-slate-800/70 font-mono">
                   {conformalWfResult.conformalSummary.regimeProfiles.map((prof) => (
-                    <tr key={prof.regime} className="hover:bg-slate-950/40">
-                      <td className="py-2 pr-3 font-sans font-semibold text-slate-200">
+                    <tr key={prof.regime} className="hover:bg-slate-900/40">
+                      <td className="py-2 pr-3 font-sans font-medium text-slate-200">
                         {prof.regime}
-                        <span className="ml-2 text-[10px] font-mono font-normal text-slate-500">
+                        <span className="ml-2 text-[11px] font-mono font-normal text-slate-400">
                           H={prof.meanHurst.toFixed(3)}
                         </span>
                       </td>
@@ -203,7 +207,7 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
           )}
         </div>
       ) : (
-        <div className="text-center py-5 text-slate-500 text-xs">
+        <div className="text-center py-5 text-slate-400 text-xs">
           {cleanHistoryLength < 11
             ? `Minimum 11 tirages isolés requis sur ${drawName} (${cleanHistoryLength}/11).`
             : conformalWfResult?.status === "INSUFFICIENT_DATA"
@@ -213,14 +217,14 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
       )}
 
       {networkWfResult && (
-        <div className="pt-3 border-t border-slate-800/70 space-y-2">
+        <div className="pt-3 border-t border-slate-800/80 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
             <span className="text-slate-300">
               Agrégation Réseau{" "}
               <span className="text-cyan-400 uppercase font-semibold">
                 {networkWfResult.networkId}
               </span>{" "}
-              (évaluation seule · {networkWfResult.drawsEvaluated.length} tirage(s), N={networkWfResult.totalOosDrawsCount} pas OOS)
+              (étanche · {networkWfResult.drawsEvaluated.length} tirage(s), N={networkWfResult.totalOosDrawsCount} pas OOS)
             </span>
             <span
               className={
@@ -228,38 +232,38 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
                   ? "text-emerald-400 font-semibold"
                   : networkWfResult.verdict === "UNDERPERFORMS_BASELINE"
                   ? "text-amber-400 font-semibold"
-                  : "text-slate-400"
+                  : "text-slate-300"
               }
             >
               {networkWfResult.verdict === "OUTPERFORMS_BASELINE"
-                ? "Gain réseau vérifié"
+                ? "● Gain réseau vérifié"
                 : networkWfResult.verdict === "UNDERPERFORMS_BASELINE"
-                ? "Sous la Baseline"
+                ? "● Sous la Baseline"
                 : networkWfResult.verdict === "PARITY_WITH_BASELINE"
-                ? "Parité statistique"
-                : "Données réseau insuffisantes"}
+                ? "● Parité statistique"
+                : "● Données réseau insuffisantes"}
             </span>
           </div>
           {networkWfResult.totalOosDrawsCount > 0 && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 py-2 px-3 bg-slate-950/50 border border-slate-800/70 rounded-xl text-[11px] font-mono tabular-nums text-slate-300">
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 py-2.5 px-3 bg-slate-900/60 border border-slate-800 rounded-lg text-[11px] font-mono tabular-nums text-slate-300">
               <div>
-                <span className="text-slate-500 block">
+                <span className="text-slate-400 block">
                   Permutation N={networkWfResult.permutationTest.sampleSize}
                 </span>
                 p={networkWfResult.permutationTest.pValueTwoSided.toFixed(3)} · p₁={networkWfResult.permutationTest.pValueOneSidedPositive.toFixed(3)}
               </div>
               <div>
-                <span className="text-slate-500 block">
+                <span className="text-slate-400 block">
                   IC95% ΔHits ({networkWfResult.permutationTest.exactEnumeration ? "Exact 2^N" : "MC seedé"})
                 </span>
                 [{networkWfResult.permutationTest.ciLower95 >= 0 ? "+" : ""}{networkWfResult.permutationTest.ciLower95.toFixed(3)} ; {networkWfResult.permutationTest.ciUpper95 >= 0 ? "+" : ""}{networkWfResult.permutationTest.ciUpper95.toFixed(3)}]
               </div>
               <div>
-                <span className="text-slate-500 block">Hits Top-5 / BSS</span>
+                <span className="text-slate-400 block">Hits Top-5 / BSS</span>
                 {networkWfResult.meanHitsTop5Epigenome.toFixed(3)} vs {networkWfResult.meanHitsTop5Baseline.toFixed(3)} ({networkWfResult.brierSkillScoreVsBaseline >= 0 ? "+" : ""}{(networkWfResult.brierSkillScoreVsBaseline * 100).toFixed(2)}%)
               </div>
               <div>
-                <span className="text-slate-500 block">LogLoss / AUC Réseau</span>
+                <span className="text-slate-400 block">LogLoss / AUC Réseau</span>
                 {networkWfResult.meanLogLossEpigenome.toFixed(4)} · AUC {networkWfResult.meanAucEpigenome.toFixed(3)}
               </div>
             </div>
