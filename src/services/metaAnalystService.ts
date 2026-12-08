@@ -9,8 +9,9 @@ import { EnhancedMetrics } from './prediction/metrics.types';
 import { AlgoKey } from '../shared/prediction.types';
 import { computeMarkowitzKellyPortfolio } from './prediction/markowitzKellyPortfolioService';
 import { computeSpatioTemporalHawkes2D } from './prediction/spatioTemporalHawkes2DService';
-import { updateEntropyKalmanRegime } from './prediction/stochasticKalmanRegimeService';
+import { updateEntropyKalmanRegime, clearEntropyKalmanCache } from './prediction/stochasticKalmanRegimeService';
 import { toEngineOutsiderQuota } from './prediction/engineConfig';
+import { binomialUpperTail, benjaminiHochberg } from '../utils/mathUtils';
 
 // ═══════════════════════════════════════════════════════════════
 // CONSTANTS & MATHEMATICAL FOUNDATIONS
@@ -340,7 +341,7 @@ export async function generatePlatinumPredictionCore(
     const weights = (customWeights && Object.keys(customWeights).length > 0)
         ? customWeights
         : await getAlgoWeights(drawName);
-    const finalTemporalDepth = temporalDepth ?? 100;
+    const finalTemporalDepth = temporalDepth && temporalDepth > 0 ? Math.min(history.length, temporalDepth) : (temporalDepth === 0 ? history.length : Math.min(history.length, 100));
     
     const masterPred = _basePrediction || await generateMasterPredictionCore(
         drawName,
@@ -1021,10 +1022,77 @@ export async function generatePlatinumPredictionCore(
 
     // Tri des scénarios par indice relatif décroissant pour assignation de terciles de risque ordonnés (2 LOW, 2 MEDIUM, 2 HIGH)
     scenarioDrafts.sort((a, b) => b.relativeIndex - a.relativeIndex);
+
+    // Top-10 Consensus Vector & ancrage structurel par scénario
+    const consensusEntries: Array<{ number: number; score: number }> = [];
+    for (let i = 1; i <= MAX_NUM; i++) {
+        consensusEntries.push({
+            number: i,
+            score: Math.round(normalizedVector[i] || 0),
+        });
+    }
+    consensusEntries.sort((a, b) => b.score - a.score || a.number - b.number);
+    const top10Set = new Set(consensusEntries.slice(0, 10).map((e) => e.number));
+
+    const computeScenarioStructure = (nums: number[]) => {
+        const sorted = [...nums].sort((a, b) => a - b);
+        let sum = 0;
+        let evenCount = 0;
+        let consecutives = 0;
+        let gapSum = 0;
+        let top10OverlapCount = 0;
+        for (let idx = 0; idx < sorted.length; idx++) {
+            const n = sorted[idx];
+            sum += n;
+            if ((n & 1) === 0) evenCount++;
+            if (idx > 0 && sorted[idx] - sorted[idx - 1] === 1) consecutives++;
+            gapSum += localFeatures.gapsMap[n] || 0;
+            if (top10Set.has(n)) top10OverlapCount++;
+        }
+        const amplitude = sorted.length > 1 ? sorted[sorted.length - 1] - sorted[0] : 0;
+        return {
+            sum,
+            evenCount,
+            oddCount: sorted.length - evenCount,
+            amplitude,
+            consecutives,
+            avgGap: parseFloat((gapSum / Math.max(1, sorted.length)).toFixed(1)),
+            top10OverlapCount,
+        };
+    };
+
     const scenarios: PlatinumScenario[] = scenarioDrafts.map((s, idx) => ({
         ...s,
-        risk: (idx < 2 ? 'LOW' : idx < 4 ? 'MEDIUM' : 'HIGH') as 'LOW' | 'MEDIUM' | 'HIGH'
+        risk: (idx < 2 ? 'LOW' : idx < 4 ? 'MEDIUM' : 'HIGH') as 'LOW' | 'MEDIUM' | 'HIGH',
+        structuralMetrics: computeScenarioStructure(s.numbers),
     }));
+
+    const consensusTop10 = consensusEntries.slice(0, 10).map((entry) => ({
+        number: entry.number,
+        score: entry.score,
+        inScenarios: scenarios.filter((s) => s.numbers.includes(entry.number)).map((s) => s.id),
+    }));
+
+    // Matrice d'orthogonalité K×K (Jaccard % et boules partagées)
+    const jaccardPct: number[][] = [];
+    const sharedCounts: number[][] = [];
+    for (let i = 0; i < scenarios.length; i++) {
+        const setA = new Set(scenarios[i].numbers);
+        const jRow: number[] = [];
+        const sRow: number[] = [];
+        for (let j = 0; j < scenarios.length; j++) {
+            const setB = new Set(scenarios[j].numbers);
+            let inter = 0;
+            setA.forEach((n) => {
+                if (setB.has(n)) inter++;
+            });
+            const union = setA.size + setB.size - inter;
+            sRow.push(inter);
+            jRow.push(union > 0 ? Math.round((inter / union) * 100) : 0);
+        }
+        jaccardPct.push(jRow);
+        sharedCounts.push(sRow);
+    }
 
     // ID Déterministe invariant (ZÉRO Date.now() pour reproductibilité stricte)
     const seed = `${drawName}_${entropyScore.toFixed(4)}_${scenarios.map(s => s.numbers.join(',')).join('|')}`;
@@ -1052,6 +1120,14 @@ export async function generatePlatinumPredictionCore(
         confidence,
         consensusVector: Array.from(normalizedVector),
         scenarios,
+        consensusTop10,
+        scenarioOverlapMatrix: {
+            ids: scenarios.map((s) => s.id),
+            names: scenarios.map((s) => s.name),
+            colors: scenarios.map((s) => s.color),
+            jaccardPct,
+            sharedCounts,
+        },
         coherence,
         regime,
         entropy: entropyScore,
@@ -1059,6 +1135,14 @@ export async function generatePlatinumPredictionCore(
             stable: Number((pStable * 100).toFixed(1)),
             transition: Number((pTransition * 100).toFixed(1)),
             chaotic: Number((pChaotic * 100).toFixed(1))
+        },
+        appliedOptions: {
+            ...opts,
+            temporalDepth: finalTemporalDepth,
+            useSpatioTemporalHawkes: useSpatioTemporalHawkes ?? true,
+            isForensicOptimized,
+            adversarialMode,
+            forcedOutsiderCount: toEngineOutsiderQuota(forcedOutsiderCount) ?? null,
         },
         channelScores: allAlgoKeys.reduce((acc, k) => {
           acc[k] = Array.from(stdVectors[k]);
@@ -1238,4 +1322,455 @@ export async function generatePlatinumPrediction(
         adversarialMode,
         forcedOutsiderCount
     );
+}
+
+// ═══════════════════════════════════════════════════════════════
+// CALIBRATION PERSISTENCE, WALK-FORWARD OOS & AUTO-TUNER (C^∞)
+// ═══════════════════════════════════════════════════════════════
+
+export const DEFAULT_PLATINUM_OPTIONS: PlatinumUserOptions = {
+    regimePivot: 0.80,
+    forensicGain: 1.0,
+    phaseFrequency: 1.0,
+    shannonEntropyFilter: false,
+};
+
+const calibrationStorageKey = (drawName: string) =>
+    `nexus_platinum_cal_${drawName.trim().toLowerCase()}`;
+
+export const loadPlatinumCalibration = (drawName: string): PlatinumUserOptions => {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) {
+            return { ...DEFAULT_PLATINUM_OPTIONS };
+        }
+        const raw = window.localStorage.getItem(calibrationStorageKey(drawName));
+        if (!raw) return { ...DEFAULT_PLATINUM_OPTIONS };
+        const parsed = JSON.parse(raw) as Partial<PlatinumUserOptions>;
+        return {
+            regimePivot: typeof parsed.regimePivot === 'number' && Number.isFinite(parsed.regimePivot)
+                ? Math.max(0.60, Math.min(0.95, parsed.regimePivot))
+                : DEFAULT_PLATINUM_OPTIONS.regimePivot,
+            forensicGain: typeof parsed.forensicGain === 'number' && Number.isFinite(parsed.forensicGain)
+                ? Math.max(0.1, Math.min(3.0, parsed.forensicGain))
+                : DEFAULT_PLATINUM_OPTIONS.forensicGain,
+            phaseFrequency: typeof parsed.phaseFrequency === 'number' && Number.isFinite(parsed.phaseFrequency)
+                ? Math.max(0.2, Math.min(2.0, parsed.phaseFrequency))
+                : DEFAULT_PLATINUM_OPTIONS.phaseFrequency,
+            shannonEntropyFilter: Boolean(parsed.shannonEntropyFilter),
+        };
+    } catch {
+        return { ...DEFAULT_PLATINUM_OPTIONS };
+    }
+};
+
+export const savePlatinumCalibration = (drawName: string, options: PlatinumUserOptions): void => {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) return;
+        window.localStorage.setItem(calibrationStorageKey(drawName), JSON.stringify(options));
+    } catch {
+        // Non-blocking storage fallback
+    }
+};
+
+export interface PlatinumWalkForwardScenarioStat {
+    id: string;
+    name: string;
+    meanHits: number;
+    expectedHits: number;
+    ge2Count: number;
+    ge2Rate: number;
+    nullGe2Rate: number;
+    totalHits: number;
+    pValue: number | null;
+    qValue: number | null;
+}
+
+export interface PlatinumWalkForwardStepDetail {
+    stepIndex: number;
+    drawDate: string;
+    actualWinners: number[];
+    scenarioHits: Record<string, number>;
+    consensusHits: number;
+    bestScenarioHits: number;
+    bestScenarioId: string;
+    brierScore: number;
+    distinctPortfolioBalls: number;
+}
+
+export interface PlatinumWalkForwardEvaluation {
+    drawName: string;
+    trials: number;
+    scenariosStats: Record<string, PlatinumWalkForwardScenarioStat>;
+    consensusStats: {
+        meanHits: number;
+        expectedHits: number;
+        ge2Count: number;
+        ge2Rate: number;
+        totalHits: number;
+        liftRatio: number;
+    };
+    portfolioUnionStats: {
+        ge2Count: number;
+        ge2Rate: number;
+        avgDistinctCoverage: number;
+    };
+    brierScore: number;
+    nullBrierScore: number;
+    brierSkillPct: number;
+    bestScenario: string;
+    details: PlatinumWalkForwardStepDetail[];
+}
+
+export interface PlatinumCalibrationCandidateResult {
+    label: string;
+    options: PlatinumUserOptions;
+    brierScore: number;
+    brierSkillPct: number;
+    consensusMeanHits: number;
+    portfolioGe2Rate: number;
+    objectiveScore: number;
+}
+
+export interface PlatinumAutoCalibrationReport {
+    drawName: string;
+    foldsEvaluated: number;
+    baselineScore: number;
+    bestCandidate: PlatinumCalibrationCandidateResult;
+    candidates: PlatinumCalibrationCandidateResult[];
+    improvedVsBaseline: boolean;
+}
+
+const NULL_EXPECTED_HITS_5_90 = (DRAW_SIZE * DRAW_SIZE) / MAX_NUM; // 25/90 = 0.2778
+const NULL_BRIER_5_90 = (DRAW_SIZE / MAX_NUM) * (1.0 - DRAW_SIZE / MAX_NUM); // 0.052469
+// Exact P(X >= 2) under Hypergeometric(90, 5, 5): 1 - P(0) - P(1)
+const NULL_GE2_PROB_5_90 = 0.023003;
+
+/**
+ * Évaluateur Walk-Forward OOS strict (zéro fuite temporelle).
+ * Pour chaque pas t, seul l'historique strictement antérieur history.slice(j) et les rapports
+ * d'autopsie antérieurs à la date du tirage cible sont utilisés.
+ */
+export async function evaluatePlatinumWalkForward(params: {
+    drawName: string;
+    history: DrawResult[];
+    userOptions?: PlatinumUserOptions | null;
+    symbioticContext?: SymbioticContext | null;
+    runtimeOptions?: PlatinumRuntimeOptions;
+    steps?: number;
+    onProgress?: (progress: number, message: string) => void;
+}): Promise<PlatinumWalkForwardEvaluation> {
+    const {
+        drawName,
+        history: rawHistory,
+        userOptions,
+        symbioticContext,
+        runtimeOptions,
+        steps = 8,
+        onProgress,
+    } = params;
+
+    const cleanHistory = purifyHistoryForDraw(drawName, rawHistory);
+    if (cleanHistory.length < 15) {
+        throw new Error("Dataset insuffisant pour un Walk-Forward OOS Platinum (min. 15 tirages requis).");
+    }
+
+    const maxPossibleTrials = Math.max(1, cleanHistory.length - 10);
+    const trialsCount = Math.max(1, Math.min(steps, maxPossibleTrials));
+    const allForensicReports = await getLocalForensicReports().catch(() => [] as ForensicReport[]);
+
+    clearEntropyKalmanCache(drawName);
+
+    const details: PlatinumWalkForwardStepDetail[] = [];
+    const scenarioAccumulator: Record<string, { name: string; totalHits: number; ge2: number }> = {
+        alpha: { name: "Alpha Core", totalHits: 0, ge2: 0 },
+        beta: { name: "Beta Flow", totalHits: 0, ge2: 0 },
+        gamma: { name: "Gamma Burst", totalHits: 0, ge2: 0 },
+        delta: { name: "Delta Convergence", totalHits: 0, ge2: 0 },
+        epsilon: { name: "Epsilon Forensic", totalHits: 0, ge2: 0 },
+        zeta: { name: "Zeta Adversarial", totalHits: 0, ge2: 0 },
+    };
+
+    let consensusTotalHits = 0;
+    let consensusGe2 = 0;
+    let portfolioGe2 = 0;
+    let brierSum = 0;
+    let coverageSum = 0;
+
+    for (let j = trialsCount; j >= 1; j--) {
+        await Promise.resolve();
+
+        const targetDraw = cleanHistory[j - 1];
+        const pastHistory = cleanHistory.slice(j);
+        const stepIdx = trialsCount - j + 1;
+
+        const targetDate = targetDraw.date || "";
+        const causalReports = targetDate
+            ? allForensicReports.filter((r) => !r.date || r.date < targetDate)
+            : [];
+
+        const pred = await generatePlatinumPredictionCore(
+            drawName,
+            pastHistory,
+            undefined,
+            userOptions,
+            symbioticContext,
+            undefined,
+            (progress, msg) => {
+                const totalPct = Math.round((((stepIdx - 1) + progress / 100) / trialsCount) * 100);
+                onProgress?.(totalPct, `Walk-Forward OOS ${stepIdx}/${trialsCount} : ${msg}`);
+            },
+            runtimeOptions?.temporalDepth,
+            runtimeOptions?.useSpatioTemporalHawkes ?? true,
+            causalReports,
+            runtimeOptions?.weights,
+            runtimeOptions?.isForensicOptimized ?? false,
+            runtimeOptions?.adversarialMode ?? false,
+            runtimeOptions?.forcedOutsiderCount
+        );
+
+        const winnersArr = Array.isArray(targetDraw.gagnants) ? targetDraw.gagnants : [];
+        const winners = new Set(winnersArr);
+
+        // 1. Score probabiliste de Brier sur consensusVector calibré en masse 5/90
+        let vecMassSum = 0;
+        for (let b = 1; b <= MAX_NUM; b++) {
+            vecMassSum += Math.max(0, pred.consensusVector[b] || 0);
+        }
+        let stepBrier = 0;
+        const rankedConsensus: Array<{ b: number; v: number }> = [];
+        for (let b = 1; b <= MAX_NUM; b++) {
+            const rawV = Math.max(0, pred.consensusVector[b] || 0);
+            rankedConsensus.push({ b, v: rawV });
+            const p = vecMassSum > 1e-9
+                ? Math.max(0, Math.min(1, (DRAW_SIZE * rawV) / vecMassSum))
+                : DRAW_SIZE / MAX_NUM;
+            const y = winners.has(b) ? 1.0 : 0.0;
+            stepBrier += (p - y) * (p - y);
+        }
+        stepBrier /= MAX_NUM;
+        brierSum += stepBrier;
+
+        // 2. Consensus Top-5 hits
+        rankedConsensus.sort((a, b) => b.v - a.v || a.b - b.b);
+        const consensusTop5 = rankedConsensus.slice(0, DRAW_SIZE).map((e) => e.b);
+        const consensusHits = consensusTop5.filter((n) => winners.has(n)).length;
+        consensusTotalHits += consensusHits;
+        if (consensusHits >= 2) consensusGe2++;
+
+        // 3. Hits par scénario et couverture distincte
+        const stepHits: Record<string, number> = {};
+        const distinctBalls = new Set<number>();
+        let bestHitsForDraw = -1;
+        let bestIdForDraw = "alpha";
+
+        (pred.scenarios || []).forEach((s) => {
+            if (!s) return;
+            const sNums = Array.isArray(s.numbers) ? s.numbers : [];
+            sNums.forEach((n) => distinctBalls.add(n));
+            const hits = sNums.filter((n) => winners.has(n)).length;
+            stepHits[s.id] = hits;
+            if (hits > bestHitsForDraw) {
+                bestHitsForDraw = hits;
+                bestIdForDraw = s.id;
+            }
+            if (scenarioAccumulator[s.id]) {
+                scenarioAccumulator[s.id].name = s.name;
+                scenarioAccumulator[s.id].totalHits += hits;
+                if (hits >= 2) scenarioAccumulator[s.id].ge2 += 1;
+            }
+        });
+
+        if (bestHitsForDraw >= 2) portfolioGe2++;
+        coverageSum += distinctBalls.size;
+
+        details.push({
+            stepIndex: stepIdx,
+            drawDate: targetDraw.date || `Tirage OOS -${j}`,
+            actualWinners: winnersArr,
+            scenarioHits: stepHits,
+            consensusHits,
+            bestScenarioHits: Math.max(0, bestHitsForDraw),
+            bestScenarioId: bestIdForDraw,
+            brierScore: parseFloat(stepBrier.toFixed(5)),
+            distinctPortfolioBalls: distinctBalls.size,
+        });
+    }
+
+    const rawPValues: Record<string, number> = {};
+    let maxTotalHits = -1;
+    let bestScenario = "Alpha Core";
+
+    Object.keys(scenarioAccumulator).forEach((id) => {
+        const item = scenarioAccumulator[id];
+        rawPValues[id] = binomialUpperTail(item.ge2, trialsCount, NULL_GE2_PROB_5_90);
+        if (item.totalHits > maxTotalHits) {
+            maxTotalHits = item.totalHits;
+            bestScenario = item.name;
+        }
+    });
+
+    const qValues = benjaminiHochberg(rawPValues);
+    const scenariosStats: Record<string, PlatinumWalkForwardScenarioStat> = {};
+
+    Object.keys(scenarioAccumulator).forEach((id) => {
+        const item = scenarioAccumulator[id];
+        const meanHits = item.totalHits / trialsCount;
+        const p = rawPValues[id];
+        const q = qValues[id];
+        scenariosStats[id] = {
+            id,
+            name: item.name,
+            meanHits: Number(meanHits.toFixed(2)),
+            expectedHits: Number(NULL_EXPECTED_HITS_5_90.toFixed(2)),
+            ge2Count: item.ge2,
+            ge2Rate: Number(((item.ge2 / trialsCount) * 100).toFixed(1)),
+            nullGe2Rate: Number((NULL_GE2_PROB_5_90 * 100).toFixed(2)),
+            totalHits: item.totalHits,
+            pValue: Number.isFinite(p) ? Number(p.toFixed(4)) : null,
+            qValue: Number.isFinite(q) ? Number(q.toFixed(4)) : null,
+        };
+    });
+
+    const meanBrier = brierSum / trialsCount;
+    const brierSkillPct = ((NULL_BRIER_5_90 - meanBrier) / NULL_BRIER_5_90) * 100;
+    const consensusMeanHits = consensusTotalHits / trialsCount;
+
+    onProgress?.(100, "Walk-Forward OOS Platinum terminé.");
+
+    return {
+        drawName,
+        trials: trialsCount,
+        scenariosStats,
+        consensusStats: {
+            meanHits: Number(consensusMeanHits.toFixed(2)),
+            expectedHits: Number(NULL_EXPECTED_HITS_5_90.toFixed(2)),
+            ge2Count: consensusGe2,
+            ge2Rate: Number(((consensusGe2 / trialsCount) * 100).toFixed(1)),
+            totalHits: consensusTotalHits,
+            liftRatio: Number((consensusMeanHits / NULL_EXPECTED_HITS_5_90).toFixed(2)),
+        },
+        portfolioUnionStats: {
+            ge2Count: portfolioGe2,
+            ge2Rate: Number(((portfolioGe2 / trialsCount) * 100).toFixed(1)),
+            avgDistinctCoverage: Number((coverageSum / trialsCount).toFixed(1)),
+        },
+        brierScore: Number(meanBrier.toFixed(5)),
+        nullBrierScore: Number(NULL_BRIER_5_90.toFixed(5)),
+        brierSkillPct: Number(brierSkillPct.toFixed(2)),
+        bestScenario,
+        details,
+    };
+}
+
+/**
+ * Auto-calibrateur OOS déterministe des hyperparamètres opérationnels Platinum.
+ * Évalue un ensemble structuré de profils continus sur les derniers tirages hors-échantillon
+ * sans aucune fuite temporelle, puis sélectionne la configuration maximisant le Brier Skill
+ * et la régularité combinée.
+ */
+export async function autoCalibratePlatinumOptions(params: {
+    drawName: string;
+    history: DrawResult[];
+    currentOptions: PlatinumUserOptions;
+    symbioticContext?: SymbioticContext | null;
+    runtimeOptions?: PlatinumRuntimeOptions;
+    folds?: number;
+    onProgress?: (progress: number, message: string) => void;
+}): Promise<PlatinumAutoCalibrationReport> {
+    const {
+        drawName,
+        history,
+        currentOptions,
+        symbioticContext,
+        runtimeOptions,
+        folds = 6,
+        onProgress,
+    } = params;
+
+    const cleanHistory = purifyHistoryForDraw(drawName, history);
+    if (cleanHistory.length < 16) {
+        throw new Error("Dataset insuffisant pour l'auto-calibration OOS (min. 16 tirages requis).");
+    }
+
+    const foldsEvaluated = Math.max(3, Math.min(folds, cleanHistory.length - 10));
+
+    const presets: Array<{ label: string; options: PlatinumUserOptions }> = [
+        { label: "Actuel", options: { ...currentOptions } },
+        { label: "Canonique Équilibré", options: { ...DEFAULT_PLATINUM_OPTIONS } },
+        {
+            label: "Débruitage Shannon",
+            options: { regimePivot: 0.78, forensicGain: 1.0, phaseFrequency: 1.1, shannonEntropyFilter: true },
+        },
+        {
+            label: "Dispersion Orbitale Haute",
+            options: { regimePivot: 0.82, forensicGain: 1.2, phaseFrequency: 1.5, shannonEntropyFilter: false },
+        },
+        {
+            label: "Autopsie Renforcée",
+            options: { regimePivot: 0.76, forensicGain: 1.8, phaseFrequency: 1.2, shannonEntropyFilter: true },
+        },
+        {
+            label: "Conservateur Pivot Bas",
+            options: { regimePivot: 0.70, forensicGain: 0.6, phaseFrequency: 0.8, shannonEntropyFilter: false },
+        },
+    ];
+
+    // Dédupliquer les configurations strictement identiques
+    const uniquePresets: Array<{ label: string; options: PlatinumUserOptions }> = [];
+    const seenKeys = new Set<string>();
+    for (const p of presets) {
+        const key = `${p.options.regimePivot.toFixed(2)}_${p.options.forensicGain.toFixed(1)}_${p.options.phaseFrequency.toFixed(1)}_${p.options.shannonEntropyFilter}`;
+        if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            uniquePresets.push(p);
+        }
+    }
+
+    const candidates: PlatinumCalibrationCandidateResult[] = [];
+
+    for (let idx = 0; idx < uniquePresets.length; idx++) {
+        const preset = uniquePresets[idx];
+        const evaluation = await evaluatePlatinumWalkForward({
+            drawName,
+            history: cleanHistory,
+            userOptions: preset.options,
+            symbioticContext,
+            runtimeOptions,
+            steps: foldsEvaluated,
+            onProgress: (p, msg) => {
+                const totalPct = Math.round(((idx + p / 100) / uniquePresets.length) * 100);
+                onProgress?.(totalPct, `Auto-calibration [${preset.label}] : ${msg}`);
+            },
+        });
+
+        const objectiveScore =
+            evaluation.brierSkillPct * 1.5 +
+            (evaluation.consensusStats.meanHits - NULL_EXPECTED_HITS_5_90) * 12.0 +
+            evaluation.portfolioUnionStats.ge2Rate * 0.08;
+
+        candidates.push({
+            label: preset.label,
+            options: preset.options,
+            brierScore: evaluation.brierScore,
+            brierSkillPct: evaluation.brierSkillPct,
+            consensusMeanHits: evaluation.consensusStats.meanHits,
+            portfolioGe2Rate: evaluation.portfolioUnionStats.ge2Rate,
+            objectiveScore: Number(objectiveScore.toFixed(3)),
+        });
+    }
+
+    const baselineScore = candidates[0]?.objectiveScore ?? 0;
+    const sorted = [...candidates].sort((a, b) => b.objectiveScore - a.objectiveScore);
+    const bestCandidate = sorted[0];
+
+    onProgress?.(100, "Auto-calibration OOS Platinum terminée.");
+
+    return {
+        drawName,
+        foldsEvaluated,
+        baselineScore,
+        bestCandidate,
+        candidates: sorted,
+        improvedVsBaseline: bestCandidate.objectiveScore > baselineScore + 1e-6,
+    };
 }

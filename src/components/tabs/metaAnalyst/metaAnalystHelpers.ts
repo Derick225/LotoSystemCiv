@@ -1,13 +1,12 @@
 import { HYPERGEOMETRIC_5_90 } from "../../../services/backtest/framework";
 import { LOTTERY_CONSTANTS } from "../../../services/lotteryService";
+import type { PlatinumWalkForwardEvaluation } from "../../../services/metaAnalystService";
 
 // Encodage visuel continu d'une métrique 0-100 : teinte ambre (45°) → émeraude (160°).
-// Interpolation purement graphique, aucun seuil de décision.
 export const metricHue = (value: number): string =>
   `hsl(${45 + Math.max(0, Math.min(100, value)) * 1.15} 85% 55%)`;
 
-// Teinte barycentrique du régime : mélange RGB pondéré par les probabilités mesurées
-// (émeraude = stable, ambre = transition, rose = chaotique).
+// Teinte barycentrique du régime : mélange RGB pondéré par les probabilités mesurées.
 export const regimeTint = (
   p?: { stable: number; transition: number; chaotic: number }
 ): string => {
@@ -32,6 +31,7 @@ export const NEUTRAL_FDR_TOLERANCE =
   LOTTERY_CONSTANTS.NUMBERS_PER_DRAW / LOTTERY_CONSTANTS.TOTAL_NUMBERS;
 
 export interface ScenarioBacktestStat {
+  id?: string;
   name: string;
   meanHits: number;
   expectedHits: number;
@@ -43,16 +43,7 @@ export interface ScenarioBacktestStat {
   qValue: number | null;
 }
 
-export interface BacktestResultsState {
-  trials: number;
-  scenariosStats: Record<string, ScenarioBacktestStat>;
-  details: Array<{
-    drawDate: string;
-    actualWinners: number[];
-    scenarioHits: Record<string, number>;
-  }>;
-  bestScenario: string;
-}
+export type BacktestResultsState = PlatinumWalkForwardEvaluation;
 
 export interface BacktestVerdictSummary {
   testedCount: number;

@@ -894,6 +894,32 @@ export interface DecisionNode {
 
 // --- HYPER-CONVERGENCE TYPES ---
 
+export interface ScenarioStructuralMetrics {
+  sum: number;
+  evenCount: number;
+  oddCount: number;
+  amplitude: number;
+  consecutives: number;
+  avgGap: number;
+  top10OverlapCount: number;
+}
+
+export interface ScenarioOverlapMatrix {
+  ids: string[];
+  names: string[];
+  colors: string[];
+  /** Matrice K×K d'indice Jaccard en pourcentage [0..100] */
+  jaccardPct: number[][];
+  /** Matrice K×K du nombre exact de boules partagées [0..5] */
+  sharedCounts: number[][];
+}
+
+export interface ConsensusTopBall {
+  number: number;
+  score: number;
+  inScenarios: string[];
+}
+
 export interface PlatinumResult {
   id: string;
   drawName: string;
@@ -903,6 +929,8 @@ export interface PlatinumResult {
   // Core Data
   consensusVector: number[]; // Tableau de 90 scores (0-100)
   scenarios: PlatinumScenario[];
+  consensusTop10?: ConsensusTopBall[];
+  scenarioOverlapMatrix?: ScenarioOverlapMatrix;
 
   // Metrics
   coherence: number; // 0-100 (Entropie inversée)
@@ -912,6 +940,13 @@ export interface PlatinumResult {
     stable: number;
     transition: number;
     chaotic: number;
+  };
+  appliedOptions?: PlatinumUserOptions & {
+    temporalDepth: number;
+    useSpatioTemporalHawkes: boolean;
+    isForensicOptimized: boolean;
+    adversarialMode: boolean;
+    forcedOutsiderCount: number | null;
   };
   /**
    * Scores mesurés par canal (sigmoïde du z-score, échelle 0-100) pour chaque numéro 1..90 ;
@@ -946,6 +981,7 @@ export interface PlatinumScenario {
   regimeFit?: number;
   portfolioDiversityPct?: number;
   strategyLiftHint?: string;
+  structuralMetrics?: ScenarioStructuralMetrics;
   genomicProfile?: {
     focus: string;
     mrrBoost?: number;

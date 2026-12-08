@@ -1,6 +1,14 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { computeMarkowitzKellyPortfolio, RESPONSIBLE_GAMING_NOTICE } from '../src/services/prediction/markowitzKellyPortfolioService';
-import { performPlatinumAudit, generatePlatinumPredictionCore } from '../src/services/metaAnalystService';
+import {
+  performPlatinumAudit,
+  generatePlatinumPredictionCore,
+  evaluatePlatinumWalkForward,
+  autoCalibratePlatinumOptions,
+  DEFAULT_PLATINUM_OPTIONS,
+  savePlatinumCalibration,
+  loadPlatinumCalibration,
+} from '../src/services/metaAnalystService';
 import { useNexusStore } from '../src/store/useNexusStore';
 import { runDeterministicInertiaBacktest, DEFAULT_INERTIA_CALIBRATION } from '../src/services/prediction/systemInertiaEngine';
 import { PlatinumScenario, DrawResult, Prediction } from '../src/types';
@@ -236,5 +244,112 @@ describe('Audit des 5 Sous-Onglets de l\'Oracle — Validation sur Bruit i.i.d.'
       }
     });
 
+  });
+
+  describe('4. Platinum Multi-Scénarios — Structure, Matrice 6×6, Walk-Forward OOS & Auto-Calibration', () => {
+    it('fournit consensusTop10, scenarioOverlapMatrix symétrique 6×6, structuralMetrics et appliedOptions', async () => {
+      const dummyHistory = generateIidHistory(22, 98765);
+      const res = await generatePlatinumPredictionCore(
+        'NATIONAL',
+        dummyHistory,
+        undefined,
+        { regimePivot: 0.82, forensicGain: 1.2, phaseFrequency: 1.3, shannonEntropyFilter: true },
+        null,
+        undefined,
+        undefined,
+        20,
+        true,
+        [],
+        undefined,
+        false,
+        true,
+        1
+      );
+
+      expect(res.consensusTop10?.length).toBe(10);
+      expect(res.appliedOptions).toEqual({
+        regimePivot: 0.82,
+        forensicGain: 1.2,
+        phaseFrequency: 1.3,
+        shannonEntropyFilter: true,
+        temporalDepth: 20,
+        useSpatioTemporalHawkes: true,
+        isForensicOptimized: false,
+        adversarialMode: true,
+        forcedOutsiderCount: 1,
+      });
+
+      const mat = res.scenarioOverlapMatrix!;
+      expect(mat.ids.length).toBe(6);
+      for (let i = 0; i < 6; i++) {
+        expect(mat.sharedCounts[i][i]).toBe(5);
+        expect(mat.jaccardPct[i][i]).toBe(100);
+        for (let j = 0; j < 6; j++) {
+          expect(mat.sharedCounts[i][j]).toBe(mat.sharedCounts[j][i]);
+          expect(mat.jaccardPct[i][j]).toBe(mat.jaccardPct[j][i]);
+        }
+      }
+
+      res.scenarios.forEach((s) => {
+        expect(s.structuralMetrics).toBeDefined();
+        expect(s.structuralMetrics!.evenCount + s.structuralMetrics!.oddCount).toBe(5);
+        expect(s.structuralMetrics!.sum).toBe(s.numbers.reduce((a, b) => a + b, 0));
+      });
+    });
+
+    it('evaluatePlatinumWalkForward garantit zéro fuite temporelle et calcule un score Brier borné', async () => {
+      const baseHistory = generateIidHistory(24, 54321);
+      const eval1 = await evaluatePlatinumWalkForward({
+        drawName: 'NATIONAL',
+        history: baseHistory,
+        userOptions: DEFAULT_PLATINUM_OPTIONS,
+        steps: 4,
+      });
+      const eval2 = await evaluatePlatinumWalkForward({
+        drawName: 'NATIONAL',
+        history: baseHistory,
+        userOptions: DEFAULT_PLATINUM_OPTIONS,
+        steps: 4,
+      });
+
+      // Déterminisme strict
+      expect(eval1.brierScore).toBe(eval2.brierScore);
+      expect(eval1.details).toEqual(eval2.details);
+      expect(eval1.trials).toBe(4);
+      expect(eval1.brierScore).toBeGreaterThan(0);
+      expect(eval1.brierScore).toBeLessThan(1);
+
+      // Perturbation stricte du tirage le plus récent t=0 : ne doit PAS fuir dans les pas 1..3
+      const perturbed = baseHistory.map((d, idx) =>
+        idx === 0 ? { ...d, gagnants: [1, 2, 3, 4, 5] } : d
+      );
+      const evalPerturbed = await evaluatePlatinumWalkForward({
+        drawName: 'NATIONAL',
+        history: perturbed,
+        userOptions: DEFAULT_PLATINUM_OPTIONS,
+        steps: 4,
+      });
+      expect(evalPerturbed.details.slice(0, 3)).toEqual(eval1.details.slice(0, 3));
+    });
+
+    it('autoCalibratePlatinumOptions classe les profils OOS de manière déterministe', async () => {
+      const history = generateIidHistory(22, 19283);
+      const report = await autoCalibratePlatinumOptions({
+        drawName: 'NATIONAL',
+        history,
+        currentOptions: DEFAULT_PLATINUM_OPTIONS,
+        folds: 3,
+      });
+
+      expect(report.foldsEvaluated).toBe(3);
+      expect(report.candidates.length).toBeGreaterThanOrEqual(4);
+      expect(report.bestCandidate.objectiveScore).toBeGreaterThanOrEqual(
+        report.candidates[report.candidates.length - 1].objectiveScore
+      );
+
+      savePlatinumCalibration('NATIONAL', report.bestCandidate.options);
+      const reloaded = loadPlatinumCalibration('NATIONAL');
+      expect(reloaded).toEqual(report.bestCandidate.options);
+    });
   });
 });

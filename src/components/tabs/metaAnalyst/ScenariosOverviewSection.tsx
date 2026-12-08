@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useMemo } from "react";
 import {
   Activity,
   AlertCircle,
@@ -10,6 +10,7 @@ import {
   Share2,
   ShieldCheck,
   Zap,
+  Target,
 } from "lucide-react";
 import {
   Bar,
@@ -19,11 +20,12 @@ import {
   ResponsiveContainer,
   Tooltip,
 } from "recharts";
-import { AnimatePresence, motion } from "framer-motion";
 import type { PlatinumResult, PlatinumScenario } from "../../../types";
 import { PlatinumStochasticModelCard } from "../../analysis/PlatinumStochasticModelCard";
 import { TicketXRay } from "../../TicketXRay";
+import { NumberBall } from "../../NumberBall";
 import { ScenarioCard } from "./ScenarioCard";
+import { ScenarioOrthogonalityMatrix } from "./ScenarioOrthogonalityMatrix";
 import { metricHue, regimeTint } from "./metaAnalystHelpers";
 
 interface ScenariosOverviewSectionProps {
@@ -44,6 +46,8 @@ interface ScenariosOverviewSectionProps {
   activeStoreScenarioName?: string | null;
   onExportScenario: (scenario: PlatinumScenario) => void;
   onSwitchToGenome: () => void;
+  onMorphPair?: (sourceId: string, targetId: string) => void;
+  onInspectBall?: (ball: number) => void;
 }
 
 export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> = ({
@@ -64,161 +68,229 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
   activeStoreScenarioName,
   onExportScenario,
   onSwitchToGenome,
+  onMorphPair,
+  onInspectBall,
 }) => {
+  const markowitzById = useMemo(() => {
+    const map = new Map<string, number>();
+    result?.markowitzPortfolio?.allocations.forEach((a) => {
+      map.set(a.id, a.markowitzWeight * 100);
+    });
+    return map;
+  }, [result]);
+
+  const top10Anchors = useMemo(() => {
+    if (result?.consensusTop10 && result.consensusTop10.length > 0) {
+      return result.consensusTop10;
+    }
+    if (!result) return [];
+    const entries = Array.from({ length: 90 }, (_, idx) => {
+      const n = idx + 1;
+      return {
+        number: n,
+        score: Math.round(result.consensusVector[n] ?? 0),
+        inScenarios: result.scenarios
+          .filter((s) => s.numbers.includes(n))
+          .map((s) => s.id),
+      };
+    });
+    entries.sort((a, b) => b.score - a.score || a.number - b.number);
+    return entries.slice(0, 10);
+  }, [result]);
+
+  const distinctCoveredCount = useMemo(() => {
+    if (!result) return 0;
+    return new Set(result.scenarios.flatMap((s) => s.numbers)).size;
+  }, [result]);
+
   return (
     <>
       {!result && !isInferring && (
-        <div className="flex flex-col items-center justify-center min-h-[480px] p-8 text-center bg-slate-900/50 rounded-3xl border border-white/5">
-          <div className="p-6 bg-slate-900 rounded-full shadow-2xl mb-8 border border-white/5">
-            <Layers size={64} className="text-indigo-400" />
+        <div className="flex flex-col items-center justify-center min-h-[420px] p-8 text-center bg-slate-950 rounded-xl border border-slate-800">
+          <div className="p-5 bg-slate-900 rounded-xl mb-6 border border-slate-800">
+            <Layers size={48} className="text-indigo-400" />
           </div>
-          <h2 className="text-3xl md:text-5xl font-black text-white tracking-tighter mb-4">
-            Nexus <span className="text-indigo-500">Platinum</span>
+          <h2 className="text-2xl md:text-3xl font-bold text-white tracking-tight mb-3">
+            Synthèse Multi-Scénarios Platinum
           </h2>
-          <p className="text-slate-400 max-w-md text-sm font-medium leading-relaxed mb-6">
-            Activez le moteur de fusion tensorielle pour générer un spectre de probabilité
-            unifié à partir de tous les modèles disponibles.
+          <p className="text-slate-400 max-w-md text-sm leading-relaxed mb-5">
+            Activez le moteur de fusion tensorielle pour générer un spectre
+            unifié sur 90 boules et 6 scénarios stratégiques calibrés pour{" "}
+            <strong className="text-slate-200">{drawName}</strong>.
           </p>
-          <p className="text-slate-500 max-w-md text-xs leading-relaxed mb-8">
-            Astuce : Vous pouvez explorer l'analyse des gènes algorithmiques
-            dès maintenant dans l'onglet{" "}
+          <p className="text-slate-500 max-w-md text-xs leading-relaxed mb-6">
+            Vous pouvez également inspecter la séquence génomique dès
+            maintenant dans{" "}
             <button
               onClick={onSwitchToGenome}
-              className="text-violet-400 font-bold underline hover:text-violet-300"
+              className="text-cyan-400 font-semibold underline hover:text-cyan-300 cursor-pointer"
             >
               ADN algorithmique
             </button>
-            , sans attendre l'inférence.
+            .
           </p>
           <button
             onClick={onRunAnalysis}
-            className="px-10 py-5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-xs uppercase tracking-[0.2em] shadow-xl shadow-indigo-600/20 transition-all active:scale-95 flex items-center gap-3 group"
+            className="px-7 py-3.5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-lg font-semibold text-xs uppercase tracking-wider transition-colors flex items-center gap-2 cursor-pointer"
           >
-            <Zap
-              size={18}
-              className="group-hover:text-yellow-300 transition-colors"
-            />{" "}
-            Initialiser le Système
+            <Zap size={15} />
+            <span>Initialiser l'Inférence Platinum</span>
           </button>
         </div>
       )}
 
       {result && (
         <div className="space-y-6">
-          {/* MISSION CONTROL HEADER */}
-          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-            <div className="bg-slate-900 p-4 rounded-3xl border border-white/5 flex flex-col justify-between">
-              <span className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center justify-between">
-                <span>Cohérence</span>
+          {/* 1. RUBAN DE TÉLÉMÉTRIE PRINCIPAL */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
+            <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
+              <span className="text-xs font-medium text-slate-400 flex items-center justify-between">
+                <span>Cohérence Globale</span>
                 <ShieldCheck size={14} className="text-emerald-400" />
               </span>
-              <div className="mt-2 text-2xl font-black text-white flex items-center gap-2">
-                {result.coherence}
-                <Activity size={16} style={{ color: metricHue(result.coherence) }} />
+              <div className="mt-2 text-2xl font-mono tabular-nums font-bold text-white flex items-center gap-2">
+                <span>{result.coherence}</span>
+                <span className="text-xs font-normal text-slate-400">/ 100</span>
+                <Activity
+                  size={15}
+                  style={{ color: metricHue(result.coherence) }}
+                />
               </div>
-              <span className="text-[9px] font-mono text-slate-500 mt-1">
+              <span className="text-xs font-mono tabular-nums text-slate-400 mt-1">
                 {typeof result.entropy === "number"
-                  ? `H = ${result.entropy.toFixed(3)} bit/sym`
+                  ? `Entropie H = ${result.entropy.toFixed(4)} bit`
                   : "H = n/d"}
               </span>
             </div>
 
-            <div className="bg-slate-900 p-4 rounded-3xl border border-white/5 flex flex-col justify-between">
-              <span className="text-xs font-black text-slate-500 uppercase tracking-widest flex items-center justify-between">
-                <span>Régime</span>
-                <span className="text-[9px] font-mono text-slate-400">
+            <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
+              <span className="text-xs font-medium text-slate-400 flex items-center justify-between">
+                <span>Régime Kalman EKF</span>
+                <span className="text-xs font-mono tabular-nums text-slate-400">
                   {typeof result.regimeProbabilities?.stable === "number"
-                    ? `${result.regimeProbabilities.stable}% S`
+                    ? `S ${result.regimeProbabilities.stable}%`
                     : "n/d"}
                 </span>
               </span>
               <div
-                className="mt-2 text-xl font-black uppercase"
+                className="mt-2 text-xl font-bold uppercase font-mono"
                 style={{ color: regimeTint(result.regimeProbabilities) }}
               >
                 {result.regime}
               </div>
               {result.regimeProbabilities && (
-                <div className="w-full bg-slate-800 h-1.5 rounded-full overflow-hidden flex mt-2">
+                <div className="w-full bg-slate-800 h-1.5 rounded-sm overflow-hidden flex mt-2">
                   <div
                     className="bg-emerald-500 h-full"
                     style={{ width: `${result.regimeProbabilities.stable}%` }}
-                    title={`Stable: ${result.regimeProbabilities.stable}%`}
+                    title={`Stable : ${result.regimeProbabilities.stable}%`}
                   />
                   <div
                     className="bg-amber-500 h-full"
-                    style={{ width: `${result.regimeProbabilities.transition}%` }}
-                    title={`Transition: ${result.regimeProbabilities.transition}%`}
+                    style={{
+                      width: `${result.regimeProbabilities.transition}%`,
+                    }}
+                    title={`Transition : ${result.regimeProbabilities.transition}%`}
                   />
                   <div
                     className="bg-rose-500 h-full"
                     style={{ width: `${result.regimeProbabilities.chaotic}%` }}
-                    title={`Chaotique: ${result.regimeProbabilities.chaotic}%`}
+                    title={`Chaotique : ${result.regimeProbabilities.chaotic}%`}
                   />
                 </div>
               )}
             </div>
 
+            <div className="bg-slate-950 p-4 rounded-xl border border-slate-800 flex flex-col justify-between">
+              <span className="text-xs font-medium text-slate-400 flex items-center justify-between">
+                <span>Couverture Portefeuille</span>
+                <Target size={14} className="text-cyan-400" />
+              </span>
+              <div className="mt-2 text-2xl font-mono tabular-nums font-bold text-cyan-300">
+                {distinctCoveredCount}
+                <span className="text-xs font-normal text-slate-400 ml-1">
+                  / 90 boules
+                </span>
+              </div>
+              <span className="text-xs font-mono text-slate-400 mt-1 truncate">
+                {activeStoreScenarioName
+                  ? `● Actif : ${activeStoreScenarioName}`
+                  : "○ Aucune sélection promue"}
+              </span>
+            </div>
+
             <button
               onClick={onRunAnalysis}
-              className="bg-indigo-600 hover:bg-indigo-500 rounded-3xl p-4 flex flex-col items-center justify-center text-white transition-colors group shadow-lg shadow-indigo-600/20 active:scale-95"
+              className="bg-indigo-600 hover:bg-indigo-500 rounded-xl p-4 flex flex-col items-center justify-center text-white transition-colors group cursor-pointer"
             >
               <RefreshCw
-                size={20}
-                className="mb-1 group-hover:rotate-180 transition-transform duration-300"
+                size={18}
+                className="mb-1.5 group-hover:rotate-180 transition-transform duration-300"
               />
-              <span className="text-xs font-black uppercase tracking-widest">
+              <span className="text-xs font-bold uppercase tracking-wider">
                 Re-Scan Déterministe
               </span>
+              {result.appliedOptions && (
+                <span className="text-[11px] font-mono text-indigo-100/80 mt-0.5 tabular-nums">
+                  N = {result.appliedOptions.temporalDepth} · φ ={" "}
+                  {result.appliedOptions.phaseFrequency.toFixed(1)}
+                </span>
+              )}
             </button>
           </div>
 
-          {/* HYPER-SPECTRUM CHART */}
-          <div className="bg-slate-900/40 backdrop-blur-xl p-8 md:p-10 rounded-[2rem] border border-slate-850 shadow-2xl relative overflow-hidden group">
-            <div className="flex justify-between items-center mb-8 px-2">
+          {/* 2. HYPER-SPECTRE HARMONIQUE + TOP-10 CONSENSUS ANCHORS */}
+          <div className="bg-slate-950 p-5 sm:p-6 rounded-xl border border-slate-800 space-y-5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-[10px] font-black text-indigo-400 uppercase tracking-[0.2em] mb-2 flex items-center gap-2">
-                  <BarChart3 className="text-indigo-400" size={12} /> Densité Relative
-                  (100 = numéro le mieux classé)
-                </h3>
-                <span className="text-2xl sm:text-3xl font-black text-white tracking-tighter">
-                  Hyper-Spectre Harmonique
-                </span>
+                <div className="text-xs font-semibold text-indigo-400 flex items-center gap-1.5">
+                  <BarChart3 size={14} />
+                  <span>
+                    Hyper-Spectre Harmonique (Densité Relative 1–90)
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Les barres colorées indiquent les 5 boules du scénario
+                  sélectionné ({selectedScenario?.name || "Alpha"}).
+                </p>
               </div>
               {hoveredIndex !== null && (
-                <div className="flex items-center gap-2.5 bg-indigo-500/10 px-4 py-1.5 rounded-full border border-indigo-500/20 shadow-inner animate-fade-in">
-                  <span className="text-[10px] font-bold text-indigo-300 uppercase tracking-wider">
-                    Numéro {hoveredIndex}
-                  </span>
-                  <span
-                    className="text-sm font-black"
-                    style={{ color: metricHue(spectrumData[hoveredIndex - 1]?.v ?? 0) }}
+                <div className="text-xs font-mono tabular-nums text-slate-200 bg-slate-900 border border-slate-800 px-3 py-1.5 rounded-lg">
+                  Boule {hoveredIndex} · Densité{" "}
+                  <strong
+                    style={{
+                      color: metricHue(
+                        spectrumData[hoveredIndex - 1]?.v ?? 0
+                      ),
+                    }}
                   >
-                    {spectrumData[hoveredIndex - 1]?.v ?? "n/d"}
-                  </span>
+                    {spectrumData[hoveredIndex - 1]?.v ?? "n/d"} / 100
+                  </strong>
                 </div>
               )}
             </div>
 
-            <div className="h-64 w-full">
+            <div className="h-56 w-full">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart
                   data={spectrumData}
                   onMouseMove={(e) => {
-                    if (e.activeTooltipIndex !== undefined) {
+                    if (typeof e.activeTooltipIndex === "number") {
                       onSetHoveredIndex(e.activeTooltipIndex + 1);
                     }
                   }}
                   onMouseLeave={() => onSetHoveredIndex(null)}
                 >
-                  <defs>
-                    <linearGradient id="spectrumBar" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#818cf8" />
-                      <stop offset="100%" stopColor="#4f46e5" stopOpacity={0.4} />
-                    </linearGradient>
-                  </defs>
-                  <Tooltip />
-                  <Bar dataKey="v" radius={[2, 2, 0, 0]} animationDuration={1500}>
+                  <Tooltip
+                    formatter={(val: number) => [`${val} / 100`, "Densité"]}
+                    labelFormatter={(label) => `Boule ${Number(label) + 1}`}
+                    contentStyle={{
+                      backgroundColor: "#0f172a",
+                      borderColor: "#334155",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <Bar dataKey="v" radius={[2, 2, 0, 0]} animationDuration={600}>
                     {spectrumData.map((entry, index) => (
                       <Cell
                         key={`cell-${index}`}
@@ -228,7 +300,6 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                             : "#818cf8"
                         }
                         fillOpacity={0.25 + 0.75 * (entry.v / spectrumMax)}
-                        className="transition-all duration-300"
                       />
                     ))}
                   </Bar>
@@ -237,9 +308,9 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                     stroke="#475569"
                     strokeDasharray="3 3"
                     label={{
-                      value: `moyenne ${spectrumMean.toFixed(1)}`,
+                      value: `moy. ${spectrumMean.toFixed(1)}`,
                       position: "insideTopRight",
-                      fill: "#64748b",
+                      fill: "#94a3b8",
                       fontSize: 10,
                     }}
                   />
@@ -247,7 +318,7 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
               </ResponsiveContainer>
             </div>
 
-            <div className="flex justify-between text-xs font-mono text-slate-600 px-1 mt-2">
+            <div className="flex justify-between text-[11px] font-mono tabular-nums text-slate-500 px-1">
               <span>1</span>
               <span>10</span>
               <span>20</span>
@@ -259,9 +330,55 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
               <span>80</span>
               <span>90</span>
             </div>
+
+            {/* Top-10 Consensus Anchors */}
+            {top10Anchors.length > 0 && (
+              <div className="pt-4 border-t border-slate-800 space-y-2.5">
+                <div className="flex items-center justify-between text-xs text-slate-400">
+                  <span className="font-semibold text-slate-300">
+                    Top-10 Consensus Vectoriel &amp; Présence Multi-Scénarios
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500">
+                    Cliquez une boule pour inspecter sa signature
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-5 lg:grid-cols-10 gap-2">
+                  {top10Anchors.map((item) => {
+                    const inSelected = selectedScenario?.numbers.includes(
+                      item.number
+                    );
+                    return (
+                      <button
+                        type="button"
+                        key={item.number}
+                        onClick={() => onInspectBall?.(item.number)}
+                        className={`p-2 rounded-lg border text-center transition-colors cursor-pointer flex flex-col items-center gap-1 ${
+                          inSelected
+                            ? "bg-slate-900 border-indigo-400/70"
+                            : "bg-slate-900/50 border-slate-800 hover:border-slate-700"
+                        }`}
+                        title={`Boule ${item.number} · Score ${item.score}/100 · Présente dans ${item.inScenarios.length} scénario(s)`}
+                      >
+                        <NumberBall
+                          number={item.number}
+                          size="xs"
+                          isAttractor={inSelected}
+                        />
+                        <span className="text-[11px] font-mono tabular-nums text-slate-200 font-bold">
+                          {item.score}
+                        </span>
+                        <span className="text-[10px] font-mono tabular-nums text-cyan-400">
+                          {item.inScenarios.length}/6 sc.
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
-          {/* STOCHASTIC MODELS */}
+          {/* 3. MODÈLES STOCHASTIQUES (MARKOWITZ / HAWKES 2D / KALMAN EKF) */}
           <PlatinumStochasticModelCard
             markowitz={result.markowitzPortfolio}
             kalman={result.kalmanRegimeState}
@@ -270,35 +387,29 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
             onSelectScenarioId={onSelectScenario}
           />
 
-          {/* SCENARIOS SECTION */}
-          <div className="space-y-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <Radio className="text-indigo-400" size={22} />
+          {/* 4. LES 6 SCÉNARIOS STRATÉGIQUES */}
+          <div className="space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
+                <Radio className="text-indigo-400" size={18} />
                 <div>
-                  <h3 className="text-base font-black text-white uppercase tracking-wider">
+                  <h3 className="text-sm font-bold text-white uppercase tracking-wider">
                     6 Scénarios Stratégiques Platinum
                   </h3>
                   <p className="text-xs text-slate-400">
-                    Vecteurs d'inférence pondérés pour le tirage {drawName}. Sélectionnez
-                    un scénario pour rayon-X ou morphing.
+                    Combinaisons optimisées sur le profil spectral et structurel
+                    pour {drawName}.
                   </p>
                 </div>
               </div>
-              <div className="text-right font-mono text-[11px] text-slate-300 bg-slate-900/70 border border-slate-800 rounded-xl px-3 py-1.5 shrink-0">
-                Couverture portefeuille :{" "}
-                <strong className="text-cyan-300">
-                  {new Set(result.scenarios.flatMap((s) => s.numbers)).size}/90
-                </strong>{" "}
-                boules distinctes
-              </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 items-stretch">
               {result.scenarios.map((scenario) => (
                 <ScenarioCard
                   key={scenario.id}
                   scenario={scenario}
+                  markowitzWeightPct={markowitzById.get(scenario.id)}
                   isSelected={selectedScenarioId === scenario.id}
                   isActiveInStore={Boolean(
                     activeStoreScenarioName &&
@@ -307,65 +418,80 @@ export const ScenariosOverviewSection: React.FC<ScenariosOverviewSectionProps> =
                   onClick={() => onSelectScenario(scenario.id)}
                   onSave={() => onSaveScenario(scenario)}
                   onActivate={
-                    onActivateScenario ? () => onActivateScenario(scenario) : undefined
+                    onActivateScenario
+                      ? () => onActivateScenario(scenario)
+                      : undefined
+                  }
+                  onSendToMorph={
+                    onMorphPair
+                      ? () => {
+                          const alt =
+                            result.scenarios.find(
+                              (other) => other.id !== scenario.id
+                            ) || scenario;
+                          onMorphPair(scenario.id, alt.id);
+                        }
+                      : undefined
                   }
                 />
               ))}
             </div>
           </div>
 
-          {/* DEEP INSPECTION */}
-          <AnimatePresence>
-            {selectedScenario && (
-              <motion.div
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: "auto" }}
-                exit={{ opacity: 0, height: 0 }}
-                className="overflow-hidden"
-              >
-                <div
-                  id={`scenario-xray-${selectedScenario.id}`}
-                  className="bg-white dark:bg-slate-900 rounded-[2rem] p-8 md:p-10 border border-slate-200/60 dark:border-slate-800 shadow-xl shadow-slate-200/20 dark:shadow-none relative"
-                >
-                  <div className="flex items-center justify-between mb-6">
-                    <div className="flex items-center gap-3">
-                      <Fingerprint className="text-slate-400" size={20} />
-                      <h4 className="text-sm font-black text-slate-800 dark:text-white uppercase tracking-widest">
-                        Rayon-X : {selectedScenario.name}
-                      </h4>
-                    </div>
-                    <button
-                      onClick={() => onExportScenario(selectedScenario)}
-                      data-html2canvas-ignore
-                      className="px-4 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-700 dark:hover:bg-slate-600 text-slate-600 dark:text-slate-300 rounded-xl font-black text-[10px] uppercase tracking-widest flex items-center gap-2 transition-colors"
-                    >
-                      <Share2 size={14} /> Exporter
-                    </button>
-                  </div>
+          {/* 5. MATRICE D'ORTHOGONALITÉ 6×6 */}
+          <ScenarioOrthogonalityMatrix
+            scenarios={result.scenarios}
+            overlapMatrix={result.scenarioOverlapMatrix}
+            selectedScenarioId={selectedScenarioId}
+            onSelectScenario={onSelectScenario}
+            onMorphPair={onMorphPair}
+          />
 
-                  <TicketXRay
-                    numbers={selectedScenario.numbers}
-                    score={selectedScenario.relativeIndex}
-                    showTitle={false}
-                  />
-
-                  <div className="mt-6 flex items-start gap-3 p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
-                    <AlertCircle
-                      size={16}
-                      className="text-indigo-500 shrink-0 mt-0.5"
-                    />
-                    <p className="text-[10px] text-slate-500 font-medium leading-relaxed">
-                      Ce scénario est optimisé pour un régime{" "}
-                      <strong>{result.regime}</strong>. Indice de cohérence globale :{" "}
-                      <strong>{result.coherence}</strong> / 100 (entropie inverse du
-                      vecteur de consensus). Un tirage équitable reste équiprobable quel
-                      que soit le scénario.
-                    </p>
-                  </div>
+          {/* 6. RAYON-X APPROFONDI DU SCÉNARIO SÉLECTIONNÉ */}
+          {selectedScenario && (
+            <div
+              id={`scenario-xray-${selectedScenario.id}`}
+              className="bg-slate-950 rounded-xl p-5 sm:p-6 border border-slate-800 space-y-5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <Fingerprint className="text-indigo-400" size={18} />
+                  <h4 className="text-sm font-bold text-white uppercase tracking-wider">
+                    Rayon-X : {selectedScenario.name}
+                  </h4>
                 </div>
-              </motion.div>
-            )}
-          </AnimatePresence>
+                <button
+                  onClick={() => onExportScenario(selectedScenario)}
+                  data-html2canvas-ignore
+                  className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 rounded-lg font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <Share2 size={13} />
+                  <span>Exporter PNG</span>
+                </button>
+              </div>
+
+              <TicketXRay
+                numbers={selectedScenario.numbers}
+                score={selectedScenario.relativeIndex}
+                showTitle={false}
+              />
+
+              <div className="flex items-start gap-2.5 p-3.5 bg-slate-900/70 rounded-lg border border-slate-800 text-xs text-slate-400">
+                <AlertCircle
+                  size={15}
+                  className="text-indigo-400 shrink-0 mt-0.5"
+                />
+                <p className="leading-relaxed">
+                  Scénario optimisé pour un régime{" "}
+                  <strong className="text-slate-200">{result.regime}</strong> ·
+                  Cohérence{" "}
+                  <strong className="text-slate-200">{result.coherence}/100</strong>{" "}
+                  · Un tirage équitable 5/90 demeure équiprobable quel que soit
+                  l'algorithme.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </>
