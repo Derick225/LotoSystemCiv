@@ -27,8 +27,18 @@ import { DRAW_EXCEPTIONS_UPDATED_EVENT } from "../../services/drawScheduleExcept
 import type { Prediction, PredictionHistoryItem, AlgoWeights } from "../../types";
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS } from "../../shared/prediction.types";
 import { getAlgoWeights, adjustWeightsForRegime, normalizeWeights } from "../../services/prediction/weightsManager";
-import { ExportService } from "../../services/exportService";
+import { ExportService, generateUnifiedForensicScenarioPDF } from "../../services/exportService";
 import type { NeuralPredictionPdfPayload } from "../../services/export/pdf";
+import {
+  evaluateIaNeuroVectorWalkForwardOos,
+  type DomainWalkForwardOosComparison,
+} from "../../services/backtest/moduleOosValidators";
+import {
+  buildUnifiedForensicFromSimulationScenario,
+  createSimulationScenarioRecord,
+  saveSimulationScenario,
+  setPendingWhatIfScenario,
+} from "../../services/backtest/oosBenchmarkContract";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { drawHasMachineNumbers, normalizeDrawName } from "../../constants";
 import { StrictDrawValidationModal } from "../StrictDrawValidationModal";
@@ -65,6 +75,7 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
   } = useUnifiedEngineConfig();
   const setForcedOutsiderCount = useNexusStore((state) => state.setForcedOutsiderCount);
   const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
+  const navigateToModule = useNexusStore((state) => state.navigateToModule);
   const lastPrediction = useNexusStore((state) => state.lastPrediction);
 
   const [activeMode, setActiveMode] = useState<
@@ -411,12 +422,16 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
   const [backtestDepth, setBacktestDepth] = useState(5);
   const [backtestResults, setBacktestResults] = useState<BacktestResult[] | null>(null);
   const [backtestError, setBacktestError] = useState<string | null>(null);
+  const [oosComparison, setOosComparison] = useState<DomainWalkForwardOosComparison | null>(null);
+  const [oosSavedNotice, setOosSavedNotice] = useState(false);
 
   useEffect(() => {
     setPrediction(null);
     setError(null);
     setBacktestResults(null);
     setBacktestError(null);
+    setOosComparison(null);
+    setOosSavedNotice(false);
   }, [drawName]);
 
   // Continuous deterministic post-inference rationale & strategic narrative (AGENTS.md compliant)
@@ -858,6 +873,15 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
         setBacktestProgress(Math.round(((i + 1) / K) * 100));
       }
 
+      const oosBench = await evaluateIaNeuroVectorWalkForwardOos({
+        drawName,
+        history: cleanHistory,
+        weights: activeWeights,
+        temporalDepth,
+        depth: K,
+      });
+      setOosComparison(oosBench);
+      setOosSavedNotice(false);
       setBacktestResults(results);
       audioEngine.play("success");
       showToast(`Backtesting validé sur ${K} tirages successifs.`, "success");
@@ -871,6 +895,84 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
       setBacktestRunning(false);
     }
   };
+
+  const buildIaOosScenarioRecord = useCallback(() => {
+    if (!oosComparison) return null;
+    return createSimulationScenarioRecord({
+      sourceModule: "walk_forward",
+      label: `IA Neuro-Vector HPC · ${oosComparison.activeMetrics.evaluatedDraws}T`,
+      drawName,
+      weights: oosComparison.effectiveWeights,
+      engineConfig: {
+        temporalDepth,
+        isForensicOptimized,
+        useSpatioTemporalHawkes,
+        adversarialMode,
+        forcedOutsiderCount,
+      },
+      simulationParams: {
+        depth: oosComparison.activeMetrics.evaluatedDraws,
+        strategy: "IA_NEURO_VECTOR_HPC",
+        initialBankroll: 50000,
+        unitBet: 200,
+        payoutModel: "LEGACY",
+      },
+      oosMetrics: oosComparison.activeMetrics,
+    });
+  }, [
+    oosComparison,
+    drawName,
+    temporalDepth,
+    isForensicOptimized,
+    useSpatioTemporalHawkes,
+    adversarialMode,
+    forcedOutsiderCount,
+  ]);
+
+  const handleSaveOosScenario = useCallback(() => {
+    const rec = buildIaOosScenarioRecord();
+    if (!rec) return;
+    saveSimulationScenario(rec);
+    setOosSavedNotice(true);
+    audioEngine.play("success");
+    showToast(`Scénario "${rec.label}" archivé dans le coffre OOS.`, "success");
+  }, [buildIaOosScenarioRecord, showToast]);
+
+  const handleExportOosJson = useCallback(() => {
+    const rec = buildIaOosScenarioRecord();
+    if (!rec) return;
+    const forensic = buildUnifiedForensicFromSimulationScenario(rec, history);
+    const blob = new Blob([JSON.stringify(forensic, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `oos_ia_neuro_${drawName.toLowerCase().replace(/\s+/g, "_")}_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast("Audit OOS Neuro-Vectoriel exporté en JSON.", "success");
+  }, [buildIaOosScenarioRecord, history, drawName, showToast]);
+
+  const handleExportOosPdf = useCallback(async () => {
+    const rec = buildIaOosScenarioRecord();
+    if (!rec) return;
+    try {
+      const forensic = buildUnifiedForensicFromSimulationScenario(rec, history);
+      await generateUnifiedForensicScenarioPDF(forensic);
+      showToast("Audit OOS Neuro-Vectoriel exporté en PDF.", "success");
+    } catch (err: any) {
+      showToast("Erreur export PDF : " + (err?.message || "inconnue"), "error");
+    }
+  }, [buildIaOosScenarioRecord, history, showToast]);
+
+  const handleOpenOosWhatIf = useCallback(() => {
+    const rec = buildIaOosScenarioRecord();
+    if (!rec) return;
+    setPendingWhatIfScenario(rec);
+    navigateToModule("Simulation", "what_if");
+    showToast("Configuration Neuro-Vectorielle envoyée vers What-If.", "info");
+  }, [buildIaOosScenarioRecord, navigateToModule, showToast]);
 
   const maxCapableDepth = Math.max(0, (history?.length || 0) - 11);
   const isEligibleForBacktest = maxCapableDepth >= 3;
@@ -968,19 +1070,16 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
   return (
     <div className="space-y-6">
       {/* Header info card */}
-      <div className="bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/40 p-6 rounded-[2rem] border border-slate-800/80 shadow-2xl relative overflow-hidden group">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-fuchsia-500/5 rounded-full blur-[80px] pointer-events-none group-hover:bg-fuchsia-500/10 transition-all duration-700" />
-        <div className="absolute -bottom-10 -left-10 w-48 h-48 bg-indigo-500/5 rounded-full blur-[60px] pointer-events-none" />
-
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 relative z-10">
+      <div className="bg-slate-950/95 p-6 rounded-2xl border border-slate-800 relative">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="p-2 bg-fuchsia-500/10 text-fuchsia-400 rounded-xl border border-fuchsia-500/20">
-                <BrainCircuit size={20} className="animate-pulse" />
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400">
+              <span className="inline-flex items-center gap-1.5 text-fuchsia-400 font-bold">
+                <BrainCircuit size={16} />
+                <span>Filtre Mathématique Bayésien</span>
               </span>
-              <span className="text-[10px] font-black uppercase tracking-widest text-fuchsia-400 bg-fuchsia-500/5 px-2.5 py-1 rounded-md border border-fuchsia-500/10">
-                Filtre Mathématique Bayesian
-              </span>
+              <span aria-hidden="true">·</span>
+              <span>Noyau Hybride HPC</span>
             </div>
             <h2 className="text-xl md:text-2xl font-black text-white tracking-tight">
               Moteur Inférentiel d'Écarts
@@ -993,19 +1092,17 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
             </p>
           </div>
 
-          <div className="flex bg-slate-950/80 p-1.5 rounded-2xl border border-slate-800 shadow-inner w-full lg:w-auto self-stretch lg:self-auto gap-1">
+          <div className="flex bg-slate-900 p-1 rounded-xl border border-slate-800 w-full lg:w-auto self-stretch lg:self-auto gap-1">
             <button
               onClick={() => {
                 audioEngine.play("click");
                 setActiveMode("inference");
               }}
-              className={`flex-1 lg:flex-none px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-300 flex items-center justify-center gap-2
-                ${
-                  activeMode === "inference"
-                    ? "bg-gradient-to-r from-fuchsia-600 to-indigo-600 text-white shadow-lg"
-                    : "text-slate-400 hover:text-slate-200"
-                }
-              `}
+              className={`flex-1 lg:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer ${
+                activeMode === "inference"
+                  ? "bg-slate-800 text-white border border-slate-700"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
             >
               <Sparkles size={14} />
               <span>Inférence Hybride</span>
@@ -1015,19 +1112,14 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
                 audioEngine.play("click");
                 setActiveMode("backtest");
               }}
-              className={`flex-1 lg:flex-none px-4 py-2.5 rounded-xl text-[10px] font-black uppercase tracking-widest transition-all duration-300 flex items-center justify-center gap-2
-                ${
-                  activeMode === "backtest"
-                    ? "bg-gradient-to-r from-fuchsia-600 to-indigo-600 text-white shadow-lg"
-                    : "text-slate-400 hover:text-slate-200"
-                }
-              `}
+              className={`flex-1 lg:flex-none px-4 py-2 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer ${
+                activeMode === "backtest"
+                  ? "bg-slate-800 text-white border border-slate-700"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
             >
-              <Activity
-                size={14}
-                className={activeMode === "backtest" ? "animate-pulse" : ""}
-              />
-              <span>Backtesting</span>
+              <Activity size={14} />
+              <span>Backtesting &amp; OOS</span>
             </button>
             <button
               onClick={() => {
@@ -1130,8 +1222,14 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
           backtestResults={backtestResults}
           stats={stats}
           chartData={chartData}
+          oosComparison={oosComparison}
+          oosSavedNotice={oosSavedNotice}
           onChangeBacktestDepth={setBacktestDepth}
           onRunBacktesting={runBacktesting}
+          onSaveOosScenario={handleSaveOosScenario}
+          onExportOosJson={handleExportOosJson}
+          onExportOosPdf={handleExportOosPdf}
+          onOpenOosWhatIf={handleOpenOosWhatIf}
         />
       )}
 

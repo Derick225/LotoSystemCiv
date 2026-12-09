@@ -5,6 +5,7 @@ import { NumberBall } from "../NumberBall";
 import { gapSequencePatternService } from "../../services/prediction/gapSequencePatternService";
 import { sequencePatternAnalyzer } from "../../services/prediction/sequencePatternAnalyzer";
 import { GapRangeSequenceWidget } from "../prediction/GapRangeSequenceWidget";
+import { SignalOosBenchmarkPanel } from "./backtest/SignalOosBenchmarkPanel";
 import { StatsSkeleton } from "../skeletons/StatsSkeleton";
 import {
   LineChart,
@@ -374,11 +375,11 @@ export const GapPatternTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       {/* HEADER HERO */}
       <div className="bg-gradient-to-r from-indigo-950/40 via-slate-900/40 to-emerald-950/20 p-6 md:p-8 rounded-[2.5rem] border border-indigo-500/10 shadow-xl relative overflow-hidden">
         <div className="absolute top-0 right-0 p-8 opacity-10 pointer-events-none">
-          <Brain size={140} className="text-emerald-500 animate-pulse" />
+          <Brain size={140} className="text-emerald-500" />
         </div>
         <div className="relative z-10 max-w-3xl space-y-3">
           <div className="inline-flex items-center gap-2 px-3 py-1 bg-indigo-500/10 text-indigo-400 rounded-full border border-indigo-500/20 text-[10px] font-black uppercase tracking-widest">
-            <Activity size={12} className="animate-pulse" />
+            <Activity size={12} />
             Moteur de Retour à la Moyenne Continûment Différentiable
           </div>
           <h3 className="text-xl md:text-2xl font-black text-slate-800 dark:text-white leading-tight">
@@ -409,7 +410,7 @@ export const GapPatternTab: React.FC<{ drawName: string }> = ({ drawName }) => {
             />
           </div>
           <h4 className="text-xs md:text-sm font-black text-slate-800 dark:text-white mb-2 flex items-center gap-2 uppercase tracking-widest border-b border-slate-100 dark:border-slate-800/80 pb-4">
-            <Sparkles className="text-amber-500 animate-pulse" size={18} /> Top
+            <Sparkles className="text-amber-500" size={18} /> Top
             10 Résonances Actuelles
           </h4>
           <p className="text-[10px] text-slate-400 dark:text-slate-500 uppercase tracking-widest font-black mb-6">
@@ -451,7 +452,7 @@ export const GapPatternTab: React.FC<{ drawName: string }> = ({ drawName }) => {
             <Flame size={80} className="text-emerald-500" />
           </div>
           <h4 className="text-xs md:text-sm font-black text-slate-800 dark:text-white mb-2 flex items-center gap-2 uppercase tracking-widest border-b border-slate-100 dark:border-slate-800/80 pb-4">
-            <Flame className="text-emerald-500 animate-pulse" size={18} /> Top
+            <Flame className="text-emerald-500" size={18} /> Top
             10 Fatigue / Surretard
           </h4>
           <p className="text-[10px] text-slate-400 dark:text-slate-500 uppercase tracking-widest font-black mb-6">
@@ -729,7 +730,7 @@ export const GapPatternTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       {selectedSequencePattern && (
         <div className="bg-white dark:bg-slate-800/80 p-6 md:p-8 rounded-[2rem] border border-slate-100 dark:border-slate-700/50 shadow-sm relative overflow-hidden space-y-6">
           <div className="absolute top-0 right-0 p-8 opacity-5 pointer-events-none">
-            <Sliders size={120} className="text-indigo-500 animate-pulse" />
+            <Sliders size={120} className="text-indigo-500" />
           </div>
 
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6 border-b border-slate-100 dark:border-slate-800/80 pb-6">
@@ -1386,6 +1387,13 @@ export const GapPatternTab: React.FC<{ drawName: string }> = ({ drawName }) => {
           </div>
         ) : null}
       </div>
+
+      <SignalOosBenchmarkPanel
+        drawName={drawName}
+        domain="gaps"
+        title="Banc Walk-Forward OOS · Famille des Écarts & Hawkes"
+        subtitle="Validation causale de la famille des 6 canaux d'écarts (géométrique, Ising, Hawkes, cadence collective, Holt et tranches) contre H₀ uniforme."
+      />
     </div>
   );
 };

@@ -147,7 +147,7 @@ export const InterDrawCooccurrenceView: React.FC<InterDrawCooccurrenceViewProps>
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-emerald-500/10 border border-emerald-500/20 text-emerald-600 dark:text-emerald-400 font-black text-[10px] rounded-lg uppercase tracking-wider">
-              <Sparkles size={13} className="animate-pulse" />
+              <Sparkles size={13} />
               Pilier 3 : Dyades Croisées & Invariants Statistiques
             </div>
             <h3 className="text-lg md:text-xl font-black text-slate-900 dark:text-white mt-1">
@@ -213,7 +213,7 @@ export const InterDrawCooccurrenceView: React.FC<InterDrawCooccurrenceViewProps>
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Layers size={14} className={activeTab === 'DYADS' ? 'animate-pulse' : 'text-indigo-400'} />
+          <Layers size={14} className={activeTab === 'DYADS' ? 'text-white' : 'text-indigo-400'} />
           <span>Dyades Croisées & Paires</span>
           {hasWasmDyads && (
             <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[9px] font-mono font-bold">
@@ -234,7 +234,7 @@ export const InterDrawCooccurrenceView: React.FC<InterDrawCooccurrenceViewProps>
                 : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
             }`}
           >
-            <Activity size={14} className={activeTab === 'MACHINE_DYADS' ? 'animate-pulse' : 'text-cyan-400'} />
+            <Activity size={14} className={activeTab === 'MACHINE_DYADS' ? 'text-white' : 'text-cyan-400'} />
             <span>Dyades Machine (HPC)</span>
             <span className="px-1.5 py-0.2 rounded-full bg-cyan-500/20 text-cyan-700 dark:text-cyan-300 text-[9px] font-mono font-bold">
               {wasmMachineDyads.length}
@@ -253,7 +253,7 @@ export const InterDrawCooccurrenceView: React.FC<InterDrawCooccurrenceViewProps>
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Grid size={14} className={activeTab === 'MATRIX_90' ? 'animate-pulse' : 'text-sky-400'} />
+          <Grid size={14} className={activeTab === 'MATRIX_90' ? 'text-white' : 'text-sky-400'} />
           <span>Matrice Transition 90×90</span>
           <span className="px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-700 dark:text-sky-300 text-[9px] font-mono font-bold">
             8100 Cellules
@@ -271,7 +271,7 @@ export const InterDrawCooccurrenceView: React.FC<InterDrawCooccurrenceViewProps>
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Network size={14} className={activeTab === 'PATTERNS' ? 'animate-pulse' : 'text-purple-400'} />
+          <Network size={14} className={activeTab === 'PATTERNS' ? 'text-white' : 'text-purple-400'} />
           <span>Invariants Structurels</span>
           <span className="px-1.5 py-0.2 rounded-full bg-purple-500/20 text-purple-700 dark:text-purple-300 text-[9px] font-mono font-bold">
             5 Invariants
@@ -289,7 +289,7 @@ export const InterDrawCooccurrenceView: React.FC<InterDrawCooccurrenceViewProps>
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Flame size={14} className={activeTab === 'BIVARIATE' ? 'animate-pulse' : 'text-rose-400'} />
+          <Flame size={14} className={activeTab === 'BIVARIATE' ? 'text-white' : 'text-rose-400'} />
           <span>Déclencheurs Bivariés (Paires → Cible)</span>
           {cooccurrences && (
             <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-rose-700 dark:text-rose-300 text-[9px] font-mono font-bold">

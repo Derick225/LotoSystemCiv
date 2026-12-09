@@ -1,18 +1,19 @@
 import { useState, useCallback, useMemo, useRef, useEffect, useDeferredValue } from 'react';
 import { useNexusStore, useUnifiedEngineConfig } from '../store/useNexusStore';
 import { generateMasterPrediction, getStrategyName, getAlgoWeights, normalizeWeights, generateEmpiricalCalibration } from '../services/prediction/predictionFacade';
-import { PREDICTION_SOURCE_LABELS, toEngineOutsiderQuota } from '../services/prediction/engineConfig';
+import { PREDICTION_SOURCE_LABELS, toEngineOutsiderQuota, buildAppliedInferenceConfig } from '../services/prediction/engineConfig';
 import { savePredictionToHistory, getLatestPredictionForDraw } from '../services/predictionHistoryService';
 import { calculateShannonEntropy, detectGameRegime, calculateVolatility } from '../services/mathService';
 import { getLocalForensicReports } from '../services/postPredictionAnalysisService';
+import { resolveLiveEpigenomeGuidance, blendWeightsWithEpigenome, type LiveEpigenomeGuidance } from '../services/prediction/epigenomeLiveAdapter';
+import { applyOptimizedWeights } from '../services/prediction/optimizationController';
 import { DEFAULT_ALGO_WEIGHTS } from '../shared/prediction.types';
 import { useToast } from '../components/ui/Toast';
 import { audioEngine } from '../utils/audioEngine';
 
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
-import { normalizeDrawName } from '../constants';
-import { Prediction } from '../types';
-import { AlgoWeights } from '../types';
+import { drawHasMachineNumbers, normalizeDrawName } from '../constants';
+import { Prediction, AlgoWeights } from '../types';
 
 export const usePredictionGenerator = (drawName: string) => {
     const { showToast } = useToast();
@@ -48,6 +49,7 @@ export const usePredictionGenerator = (drawName: string) => {
     const [isOptimizing, setIsOptimizing] = useState(false);
     const [optimizedWeights, setOptimizedWeights] = useState<AlgoWeights | null>(null);
     const [previousWeights, setPreviousWeights] = useState<AlgoWeights | null>(null);
+    const [liveEpigenomeGuidance, setLiveEpigenomeGuidance] = useState<LiveEpigenomeGuidance | null>(null);
 
     const storeDrawName = useNexusStore(state => state.drawName);
     const regime = useNexusStore(state => state.regime);
@@ -216,6 +218,37 @@ export const usePredictionGenerator = (drawName: string) => {
         if (globalWeights) setActiveDNA(getStrategyName(globalWeights));
     }, [globalWeights]);
 
+    // Résolution causale continue de la régulation EpiGenome-SQ pour le tirage isolé
+    useEffect(() => {
+        let active = true;
+        if (!drawName || activeHistory.length < 5) {
+            setLiveEpigenomeGuidance(null);
+            return;
+        }
+        const baseW = (Object.keys(globalWeights || {}).length > 0 ? globalWeights : DEFAULT_ALGO_WEIGHTS) as AlgoWeights;
+        resolveLiveEpigenomeGuidance({
+            drawName,
+            history: activeHistory,
+            baseWeights: baseW,
+        })
+            .then((guidance) => {
+                if (active) setLiveEpigenomeGuidance(guidance);
+            })
+            .catch(() => {
+                if (active) setLiveEpigenomeGuidance(null);
+            });
+        return () => {
+            active = false;
+        };
+    }, [drawName, activeHistory, globalWeights]);
+
+    const epigenomeBlendedWeights = useMemo<AlgoWeights | null>(() => {
+        if (!liveEpigenomeGuidance) return null;
+        const baseW = (Object.keys(globalWeights || {}).length > 0 ? globalWeights : DEFAULT_ALGO_WEIGHTS) as AlgoWeights;
+        const hasMachine = drawHasMachineNumbers(drawName, activeHistory);
+        return blendWeightsWithEpigenome(baseW, liveEpigenomeGuidance, hasMachine);
+    }, [liveEpigenomeGuidance, globalWeights, drawName, activeHistory]);
+
     const resolveWeights = useCallback(async (forcedWeights?: AlgoWeights | null): Promise<AlgoWeights> => {
         let specificWeights = forcedWeights || (Object.keys(globalWeights || {}).length > 0 ? { ...globalWeights } as AlgoWeights : null);
         if (!specificWeights) {
@@ -304,6 +337,15 @@ export const usePredictionGenerator = (drawName: string) => {
                 drawName,
                 sourceModule: 'oracle_base',
                 sourceLabel: PREDICTION_SOURCE_LABELS.oracle_base,
+                appliedInferenceConfig: buildAppliedInferenceConfig({
+                    temporalDepth,
+                    isForensicOptimized,
+                    useSpatioTemporalHawkes,
+                    adversarialMode,
+                    forcedOutsiderCount,
+                    useCloudEngine: false,
+                    predictionStrategy: 'optimal_selection',
+                }),
             };
             
             const activeStoreDraw = useNexusStore.getState().drawName;
@@ -334,10 +376,56 @@ export const usePredictionGenerator = (drawName: string) => {
         }
     }, [isIsolated, storeDrawName, drawName, activeHistory, temporalDepth, isForensicOptimized, useSpatioTemporalHawkes, adversarialMode, forcedOutsiderCount, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, globalWeights, quantumMode, resolvedNoiseLevel, resolveWeights, setActivePrediction, showToast]);
 
-    const handleOptimizeWeights = async () => {
-        // Self-learning optimization retired
-        showToast("L'Auto-apprentissage a été désactivé.", "info");
-    };
+    const applyEpigenomeCalibrationAndRun = useCallback(async () => {
+        if (!isIsolated || activeHistory.length < 5) {
+            audioEngine.play('error');
+            showToast("Historique réel insuffisant pour calibrer EpiGenome-SQ.", "error");
+            return;
+        }
+        setIsOptimizing(true);
+        audioEngine.play('loading');
+        try {
+            const baseW = await resolveWeights();
+            const guidance = liveEpigenomeGuidance || await resolveLiveEpigenomeGuidance({
+                drawName,
+                history: activeHistory,
+                baseWeights: baseW,
+            });
+            if (!guidance) {
+                showToast("Guidage EpiGenome-SQ indisponible pour cet historique.", "info");
+                return;
+            }
+            const hasMachine = drawHasMachineNumbers(drawName, activeHistory);
+            const targetWeights = blendWeightsWithEpigenome(baseW, guidance, hasMachine);
+            setPreviousWeights(baseW);
+            setOptimizedWeights(targetWeights);
+
+            await applyOptimizedWeights({
+                drawName,
+                weights: targetWeights,
+                origin: "MANUAL_CALIBRATION",
+                allowCriticalDrift: true,
+                history: activeHistory,
+                causalAuditTrail: [
+                    `Régulation EpiGenome-SQ appliquée depuis Oracle Base (${drawName})`,
+                    `Signature ADN : ${guidance.summary.sequenceSignature} · γ=${(guidance.applyFactor * 100).toFixed(1)}%`,
+                ],
+                reason: "Calibration déterministe EpiGenome-SQ (Oracle Base)",
+            });
+
+            showToast(
+                `Régulation EpiGenome-SQ appliquée (γ=${(guidance.applyFactor * 100).toFixed(1)}%). Relance de l'inférence...`,
+                "success"
+            );
+            await runInference(targetWeights);
+        } catch (err) {
+            console.error("[Oracle Base EpiGenome Calibration Error]:", err);
+            audioEngine.play('error');
+            showToast("Échec de l'application EpiGenome-SQ.", "error");
+        } finally {
+            setIsOptimizing(false);
+        }
+    }, [isIsolated, activeHistory, resolveWeights, liveEpigenomeGuidance, drawName, runInference, showToast]);
 
     return {
         isComputing,
@@ -350,15 +438,16 @@ export const usePredictionGenerator = (drawName: string) => {
         isOptimizing,
         optimizedWeights,
         previousWeights,
+        liveEpigenomeGuidance,
+        epigenomeBlendedWeights,
         currentEntropy,
         resolvedLearningRate,
         resolvedNoiseLevel,
         gameRegimeInfo,
-        // Volatilité mesurée (analytics si chargée, sinon calcul local déterministe sur
-        // l'historique isolé du tirage) : toujours un nombre réel, jamais une constante de repli.
         volatilityScore: activeVolatility.score,
         activeHistory,
         runInference,
-        handleOptimizeWeights
+        applyEpigenomeCalibrationAndRun,
+        handleOptimizeWeights: applyEpigenomeCalibrationAndRun,
     };
 };

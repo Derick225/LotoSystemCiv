@@ -27,6 +27,7 @@ import { InterDrawCooccurrenceView } from "../interdraw/InterDrawCooccurrenceVie
 import { InterDrawPatternView } from "../interdraw/InterDrawPatternView";
 import { InterDrawNetworkMatrixView } from "../interdraw/InterDrawNetworkMatrixView";
 import { InterDrawDynamicsView } from "../interdraw/InterDrawDynamicsView";
+import { SignalOosBenchmarkPanel } from "./backtest/SignalOosBenchmarkPanel";
 import {
   GitBranch,
   ArrowRight,
@@ -223,7 +224,7 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-indigo-500/10 border border-indigo-500/20 text-indigo-500 dark:text-indigo-400 font-black text-[10px] rounded-lg uppercase tracking-wider">
-              <GitBranch size={13} className="animate-pulse" />
+              <GitBranch size={13} />
               Topologie Stochastique Inter-Tirages
             </div>
             <h2 className="text-xl md:text-2xl font-black tracking-tight text-slate-900 dark:text-white mt-1">
@@ -450,7 +451,7 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Network size={14} className={subView === 'NETWORK_MATRIX' ? 'animate-pulse' : 'text-indigo-400'} />
+          <Network size={14} className={subView === 'NETWORK_MATRIX' ? 'text-white' : 'text-indigo-400'} />
           <span>[PILIER 1] Matrice Réseau & Spectre</span>
           {report?.networkMatrix && (
             <span className="px-1.5 py-0.2 rounded-full bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[9px] font-mono font-bold">
@@ -470,7 +471,7 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Activity size={14} className={subView === 'DYNAMICS' ? 'animate-pulse text-amber-400' : 'text-sky-400'} />
+          <Activity size={14} className={subView === 'DYNAMICS' ? 'text-amber-300' : 'text-sky-400'} />
           <span>[PILIER 2] Dynamiques Physiques & Cinétique</span>
           <span className="px-1.5 py-0.2 rounded-full bg-sky-500/20 text-sky-700 dark:text-sky-300 text-[9px] font-mono font-bold">
             4 Phénomènes
@@ -488,7 +489,7 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Layers size={14} className={subView === 'CROSS_DYADS' ? 'animate-pulse' : 'text-emerald-500'} />
+          <Layers size={14} className={subView === 'CROSS_DYADS' ? 'text-white' : 'text-emerald-500'} />
           <span>[PILIER 3] Dyades Croisées & Invariants</span>
           <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[9px] font-mono font-bold">
             {report?.bivariateHpcReport?.dyads.length || report?.cooccurrenceMetrics?.topConditionedPairs.length || 0} dyades
@@ -506,7 +507,7 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
               : "bg-white/80 dark:bg-slate-900/80 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-white/10 hover:border-slate-300"
           }`}
         >
-          <Sliders size={14} className={subView === 'SIMULATOR' ? 'animate-pulse' : 'text-indigo-400'} />
+          <Sliders size={14} className={subView === 'SIMULATOR' ? 'text-white' : 'text-indigo-400'} />
           <span>[PILIER 4] Simulateur de Transmission</span>
         </button>
       </div>
@@ -614,7 +615,7 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
                         </span>
                       ) : (
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wide bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30 shadow-xs">
-                          <Clock size={12} className="text-amber-500 animate-pulse" />
+                          <Clock size={12} className="text-amber-500" />
                           Dernier résultat archivé - En attente de synchronisation
                         </span>
                       )}
@@ -1605,7 +1606,7 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
           <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
             <div>
               <div className="inline-flex items-center gap-2 px-3 py-1 bg-indigo-500/10 border border-indigo-500/20 text-indigo-600 dark:text-indigo-400 font-black text-[10px] rounded-lg uppercase tracking-wider">
-                <Sliders size={13} className="animate-pulse" />
+                <Sliders size={13} />
                 Atelier Interactif
               </div>
               <h3 className="text-lg md:text-xl font-black text-slate-900 dark:text-white mt-1">
@@ -1701,6 +1702,14 @@ export const InterDrawRelationsTab: React.FC<InterDrawRelationsTabProps> = ({
           )}
         </div>
       )}
+
+      <SignalOosBenchmarkPanel
+        drawName={targetDraw || drawName}
+        domain="interdraw"
+        familyId={selectedFamilyId}
+        title="Banc Walk-Forward OOS · Relations Inter-Tirages"
+        subtitle="Mesure causale du vecteur de réverbération inter-tirages et des transitions Markov au sein du réseau fermé contre l'hypothèse nulle uniforme H₀."
+      />
     </div>
   );
 };

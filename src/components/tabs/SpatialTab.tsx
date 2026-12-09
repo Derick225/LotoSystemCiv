@@ -25,6 +25,7 @@ import {
   Activity,
 } from "lucide-react";
 import { audioEngine } from "../../utils/audioEngine";
+import { SignalOosBenchmarkPanel } from "./backtest/SignalOosBenchmarkPanel";
 
 interface SpatialTabProps {
   drawName: string;
@@ -176,7 +177,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
 
   if (nexusLoading || (localLoading && !metrics)) {
     return (
-      <div className="flex flex-col items-center justify-center p-24 gap-6 bg-slate-900/5 rounded-3xl border border-dashed border-indigo-200 animate-pulse">
+      <div className="flex flex-col items-center justify-center p-24 gap-6 bg-slate-900/5 rounded-3xl border border-dashed border-indigo-200">
         <Globe className="animate-spin text-indigo-500" size={48} />
         <p className="text-xs font-black uppercase tracking-[0.4em] text-indigo-500">
           Triangulation GPS...
@@ -186,7 +187,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
   }
 
   return (
-    <div className="space-y-8 animate-fade-in pb-20">
+    <div className="space-y-8 pb-20">
       {/* Time Travel Controls */}
       <div className="bg-slate-900 text-white p-4 md:p-6 rounded-2xl shadow-xl border border-slate-800 flex flex-col md:flex-row items-center gap-4 md:gap-6">
         <div className="flex items-center gap-4 w-full md:w-auto">
@@ -256,6 +257,15 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
         </div>
       </div>
 
+      {/* Audit Walk-Forward OOS */}
+      <SignalOosBenchmarkPanel
+        drawName={drawName}
+        domain="spatial"
+        title="Audit Walk-Forward · Champ Spatial, Barycentre & Gravité Newtonienne"
+        subtitle="Validation causale hors échantillon des clusters spatiaux et puits de gravité contre H₀ uniforme."
+        strategySlug="SPATIAL_GRAVITY_OOS"
+      />
+
       <div className="grid lg:grid-cols-12 gap-8">
         {/* Carte Thermique 1-90 (Heatmap Grid) & Trajectoire */}
         <div className="lg:col-span-8 space-y-8">
@@ -268,7 +278,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
               </h3>
               <div className="flex flex-wrap items-center gap-2 sm:gap-3 text-[10px] sm:text-xs font-bold text-slate-400 uppercase">
                 <div className="flex items-center gap-1">
-                  <span className="w-3 h-3 bg-slate-50 dark:bg-slate-900 rounded-sm border border-slate-100 dark:border-slate-850 shrink-0"></span>{" "}
+                  <span className="w-3 h-3 bg-slate-50 dark:bg-slate-900 rounded-sm border border-slate-100 dark:border-slate-800 shrink-0"></span>{" "}
                   Froid
                 </div>
                 <div className="flex items-center gap-1">
@@ -326,7 +336,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                     // Default fallback class if there is zero signal (quiet state)
                     const baseClass = hasSignal
                       ? "aspect-square rounded-md sm:rounded-xl flex items-center justify-center text-[9px] sm:text-[11px] font-black tracking-tighter transition-all duration-500 relative border"
-                      : "aspect-square rounded-md sm:rounded-xl flex items-center justify-center text-[9px] sm:text-[11px] font-black tracking-tighter transition-all duration-500 relative bg-slate-50 dark:bg-slate-900 text-slate-400 dark:text-slate-500 border border-slate-100 dark:border-slate-850 scale-100";
+                      : "aspect-square rounded-md sm:rounded-xl flex items-center justify-center text-[9px] sm:text-[11px] font-black tracking-tighter transition-all duration-500 relative bg-slate-50 dark:bg-slate-900 text-slate-400 dark:text-slate-500 border border-slate-100 dark:border-slate-800 scale-100";
 
                     const dynamicStyle = hasSignal
                       ? {
@@ -348,7 +358,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                         {isWell && (
                           <>
                             {/* Gravitational force ring */}
-                            <span className="absolute inset-0 rounded-xl ring-2 ring-violet-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 animate-pulse pointer-events-none z-10" />
+                            <span className="absolute inset-0 rounded-xl ring-2 ring-violet-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900 pointer-events-none z-10" />
                             <span
                               className="absolute -top-1 -right-1 w-3 h-3 bg-violet-500 text-white rounded-full flex items-center justify-center text-[7px] font-bold shadow-lg ring-1 ring-white/20 select-none z-20 cursor-help"
                               title={`Singularité Newtonienne (${wellObj?.pullForce}% force)`}
@@ -418,7 +428,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                 <TrendingUp className="text-indigo-600 dark:text-indigo-400" />{" "}
                 Trajectoire Orbitale du Centride
               </h3>
-              <div className="text-[10px] font-mono bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-450 px-3 py-1 rounded-full border border-indigo-200/20 uppercase tracking-widest font-black shrink-0">
+              <div className="text-[10px] font-mono bg-indigo-50 dark:bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 px-3 py-1 rounded-full border border-indigo-200/20 uppercase tracking-widest font-black shrink-0">
                 Mouvement : {trajectory.length} Tirages
               </div>
             </div>
@@ -566,7 +576,6 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                             fill="none"
                             stroke="#10b981"
                             strokeWidth="1"
-                            className="animate-pulse"
                           />
                           <circle cx={px} cy={py} r="2" fill="#10b981" />
                         </g>
@@ -585,12 +594,12 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
 
               {/* Orbit details content */}
               <div className="flex-1 space-y-4 text-left">
-                <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-850">
+                <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
                   <div className="flex items-center gap-2 text-[10px] font-black text-slate-400 dark:text-slate-500 uppercase tracking-wider mb-2">
                     <Activity size={12} className="text-indigo-500" /> Analyse
                     Cinématique
                   </div>
-                  <p className="text-xs text-slate-550 dark:text-slate-400 leading-relaxed font-semibold">
+                  <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed font-semibold">
                     L'orbite du centroid modélise les oscillations spatiales de
                     l'énergie. Le vecteur{" "}
                     <span className="text-emerald-500 dark:text-emerald-400 font-bold">
@@ -604,7 +613,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                 </div>
 
                 <div className="grid grid-cols-2 gap-4">
-                  <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-850">
+                  <div className="p-4 bg-slate-50 dark:bg-slate-900 rounded-2xl border border-slate-100 dark:border-slate-800">
                     <div className="text-[9px] text-slate-400 dark:text-slate-500 font-black uppercase tracking-wider mb-1">
                       Centroid Présent (H0)
                     </div>
@@ -631,7 +640,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
         <div className="lg:col-span-4 space-y-8">
           {/* GPS Card */}
           <div className="bg-gradient-to-b from-slate-900 to-slate-950 p-8 rounded-3xl shadow-2xl border border-indigo-500/20 text-center relative overflow-hidden">
-            <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-indigo-500 via-rose-500 to-indigo-500 animate-shimmer"></div>
+            <div className="absolute top-0 left-0 w-full h-1 bg-gradient-to-r from-indigo-500 via-rose-500 to-indigo-500"></div>
 
             <h4 className="text-xs font-black uppercase tracking-[0.3em] text-slate-400 mb-6 flex items-center justify-center gap-2">
               <Compass size={14} className="text-white" /> GPS Prédictif
@@ -701,7 +710,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                   {metrics?.advancedClusters.map((cluster, i) => (
                     <div
                       key={cluster.id}
-                      className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-100 dark:border-slate-850 hover:border-indigo-400 dark:hover:border-indigo-500/30 transition-all group"
+                      className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-100 dark:border-slate-800 hover:border-indigo-400 dark:hover:border-indigo-500/30 transition-all group"
                     >
                       <div className="flex justify-between items-center mb-2.5">
                         <span className="text-[10px] font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-wide">
@@ -711,7 +720,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                           {cluster.numbers.slice(0, 3).map((n) => (
                             <span
                               key={n}
-                              className="w-5 h-5 flex items-center justify-center bg-white dark:bg-slate-800 rounded-full text-[9px] font-black shadow-sm text-slate-700 dark:text-slate-300 border border-slate-150 dark:border-slate-700"
+                              className="w-5 h-5 flex items-center justify-center bg-white dark:bg-slate-800 rounded-full text-[9px] font-black shadow-sm text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
                             >
                               {n}
                             </span>
@@ -764,7 +773,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                       return (
                         <div
                           key={well.id}
-                          className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-100 dark:border-slate-850 hover:border-violet-400 dark:hover:border-violet-500/30 transition-all group text-left"
+                          className="p-4 bg-slate-50 dark:bg-slate-900/50 rounded-2xl border border-slate-100 dark:border-slate-800 hover:border-violet-400 dark:hover:border-violet-500/30 transition-all group text-left"
                         >
                           <div className="flex items-center justify-between mb-2">
                             <div className="flex items-center gap-2">
@@ -796,7 +805,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-850">
+                            <div className="flex items-center gap-1.5 pt-1.5 border-t border-slate-100 dark:border-slate-800">
                               <span className="text-[8px] font-black uppercase text-slate-400 dark:text-slate-500 tracking-wider">
                                 Event horizon :
                               </span>
@@ -806,7 +815,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
                                   .map((sub: number) => (
                                     <span
                                       key={sub}
-                                      className="text-[9px] font-bold text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800 px-1 rounded border border-slate-250/20"
+                                      className="text-[9px] font-bold text-slate-500 dark:text-slate-400 bg-white dark:bg-slate-800 px-1 rounded border border-slate-300/30"
                                     >
                                       {sub}
                                     </span>
@@ -836,7 +845,7 @@ export function SpatialTab({ drawName }: SpatialTabProps) {
           {/* Astuce */}
           <div className="p-4 bg-indigo-50 dark:bg-indigo-900/20 rounded-3xl border border-indigo-100 dark:border-indigo-800/50 flex gap-3 text-left">
             <Navigation size={18} className="text-indigo-500 shrink-0 mt-0.5" />
-            <p className="text-[10px] text-indigo-800 dark:text-indigo-250 font-medium leading-relaxed">
+            <p className="text-[10px] text-indigo-800 dark:text-indigo-200 font-medium leading-relaxed">
               "Si la boussole pointe vers le <strong>Sud-Est</strong>,
               privilégiez les numéros élevés (ex: 70-90). Si elle pointe vers le{" "}
               <strong>Nord</strong>, jouez les petits numéros (1-30)."

@@ -17,59 +17,53 @@ export const PredictionNetworkDiagnostic: React.FC<
 > = ({ networkState, checkNetworkAndAuth }) => {
   return (
     <div
-      className={`w-full max-w-lg mx-auto p-4 sm:p-5 rounded-2xl border mb-6 sm:mb-8 transition-all text-left ${
+      className={`w-full max-w-2xl mx-auto p-4 rounded-xl border text-left ${
         networkState.isOffline
-          ? "bg-rose-500/5 border-rose-500/20 text-rose-400"
-          : "bg-emerald-500/5 border-emerald-500/20 text-emerald-400"
+          ? "bg-rose-950/20 border-rose-500/30 text-rose-300"
+          : "bg-slate-900/80 border-slate-800 text-emerald-300"
       }`}
     >
-      <div className="flex items-start gap-3 sm:gap-4 flex-col sm:flex-row">
-        <div className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center shrink-0 w-full sm:w-auto">
-          {networkState.isOffline ? (
-            <WifiOff
-              size={20}
-              className="text-rose-500 dark:text-rose-400 animate-pulse"
-            />
-          ) : (
-            <Wifi
-              size={20}
-              className="text-emerald-500 dark:text-emerald-400"
-            />
-          )}
+      <div className="flex items-start gap-3.5 flex-col sm:flex-row">
+        <div
+          className={`p-2 rounded-lg border flex items-center justify-center shrink-0 ${
+            networkState.isOffline
+              ? "bg-rose-950/40 border-rose-500/30 text-rose-400"
+              : "bg-emerald-950/40 border-emerald-500/30 text-emerald-400"
+          }`}
+        >
+          {networkState.isOffline ? <WifiOff size={18} /> : <Wifi size={18} />}
         </div>
-        <div className="flex-1 w-full">
+        <div className="flex-1 w-full min-w-0">
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 sm:gap-4">
-            <span className="text-[10px] font-black uppercase tracking-wider text-left sm:text-center">
+            <span className="text-[11px] font-mono font-bold uppercase tracking-wider">
               {networkState.isOffline
-                ? "Réseau : Mode Hors-Ligne "
+                ? "Réseau : Mode Hors-Ligne Autonome"
                 : "Liaison de Données Établie"}
             </span>
             <button
               type="button"
               onClick={checkNetworkAndAuth}
               disabled={networkState.checkingConnection}
-              className="text-[9px] font-black uppercase tracking-widest bg-slate-100 dark:bg-slate-850 text-slate-750 dark:text-slate-350 hover:bg-slate-200 dark:hover:bg-slate-800 px-3 py-2 sm:py-1 rounded-full border border-slate-250 dark:border-slate-750 flex items-center justify-center gap-1.5 transition-all shrink-0 w-full sm:w-auto"
+              className="text-[10px] font-mono font-bold uppercase tracking-wider bg-slate-950 text-slate-300 hover:bg-slate-800 hover:text-white px-3 py-1.5 rounded-lg border border-slate-700 inline-flex items-center justify-center gap-1.5 transition-colors shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw
-                size={10}
-                className={
-                  networkState.checkingConnection ? "animate-spin" : ""
-                }
+                size={11}
+                className={networkState.checkingConnection ? "animate-spin" : ""}
               />
-              {networkState.checkingConnection
-                ? "Analyse..."
-                : "Restaurer le module"}
+              <span>
+                {networkState.checkingConnection ? "Analyse..." : "Vérifier"}
+              </span>
             </button>
           </div>
-          <p className="text-xs text-slate-550 dark:text-slate-400 mt-2 leading-relaxed font-medium">
+          <p className="text-xs text-slate-400 mt-1.5 leading-relaxed">
             {networkState.networkDiagnosticMessage}
           </p>
-          {networkState.authStatus === "authenticated" &&
-            networkState.userEmail && (
-              <div className="flex items-center justify-center sm:justify-start gap-1.5 mt-3 text-[9px] font-black text-indigo-550 dark:text-indigo-400 tracking-wider bg-indigo-500/5 py-1.5 px-3 rounded-full w-full sm:w-fit border border-indigo-500/15">
-                <Lock size={10} /> SESSION PROTÉGÉE • {networkState.userEmail}
-              </div>
-            )}
+          {networkState.authStatus === "authenticated" && networkState.userEmail && (
+            <div className="flex items-center gap-1.5 mt-2 text-[10px] font-mono text-indigo-300">
+              <Lock size={11} />
+              <span>SESSION PROTÉGÉE · {networkState.userEmail}</span>
+            </div>
+          )}
         </div>
       </div>
     </div>

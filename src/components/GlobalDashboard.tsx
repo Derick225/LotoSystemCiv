@@ -131,8 +131,7 @@ const MetaLearningIndicator = React.memo(() => {
   }, [globalWeights]);
 
   return (
-    <div className="bg-slate-900/80 backdrop-blur-md p-4 md:p-6 rounded-3xl md:rounded-[2rem] border border-indigo-500/20 shadow-2xl relative overflow-hidden mb-8 animate-fade-in">
-      <div className="absolute top-0 right-0 w-64 h-64 bg-indigo-500/10 rounded-full blur-[80px] -mr-20 -mt-20"></div>
+    <div className="bg-slate-950/90 backdrop-blur-md p-4 md:p-6 rounded-3xl border border-slate-800 relative overflow-hidden mb-8">
 
       <div className="flex flex-col md:flex-row items-center justify-between gap-4 md:gap-6 relative z-10">
         <button
@@ -159,7 +158,7 @@ const MetaLearningIndicator = React.memo(() => {
           title="Cliquer pour basculer vers le moteur de prédiction autonome"
         >
           <div className="p-2.5 md:p-3 bg-indigo-500/20 rounded-xl border border-indigo-500/30 shrink-0 group-hover:scale-105 transition-transform">
-            <BrainCircuit className="w-5 h-5 md:w-6 md:h-6 text-indigo-400 animate-pulse-slow" />
+            <BrainCircuit className="w-5 h-5 md:w-6 md:h-6 text-indigo-400" />
           </div>
           <div>
             <h3 className="text-[10px] md:text-sm font-black text-white uppercase tracking-widest flex items-center gap-2">
@@ -170,7 +169,7 @@ const MetaLearningIndicator = React.memo(() => {
                   SÉCURISÉE (IN-BROWSER)
                 </span>
               ) : (
-                <span className="px-2 py-0.5 bg-amber-500/20 text-amber-300 text-[8px] md:text-[9px] rounded-full border border-amber-500/30 flex items-center gap-1 animate-pulse">
+                <span className="px-2 py-0.5 bg-amber-500/20 text-amber-300 text-[8px] md:text-[9px] rounded-full border border-amber-500/30 flex items-center gap-1">
                   <WifiOff size={10} />
                   HORS-LIGNE AUTONOME
                 </span>
@@ -233,7 +232,7 @@ const MetaLearningIndicator = React.memo(() => {
               size={14}
               className={`transition-transform duration-500 ${
                 isForensicOptimized
-                  ? "animate-pulse text-emerald-400 rotate-[360deg] scale-110"
+                  ? "text-emerald-400 scale-110"
                   : "text-slate-400 group-hover:scale-110"
               }`}
             />
@@ -285,7 +284,7 @@ const MetaLearningIndicator = React.memo(() => {
           </div>
 
           <div className="flex items-center gap-3 bg-indigo-900/20 px-4 py-2 rounded-xl border border-indigo-500/20">
-            <Cpu className="w-4 h-4 text-indigo-400 animate-pulse" />
+            <Cpu className="w-4 h-4 text-indigo-400" />
             <div className="flex flex-col">
               <span className="text-[8px] text-indigo-300 font-black uppercase tracking-widest">
                 Neural Net
@@ -314,11 +313,7 @@ const LatestResultHero = React.memo(
     const [showXRay, setShowXRay] = useState(false);
 
     return (
-      <div className="relative overflow-hidden rounded-3xl md:rounded-[4rem] p-5 md:p-14 text-white shadow-2xl group border border-white/5 mb-8 md:mb-12 transition-all duration-700 bg-slate-950 mx-auto w-full">
-        <div className="absolute inset-0 bg-gradient-to-br from-indigo-950/60 via-slate-900 to-black opacity-90"></div>
-
-        <div className="absolute top-0 right-0 w-[800px] h-[800px] bg-indigo-600/10 rounded-full blur-[140px] -mr-48 -mt-48 group-hover:bg-indigo-500/20 transition-all duration-1000"></div>
-
+      <div className="relative overflow-hidden rounded-3xl md:rounded-[3rem] p-5 md:p-14 text-white group border border-slate-800 mb-8 md:mb-12 transition-colors duration-300 bg-slate-950 mx-auto w-full">
         <div className="relative z-10">
           <div className="flex flex-col lg:flex-row gap-6 md:gap-12 items-center justify-between">
             <div className="flex-1 space-y-4 md:space-y-8 text-center lg:text-left w-full">
@@ -328,8 +323,8 @@ const LatestResultHero = React.memo(
                   animate={{ opacity: 1, x: 0 }}
                   className="inline-flex items-center gap-2 px-3 md:px-5 py-1.5 md:py-2 bg-indigo-500/10 rounded-full border border-indigo-500/30 text-[7px] md:text-[10px] font-black uppercase tracking-[0.2em] md:tracking-[0.3em] text-indigo-300"
                 >
-                  <Signal size={10} className="text-indigo-400 animate-pulse" />{" "}
-                  Signal Entrant • {result.drawName}
+                  <Signal size={10} className="text-indigo-400" />{" "}
+                  Signal Entrant · {result.drawName}
                 </motion.div>
                 <div className="inline-flex items-center gap-2 px-3 md:px-5 py-1.5 md:py-2 bg-emerald-500/10 rounded-full border border-emerald-500/30 text-[7px] md:text-[10px] font-black uppercase tracking-[0.2em] md:tracking-[0.3em] text-emerald-400">
                   <ShieldCheck size={10} /> {result.date}
@@ -486,17 +481,13 @@ const NextDrawWidget = React.memo(
       <motion.div
         initial={{ opacity: 0, scale: 0.98 }}
         animate={{ opacity: 1, scale: 1 }}
-        className={`lg:col-span-12 rounded-3xl md:rounded-[4rem] p-6 md:p-14 text-white relative overflow-hidden group transition-all duration-700 ${isUrgent ? "bg-rose-950/80 backdrop-blur-3xl border border-rose-500/40 ring-4 ring-rose-500/10 shadow-[0_0_50px_rgba(244,63,94,0.3)]" : "glass-card neural-border shadow-2xl"}`}
+        className={`lg:col-span-12 rounded-3xl p-6 md:p-14 text-white relative overflow-hidden group transition-colors duration-300 ${isUrgent ? "bg-rose-950/85 border border-rose-500/40" : "glass-card neural-border"}`}
       >
-        <div
-          className={`absolute top-0 right-0 w-[600px] h-[600px] rounded-full blur-[160px] -mr-48 -mt-48 transition-colors duration-1000 ${isUrgent ? "bg-rose-500/20" : "bg-indigo-600/10"}`}
-        ></div>
-
         <div className="relative z-10 flex flex-col h-full">
           <div className="flex justify-between items-start gap-2 flex-wrap">
             <div className="inline-flex items-center gap-2 md:gap-3 px-3 md:px-5 py-1.5 md:py-2 bg-white/5 rounded-full border border-white/10 backdrop-blur-2xl">
               <Clock
-                className={`w-3.5 h-3.5 md:w-5 md:h-5 ${isUrgent ? "text-rose-400 animate-spin" : "text-indigo-400"}`}
+                className={`w-3.5 h-3.5 md:w-5 md:h-5 ${isUrgent ? "text-rose-400" : "text-indigo-400"}`}
               />
               <span className="text-[8px] md:text-[11px] font-black uppercase tracking-widest text-slate-300">
                 {day} {time}
@@ -511,7 +502,7 @@ const NextDrawWidget = React.memo(
               </div>
             )}
             {isUrgent && (
-              <span className="px-2.5 md:px-4 py-1 md:py-1.5 bg-rose-600 text-white text-[7px] md:text-[9px] font-black uppercase rounded-lg animate-pulse shadow-lg shadow-rose-600/40">
+              <span className="px-2.5 md:px-4 py-1 md:py-1.5 bg-rose-600 text-white text-[7px] md:text-[9px] font-black uppercase rounded-lg">
                 Urgent
               </span>
             )}
@@ -856,7 +847,7 @@ export const GlobalDashboard: React.FC<GlobalDashboardProps> = React.memo(
                 <div className="flex items-center gap-2 bg-white/5 px-3 py-1 rounded-full border border-white/5">
                   <HeartPulse
                     size={14}
-                    className={`${pulseColor} animate-pulse`}
+                    className={pulseColor}
                   />
                   <span className="text-[8px] md:text-[10px] font-black text-slate-400 uppercase tracking-widest">
                     Nexus Pulse :{" "}
@@ -887,7 +878,7 @@ export const GlobalDashboard: React.FC<GlobalDashboardProps> = React.memo(
               className="group flex-1 md:flex-none px-2 py-3 md:px-10 md:py-5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-2xl transition-all shadow-xl flex flex-col sm:flex-row items-center justify-center gap-1.5 md:gap-4 active:scale-95 disabled:opacity-50 relative"
             >
               <div className="absolute top-1 right-2 flex items-center gap-0.5 sm:gap-1">
-                <div className="w-1 h-1 sm:w-1.5 sm:h-1.5 bg-emerald-500 rounded-full animate-pulse"></div>
+                <div className="w-1 h-1 sm:w-1.5 sm:h-1.5 bg-emerald-500 rounded-full"></div>
                 <span className="text-[5px] sm:text-[6px] text-emerald-500/70 font-black uppercase tracking-widest">
                   Auto
                 </span>
@@ -1037,13 +1028,13 @@ export const GlobalDashboard: React.FC<GlobalDashboardProps> = React.memo(
                               ) : isCompleted ? (
                                 <Signal
                                   size={12}
-                                  className="text-emerald-500 animate-pulse"
+                                  className="text-emerald-500"
                                 />
                               ) : (
                                 isNext && (
                                   <Clock
                                     size={12}
-                                    className="text-indigo-400 animate-spin"
+                                    className="text-indigo-400"
                                   />
                                 )
                               )}

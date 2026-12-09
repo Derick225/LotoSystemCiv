@@ -1,182 +1,245 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useState } from "react";
 import type { ScoreBreakdown } from "../types";
 import { Activity, Zap } from "lucide-react";
 import { useNexusStore } from "../store/useNexusStore";
+import { LABELS_MAP } from "../hooks/useAlgorithmSync";
 
 interface NeuralHeatmapGridProps {
   breakdown?: Record<number, ScoreBreakdown>;
   suggestedNumbers: number[];
+  candidates?: number[];
+  onSelectNumber?: (num: number) => void;
 }
 
-export const NeuralHeatmapGrid: React.FC<NeuralHeatmapGridProps> = React.memo(
-  ({ breakdown, suggestedNumbers }) => {
-    const setHoveredNumber = useNexusStore((state) => state.setHoveredNumber);
+type GridFilterMode = "all" | "top20" | "map";
 
-    const { grid, maxIntensity } = useMemo(() => {
+export const NeuralHeatmapGrid: React.FC<NeuralHeatmapGridProps> = React.memo(
+  ({ breakdown, suggestedNumbers, candidates = [], onSelectNumber }) => {
+    const inspectingNumber = useNexusStore((state) => state.inspectingNumber);
+    const setInspectingNumber = useNexusStore(
+      (state) => state.setInspectingNumber
+    );
+    const setHoveredNumber = useNexusStore((state) => state.setHoveredNumber);
+    const [filterMode, setFilterMode] = useState<GridFilterMode>("all");
+
+    const { grid, maxIntensity, top20Set } = useMemo(() => {
       const cells = Array.from({ length: 90 }, (_, i) => {
         const num = i + 1;
         const scores = breakdown?.[num];
-        if (!scores) return { num, intensity: 0, topAlgo: "n/d", scored: false };
+        if (!scores) {
+          return {
+            num,
+            intensity: 0,
+            topAlgoKey: "",
+            topAlgo: "n/d",
+            scored: false,
+          };
+        }
 
         let sum = 0;
         let count = 0;
         Object.values(scores).forEach((val) => {
-          if (typeof val === "number") {
+          if (typeof val === "number" && Number.isFinite(val)) {
             sum += val;
             count++;
           }
         });
         if (count === 0) {
-          return { num, intensity: 0, topAlgo: "n/d", scored: false };
+          return {
+            num,
+            intensity: 0,
+            topAlgoKey: "",
+            topAlgo: "n/d",
+            scored: false,
+          };
         }
         const avg = sum / count;
 
         let maxScore = -Infinity;
-        let topAlgo = "Consensus";
+        let topAlgoKey = "";
         Object.entries(scores).forEach(([key, val]) => {
           if (typeof val === "number" && val > maxScore) {
             maxScore = val;
-            topAlgo = key;
+            topAlgoKey = key;
           }
         });
+
+        const friendlyLabel =
+          (LABELS_MAP as Record<string, string>)[topAlgoKey] ||
+          topAlgoKey ||
+          "Consensus";
 
         return {
           num,
           intensity: avg,
-          topAlgo: topAlgo.charAt(0).toUpperCase() + topAlgo.slice(1),
+          topAlgoKey,
+          topAlgo: friendlyLabel,
           scored: true,
         };
       });
-      // Normalisation continue dérivée des données : l'intensité colorimétrique
-      // est relative au score consensus maximal réellement mesuré sur la grille.
-      const maxIntensity = cells.reduce((m, c) => Math.max(m, c.intensity), 0);
-      return { grid: cells, maxIntensity };
+
+      const maxVal = cells.reduce((m, c) => Math.max(m, c.intensity), 0);
+      const top20 = new Set(
+        [...cells]
+          .sort((a, b) => b.intensity - a.intensity || a.num - b.num)
+          .slice(0, 20)
+          .map((c) => c.num)
+      );
+
+      return { grid: cells, maxIntensity: maxVal, top20Set: top20 };
     }, [breakdown]);
 
-    return (
-      <div className="glass-card p-4 sm:p-6 md:p-8 rounded-3xl neural-border shadow-2xl relative overflow-hidden">
-        <div
-          className="absolute inset-0 pointer-events-none opacity-[0.03] z-20"
-          style={{
-            backgroundImage:
-              "linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06))",
-            backgroundSize: "100% 2px, 3px 100%",
-          }}
-        ></div>
+    const suggestedSet = useMemo(
+      () => new Set(suggestedNumbers),
+      [suggestedNumbers]
+    );
+    const candidateSet = useMemo(() => new Set(candidates), [candidates]);
 
-        <div className="flex justify-between items-end mb-8 relative z-10 px-2 gap-4">
-          <div>
-            <h4 className="text-sm font-black text-white uppercase tracking-[0.2em] flex items-center gap-3">
-              <Activity className="text-indigo-400" size={18} /> Matrice
-              Tensorielle 1-90
+    const handleCellClick = (num: number) => {
+      setInspectingNumber(num);
+      onSelectNumber?.(num);
+    };
+
+    return (
+      <div className="bg-slate-950 rounded-2xl border border-slate-800 p-5 md:p-6 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
+          <div className="space-y-1">
+            <h4 className="text-sm font-bold text-white tracking-tight flex items-center gap-2">
+              <Activity className="text-cyan-400" size={16} />
+              <span>Matrice Tensorielle 1–90</span>
             </h4>
-            <p className="text-[10px] text-slate-400 font-bold uppercase mt-1">
-              Séquençage des points chauds par fusion d'algorithmes (Cliquez
-              pour Analyse)
+            <p className="text-xs text-slate-400">
+              Intensité consensus sur les 90 numéros · Cliquer sur une cellule pour ouvrir l'attribution XAP
             </p>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg self-start sm:self-auto">
+            {(
+              [
+                { id: "all", label: "Tous (90)" },
+                { id: "top20", label: "Top 20" },
+                { id: "map", label: "MAP (5)" },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilterMode(tab.id)}
+                className={`px-3 py-1.5 text-xs font-mono font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  filterMode === tab.id
+                    ? "bg-cyan-500/20 text-cyan-300 border border-cyan-500/40"
+                    : "text-slate-400 hover:text-slate-200 border border-transparent"
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="grid grid-cols-10 gap-1 sm:gap-2 md:gap-3 relative z-10">
+        <div className="grid grid-cols-10 gap-1.5 sm:gap-2">
           {grid.map((cell) => {
-            const isSuggested = suggestedNumbers.includes(cell.num);
+            const isSuggested = suggestedSet.has(cell.num);
+            const isCandidate = !isSuggested && candidateSet.has(cell.num);
+            const isSelected = inspectingNumber === cell.num;
             const colorIntensity =
               maxIntensity > 0 ? cell.intensity / maxIntensity : 0;
 
-            return (
-              <div
-                key={cell.num}
-                onClick={() => setHoveredNumber(cell.num)}
-                className={`
-                                aspect-square rounded-md sm:rounded-xl flex items-center justify-center text-[8px] xs:text-[10px] md:text-xs font-black transition-all duration-500 relative group border cursor-pointer
-                                ${
-                                  isSuggested
-                                    ? "bg-gradient-to-br from-indigo-600 to-indigo-700 text-white border-indigo-400 scale-110 z-10 shadow-[0_0_15px_rgba(99,102,241,0.5)]"
-                                    : "text-slate-400 bg-slate-900/50 border-white/5 hover:border-indigo-400 hover:shadow-[0_0_10px_rgba(99,102,241,0.3)] hover:z-10 hover:text-white"
-                                }
-                            `}
-                style={{
-                  backgroundColor: isSuggested
-                    ? undefined
-                    : `rgba(79, 70, 229, ${colorIntensity * 0.25})`,
-                  borderColor: isSuggested
-                    ? undefined
-                    : `rgba(99, 102, 241, ${colorIntensity * 0.5})`,
-                }}
-              >
-                {cell.num}
+            const isDimmed =
+              (filterMode === "map" && !isSuggested) ||
+              (filterMode === "top20" && !top20Set.has(cell.num));
 
-                <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-3 hidden group-hover:block z-50 pointer-events-none animate-scale-in">
-                  <div className="bg-slate-900/95 backdrop-blur-xl text-white p-4 rounded-2xl shadow-2xl min-w-[160px] border border-indigo-500/50">
-                    <div className="flex justify-between items-center mb-3">
-                      <div className="text-[10px] font-black uppercase text-indigo-400">
-                        Vecteur #{cell.num}
-                      </div>
-                      <div className="p-1 bg-white/10 rounded-lg">
-                        <Zap size={10} className="text-amber-400" />
-                      </div>
+            return (
+              <button
+                key={cell.num}
+                type="button"
+                onClick={() => handleCellClick(cell.num)}
+                onMouseEnter={() => setHoveredNumber(cell.num)}
+                onMouseLeave={() => setHoveredNumber(null)}
+                className={`aspect-square rounded-lg flex flex-col items-center justify-center font-mono tabular-nums transition-all duration-150 relative group border cursor-pointer ${
+                  isSelected
+                    ? "ring-2 ring-cyan-400 border-cyan-300 text-white z-20 scale-105"
+                    : isSuggested
+                      ? "bg-indigo-600 text-white border-indigo-400 z-10 font-bold"
+                      : isCandidate
+                        ? "text-cyan-200 border-cyan-500/40 font-semibold hover:border-cyan-400"
+                        : "text-slate-300 border-slate-800 hover:border-slate-500 hover:text-white"
+                } ${isDimmed ? "opacity-20" : "opacity-100"}`}
+                style={
+                  !isSuggested
+                    ? {
+                        backgroundColor: `rgba(14, 116, 144, ${
+                          0.06 + colorIntensity * 0.38
+                        })`,
+                      }
+                    : undefined
+                }
+              >
+                <span className="text-[11px] sm:text-xs font-bold leading-none">
+                  {cell.num}
+                </span>
+                {cell.scored && (
+                  <span className="hidden md:block text-[8px] text-slate-300/80 mt-0.5 leading-none">
+                    {cell.intensity.toFixed(0)}
+                  </span>
+                )}
+
+                <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2 hidden group-hover:block z-50 pointer-events-none">
+                  <div className="bg-slate-900 text-white p-3 rounded-xl shadow-2xl min-w-[175px] border border-slate-700 text-left">
+                    <div className="flex justify-between items-center mb-1.5">
+                      <span className="text-[10px] font-mono font-bold text-cyan-400">
+                        N°{cell.num}{" "}
+                        {isSuggested
+                          ? "· MAP"
+                          : isCandidate
+                            ? "· Orbitale"
+                            : ""}
+                      </span>
+                      <Zap size={10} className="text-amber-400" />
                     </div>
-                    <div className="space-y-2">
-                      <div className="flex justify-between items-center">
-                        <span className="text-[10px] font-bold text-slate-500 uppercase">
-                          Score Consensus
-                        </span>
-                        <span className="text-sm font-black text-white">
+                    <div className="space-y-1 text-[11px] font-mono tabular-nums">
+                      <div className="flex justify-between">
+                        <span className="text-slate-400">Consensus</span>
+                        <span className="font-bold text-white">
                           {cell.scored ? cell.intensity.toFixed(1) : "n/d"}
                         </span>
                       </div>
-                      <div className="flex justify-between items-center">
-                        <span className="text-[10px] font-bold text-slate-500 uppercase">
-                          Dominance
-                        </span>
-                        <span className="text-xs font-bold text-indigo-300">
+                      <div className="flex justify-between gap-2">
+                        <span className="text-slate-400">Dominant</span>
+                        <span className="text-indigo-300 truncate max-w-[95px]">
                           {cell.topAlgo}
                         </span>
                       </div>
                     </div>
                   </div>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
 
-        <div className="mt-12 flex flex-wrap justify-center gap-8 border-t border-white/5 pt-10 relative z-10">
-          <div className="flex items-center gap-3">
-            <div className="w-4 h-4 rounded-md bg-indigo-600 shadow-md shadow-indigo-600/20 ring-1 ring-white/20"></div>
-            <div className="flex flex-col">
-              <span className="text-[10px] font-black text-white uppercase tracking-widest leading-none">
-                Top Inférence
-              </span>
-              <span className="text-[10px] text-slate-400 font-bold mt-1">
-                Cible IA Prioritaire
-              </span>
-            </div>
+        <div className="flex flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 pt-3 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-indigo-600 border border-indigo-400 inline-block" />
+              <span>MAP Prioritaire ({suggestedNumbers.length})</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-cyan-800/70 border border-cyan-500/40 inline-block" />
+              <span>Orbitales & Haute Pression</span>
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="w-3 h-3 rounded bg-slate-900 border border-slate-800 inline-block" />
+              <span>Bruit de Fond</span>
+            </span>
           </div>
-          <div className="flex items-center gap-3">
-            <div className="w-4 h-4 rounded-md bg-indigo-900/30 ring-1 ring-indigo-500/50"></div>
-            <div className="flex flex-col">
-              <span className="text-[10px] font-black text-white uppercase tracking-widest leading-none">
-                Activité Haute
-              </span>
-              <span className="text-[10px] text-slate-400 font-bold mt-1">
-                Pression Stochastique
-              </span>
-            </div>
-          </div>
-          <div className="flex items-center gap-3">
-            <div className="w-4 h-4 rounded-md bg-slate-900/50 border border-white/10"></div>
-            <div className="flex flex-col">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest leading-none">
-                Stable / Froid
-              </span>
-              <span className="text-[10px] text-slate-400 font-bold mt-1">
-                Bruit de fond
-              </span>
-            </div>
-          </div>
+          {inspectingNumber && (
+            <span className="font-mono text-cyan-300">
+              Inspecté : N°{inspectingNumber}
+            </span>
+          )}
         </div>
       </div>
     );
-  },
+  }
 );

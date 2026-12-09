@@ -286,7 +286,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                     <div className="flex items-center gap-2">
                       <Activity
                         size={12}
-                        className="text-fuchsia-400 animate-pulse"
+                        className="text-fuchsia-400"
                       />
                       <span className="text-[9px] font-black uppercase tracking-wider text-slate-300">
                         Indice de Confiance
@@ -472,7 +472,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                           <h4 className="text-xs font-black uppercase tracking-wider text-slate-300 flex items-center gap-2">
                             <Sliders
                               size={14}
-                              className="text-emerald-400 animate-pulse"
+                              className="text-emerald-400"
                             />
                             Auto-Calibration des Hyper-paramètres Réseaux
                           </h4>
@@ -501,7 +501,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                               {prediction.hyperparameters.hawkesDecay.toFixed(2)}
                             </span>
                           </div>
-                          <div className="w-full h-1.5 bg-slate-850 rounded-full overflow-hidden">
+                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-emerald-500 rounded-full"
                               style={{
@@ -525,7 +525,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                               cells
                             </span>
                           </div>
-                          <div className="w-full h-1.5 bg-slate-850 rounded-full overflow-hidden">
+                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-indigo-500 rounded-full"
                               style={{
@@ -548,7 +548,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                               {prediction.hyperparameters.gapVelocityWeight.toFixed(2)}x
                             </span>
                           </div>
-                          <div className="w-full h-1.5 bg-slate-850 rounded-full overflow-hidden">
+                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-fuchsia-500 rounded-full"
                               style={{
@@ -571,7 +571,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                               {prediction.hyperparameters.sgdLearningRate.toFixed(4)}
                             </span>
                           </div>
-                          <div className="w-full h-1.5 bg-slate-850 rounded-full overflow-hidden">
+                          <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
                             <div
                               className="h-full bg-teal-500 rounded-full"
                               style={{
@@ -616,7 +616,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                         <div className="flex items-center gap-2 text-amber-400 font-black text-[10px] uppercase tracking-wider">
                           <AlertCircle
                             size={14}
-                            className="animate-pulse text-amber-400 shrink-0"
+                            className="text-amber-400 shrink-0"
                           />
                           <span>
                             Protocole Adversaire Actif (Anti-Consensus)
@@ -650,7 +650,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                         </div>
                         <ul className="list-disc list-inside text-[9.5px] text-slate-400 leading-normal space-y-1">
                           {prediction.adversarialRisks.map((risk, idx) => (
-                            <li key={idx} className="text-rose-350/90">
+                            <li key={idx} className="text-rose-300/90">
                               {risk}
                             </li>
                           ))}
@@ -1062,9 +1062,9 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
             key="prediction-idle"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            className="flex flex-col items-center justify-center py-24 bg-slate-950/30 rounded-[2rem] border border-dashed border-slate-850 text-center p-6"
+            className="flex flex-col items-center justify-center py-24 bg-slate-950/30 rounded-2xl border border-dashed border-slate-800 text-center p-6"
           >
-            <div className="p-4 bg-indigo-500/5 rounded-full border border-indigo-500/10 mb-4 animate-bounce">
+            <div className="p-4 bg-indigo-500/5 rounded-full border border-indigo-500/10 mb-4">
               <BrainCircuit
                 size={32}
                 className="text-slate-600 dark:text-slate-400"

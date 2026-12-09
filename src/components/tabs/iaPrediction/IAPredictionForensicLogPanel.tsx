@@ -257,7 +257,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-850">
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800">
                 <div>
                   <span className="text-[8.5px] font-semibold text-slate-400 uppercase block">
                     Précision
@@ -330,7 +330,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                 </span>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-850">
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800">
                 <div>
                   <span className="text-[8.5px] font-semibold text-slate-400 uppercase block">
                     Précision
@@ -555,7 +555,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                   className={`px-2.5 py-1 rounded-lg text-[9.5px] font-bold uppercase transition-all cursor-pointer ${
                     forensicDateFilter === dateTab.id && !forensicCustomDate
                       ? "bg-cyan-600 text-white shadow-sm"
-                      : "bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-850"
+                      : "bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-800"
                   }`}
                 >
                   {dateTab.label}
@@ -624,7 +624,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                   className={`px-2.5 py-1 rounded-lg text-[9.5px] font-bold uppercase transition-all cursor-pointer ${
                     forensicFilter === tab.id
                       ? "bg-fuchsia-600 text-white shadow-sm"
-                      : "bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-850"
+                      : "bg-slate-950/60 text-slate-400 hover:text-slate-200 border border-slate-800"
                   }`}
                 >
                   {tab.label}
@@ -649,7 +649,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                 }`}
               >
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${autoPurgeEnabled ? "bg-indigo-400 animate-pulse" : "bg-slate-600"}`}
+                  className={`w-1.5 h-1.5 rounded-full ${autoPurgeEnabled ? "bg-indigo-400" : "bg-slate-600"}`}
                 />
                 Auto-Purge 90j {autoPurgeEnabled ? "activée" : "désactivée"}
               </span>
@@ -680,15 +680,15 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
 
       {/* Forensic Entries Content */}
       {loadingHistory ? (
-        <div className="flex flex-col items-center justify-center py-24 gap-4 animate-pulse">
+        <div className="flex flex-col items-center justify-center py-24 gap-4">
           <RefreshCw className="animate-spin text-fuchsia-500" />
           <p className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
             Reconstitution du journal médico-légal...
           </p>
         </div>
       ) : filteredForensicEntries.length === 0 ? (
-        <div className="flex flex-col items-center justify-center py-20 bg-slate-950/20 rounded-[2rem] border border-dashed border-slate-800 text-center p-6">
-          <div className="p-4 bg-fuchsia-500/5 rounded-full border border-fuchsia-500/10 mb-4 animate-pulse">
+        <div className="flex flex-col items-center justify-center py-20 bg-slate-950/20 rounded-2xl border border-dashed border-slate-800 text-center p-6">
+          <div className="p-4 bg-fuchsia-500/5 rounded-full border border-fuchsia-500/10 mb-4">
             <ShieldCheck size={32} className="text-slate-500" />
           </div>
           <h4 className="text-sm font-black text-slate-400 uppercase tracking-widest">
@@ -766,7 +766,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                     <div className="flex items-center gap-2 flex-wrap">
                       {res ? (
                         hits.length > 0 ? (
-                          <span className="text-[10px] font-black bg-emerald-500/10 text-emerald-400 px-2.5 py-0.5 rounded-full border border-emerald-500/30 uppercase tracking-wider flex items-center gap-1.5 animate-pulse">
+                          <span className="text-[10px] font-black bg-emerald-500/10 text-emerald-400 px-2.5 py-0.5 rounded-full border border-emerald-500/30 uppercase tracking-wider flex items-center gap-1.5">
                             <CheckCircle2 size={11} />
                             {hits.length} Exact Hit{hits.length > 1 ? "s" : ""}{" "}
                             ({precisionPct}% Précision)
@@ -788,7 +788,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                           {scheduleException.type === "HOLIDAY" ? "Jour Férié" : "Tirage Annulé"} — {scheduleException.label}
                         </span>
                       ) : (
-                        <span className="text-[10px] font-semibold bg-amber-500/10 text-amber-400 px-2.5 py-0.5 rounded-full border border-amber-500/20 uppercase tracking-wider flex items-center gap-1 animate-pulse">
+                        <span className="text-[10px] font-semibold bg-amber-500/10 text-amber-400 px-2.5 py-0.5 rounded-full border border-amber-500/20 uppercase tracking-wider flex items-center gap-1">
                           <HelpCircle size={11} />
                           En attente du tirage officiel
                         </span>
@@ -817,7 +817,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                         return (
                           <div key={n} className="relative">
                             {isHit && (
-                              <div className="absolute -inset-1 bg-emerald-500/30 rounded-full blur animate-pulse" />
+                              <div className="absolute -inset-1 bg-emerald-500/25 rounded-full" />
                             )}
                             {isNear && (
                               <div className="absolute -inset-1 bg-amber-500/20 rounded-full blur" />
@@ -850,7 +850,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                                 className={`w-7 h-7 rounded-lg flex items-center justify-center text-[10px] font-black border transition-all ${
                                   isHit
                                     ? "bg-emerald-600 border-emerald-400 text-white shadow-md shadow-emerald-900/30 ring-1 ring-emerald-400"
-                                    : "bg-slate-950 border-slate-850 text-slate-500"
+                                    : "bg-slate-950 border-slate-800 text-slate-500"
                                 }`}
                               >
                                 {gn}
@@ -931,7 +931,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                     onClick={(e) => e.stopPropagation()}
                   >
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-850">
+                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800">
                         <span className="text-[8.5px] font-black text-slate-500 uppercase tracking-wider block mb-1">
                           Moteur & Modèle Mathématique
                         </span>
@@ -955,7 +955,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                         </span>
                       </div>
 
-                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-850">
+                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800">
                         <span className="text-[8.5px] font-black text-slate-500 uppercase tracking-wider block mb-1">
                           Indices de Fiabilité Stochastique
                         </span>
@@ -974,7 +974,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                         </div>
                       </div>
 
-                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-850">
+                      <div className="bg-slate-950/60 p-3.5 rounded-xl border border-slate-800">
                         <span className="text-[8.5px] font-black text-slate-500 uppercase tracking-wider block mb-1">
                           Vérification Empirique
                         </span>
@@ -994,7 +994,7 @@ export const IAPredictionForensicLogPanel: React.FC<IAPredictionForensicLogPanel
                     </div>
 
                     {item.prediction.breakdown && (
-                      <div className="space-y-2 bg-slate-950/80 p-3.5 rounded-xl border border-slate-850">
+                      <div className="space-y-2 bg-slate-950/80 p-3.5 rounded-xl border border-slate-800">
                         <span className="text-[8.5px] font-black text-slate-400 uppercase tracking-wider block">
                           Densité d'Importance des Features XAP par Numéro
                         </span>

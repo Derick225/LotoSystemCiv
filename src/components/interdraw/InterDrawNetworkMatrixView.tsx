@@ -89,7 +89,7 @@ export const InterDrawNetworkMatrixView: React.FC<InterDrawNetworkMatrixViewProp
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div>
             <div className="inline-flex items-center gap-2 px-3 py-1 bg-indigo-500/10 border border-indigo-500/20 text-indigo-500 dark:text-indigo-400 font-black text-[10px] rounded-lg uppercase tracking-wider">
-              <Network size={13} className="animate-pulse" />
+              <Network size={13} />
               Graphe Complet All-to-All (AGENTS.md)
             </div>
             <h3 className="text-lg md:text-xl font-black text-slate-900 dark:text-white mt-1">

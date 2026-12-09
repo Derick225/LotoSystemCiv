@@ -7,15 +7,16 @@ import {
   Compass,
   Activity,
 } from "lucide-react";
+import { SignalOosBenchmarkPanel } from "./backtest/SignalOosBenchmarkPanel";
 
-export const FractalTab: React.FC<{ drawName: string }> = () => {
+export const FractalTab: React.FC<{ drawName: string }> = ({ drawName }) => {
   const regime = useNexusStore((state) => state.regime);
   const history = useNexusStore((state) => state.history);
   const loading = useNexusStore((state) => state.loading);
 
   if (loading)
     return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] gap-6 animate-pulse">
+      <div className="flex flex-col items-center justify-center min-h-[400px] gap-6">
         <p className="text-xs font-black uppercase tracking-[0.3em] text-slate-400">
           Analyse de la météo du jeu...
         </p>
@@ -68,14 +69,10 @@ export const FractalTab: React.FC<{ drawName: string }> = () => {
   }
 
   return (
-    <div className="space-y-10 animate-fade-in pb-16">
-      <div className="bg-slate-950 p-6 rounded-3xl text-white shadow-2xl border border-slate-800 text-center relative overflow-hidden">
-        <div className="absolute top-0 right-0 w-64 h-64 bg-white/5 rounded-full blur-[80px]"></div>
-
+    <div className="space-y-8 pb-16">
+      <div className="bg-slate-950/95 p-6 rounded-2xl text-white border border-slate-800 text-center relative overflow-hidden">
         <div className="relative z-10 flex flex-col items-center gap-6">
-          <div
-            className={`p-6 rounded-full ${color} shadow-2xl shadow-${color}/50 mb-4 animate-pulse`}
-          >
+          <div className={`p-5 rounded-full ${color} mb-2`}>
             {icon}
           </div>
 
@@ -83,13 +80,22 @@ export const FractalTab: React.FC<{ drawName: string }> = () => {
             Météo : {status}
           </h2>
 
-          <div className="bg-white/10 p-6 rounded-2xl max-w-xl mx-auto backdrop-blur-md">
-            <p className="text-lg font-medium leading-relaxed">
+          <div className="bg-slate-900/90 border border-slate-800 p-5 rounded-2xl max-w-xl mx-auto">
+            <p className="text-base font-medium leading-relaxed text-slate-200">
               "{description}"
             </p>
           </div>
         </div>
       </div>
+
+      {/* Audit Walk-Forward OOS */}
+      <SignalOosBenchmarkPanel
+        drawName={drawName}
+        domain="fractal"
+        title="Audit Walk-Forward · Régime Fractal, Weyl & Attracteur Chaos GP"
+        subtitle="Validation causale hors échantillon de l'exposant de Hurst et de la dimension de corrélation contre H₀ uniforme."
+        strategySlug="FRACTAL_CHAOS_OOS"
+      />
 
       {/* NOUVELLES DIMENSIONS MATHÉMATIQUES AVANCÉES (100% DÉTERMINISTES) */}
       <div className="glass-card neural-border p-8 rounded-3xl shadow-xl space-y-6">

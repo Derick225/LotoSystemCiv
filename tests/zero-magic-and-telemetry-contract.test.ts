@@ -185,4 +185,19 @@ describe("Audit Zéro Nombre Magique & Télémétrie Unifiée / Build Vercel WAS
     expect(buildContent).toContain("npm run verify:wasm -- --strict");
     expect(buildContent).toContain("public/loto_engine_bg.wasm");
   });
+
+  it("valide la cohérence du workflow GitHub Rust/WASM", () => {
+    const rootDir = path.resolve(__dirname, "..");
+    const workflowPath = path.join(rootDir, ".github", "workflows", "build-wasm.yml");
+    expect(fs.existsSync(workflowPath)).toBe(true);
+
+    const workflowContent = fs.readFileSync(workflowPath, "utf8");
+    expect(workflowContent).toContain("push:");
+    expect(workflowContent).toContain("deployment:");
+    expect(workflowContent).toContain("workflow_dispatch:");
+    expect(workflowContent).toContain("npm run build:wasm");
+    expect(workflowContent).toContain("npm run verify:wasm -- --strict");
+    expect(workflowContent).toContain("public/loto_engine_bg.wasm");
+    expect(workflowContent).toContain("[skip ci]");
+  });
 });

@@ -13,35 +13,62 @@ import {
 } from "recharts";
 
 import { LABELS_MAP } from "../hooks/useAlgorithmSync";
-import { AlgoKey } from "../shared/prediction.types";
 
 export const ExplainabilityDrawer: React.FC = () => {
   const inspectingNumber = useNexusStore((state) => state.inspectingNumber);
   const setInspectingNumber = useNexusStore(
-    (state) => state.setInspectingNumber,
+    (state) => state.setInspectingNumber
   );
   const lastPrediction = useNexusStore((state) => state.lastPrediction);
 
-  const expData = useMemo(() => {
-    if (!inspectingNumber || !lastPrediction?.explainabilityData) return null;
-    return lastPrediction.explainabilityData[inspectingNumber];
+  const resolvedData = useMemo(() => {
+    if (!inspectingNumber || !lastPrediction) return null;
+    const directExp = lastPrediction.explainabilityData?.[inspectingNumber];
+    if (directExp) {
+      return {
+        shapValues: directExp.shapValues || {},
+        topologicalTension: directExp.topologicalTension,
+        dnaOrbitingIndex: directExp.dnaOrbitingIndex,
+        physicsArchetype: directExp.physicsArchetype,
+        narrativeInterpretation: directExp.narrativeInterpretation,
+      };
+    }
+
+    const xapEntry = lastPrediction.xapExp?.find(
+      (x) => x.number === inspectingNumber
+    );
+    const bd = lastPrediction.breakdown?.[inspectingNumber];
+    if (!xapEntry && !bd) return null;
+
+    return {
+      shapValues: xapEntry?.shapleyValues || bd || {},
+      topologicalTension: null as number | null,
+      dnaOrbitingIndex: null as number | null,
+      physicsArchetype: xapEntry?.dominantAlgo
+        ? (LABELS_MAP as Record<string, string>)[String(xapEntry.dominantAlgo)] ||
+          String(xapEntry.dominantAlgo)
+        : undefined,
+      narrativeInterpretation: undefined as string | undefined,
+    };
   }, [inspectingNumber, lastPrediction]);
 
   const shapData = useMemo(() => {
-    if (!expData?.shapValues) return [];
-    return Object.entries(expData.shapValues)
+    if (!resolvedData?.shapValues) return [];
+    const entries = Object.entries(resolvedData.shapValues)
       .map(([algo, val]) => {
-        const friendlyName = (LABELS_MAP as Record<string, string>)[algo] || algo;
+        const friendlyName =
+          (LABELS_MAP as Record<string, string>)[algo] || algo;
         return {
           algo: friendlyName,
           rawKey: algo,
-          val: Number(val) || 0,
+          val: Math.max(0, Number(val) || 0),
         };
       })
       .sort((a, b) => b.val - a.val);
-  }, [expData]);
+    return entries.slice(0, 10);
+  }, [resolvedData]);
 
-  if (!inspectingNumber || !expData) return null;
+  if (!inspectingNumber || !resolvedData) return null;
 
   return (
     <AnimatePresence>
@@ -50,55 +77,65 @@ export const ExplainabilityDrawer: React.FC = () => {
         animate={{ y: 0 }}
         exit={{ y: "100%" }}
         transition={{ type: "spring", damping: 25, stiffness: 200 }}
-        className="fixed bottom-0 left-0 right-0 z-50 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border-t border-slate-200 dark:border-slate-800 shadow-2xl p-6 rounded-t-3xl max-h-[85vh] overflow-y-auto"
+        className="fixed bottom-0 left-0 right-0 z-50 bg-slate-950/95 backdrop-blur-xl border-t border-slate-800 shadow-2xl p-6 rounded-t-2xl max-h-[85vh] overflow-y-auto text-slate-100"
       >
-        <div className="max-w-4xl mx-auto">
-          <div className="flex justify-between items-start mb-6">
+        <div className="max-w-5xl mx-auto">
+          <div className="flex justify-between items-start mb-6 border-b border-slate-800 pb-4">
             <div>
-              <h2 className="text-2xl font-black text-slate-900 dark:text-white flex items-center gap-3">
-                <span className="w-10 h-10 bg-indigo-500 text-white flex items-center justify-center rounded-full text-xl shadow-lg">
+              <h2 className="text-xl font-bold text-white flex items-center gap-3">
+                <span className="w-10 h-10 bg-indigo-600 border border-indigo-400 text-white flex items-center justify-center rounded-full text-lg font-mono tabular-nums">
                   {inspectingNumber}
                 </span>
-                XAP : Diagnostic d'Attribution
+                <span>XAP · Diagnostic d'Attribution</span>
               </h2>
-              <p className="text-slate-500 text-xs uppercase tracking-widest mt-2 font-medium">
-                Pourquoi ce numéro a-t-il été suggéré ?
+              <p className="text-slate-400 text-xs mt-1">
+                Décomposition des canaux déterministes ayant contribué au score du numéro {inspectingNumber}.
               </p>
             </div>
             <button
+              type="button"
               onClick={() => setInspectingNumber(null)}
-              className="p-2 hover:bg-slate-100 dark:hover:bg-slate-800 rounded-full transition-colors"
+              className="p-2 hover:bg-slate-800 rounded-lg border border-slate-800 transition-colors cursor-pointer"
+              aria-label="Fermer l'inspecteur XAP"
             >
-              <X size={20} className="text-slate-500" />
+              <X size={18} className="text-slate-400" />
             </button>
           </div>
 
-          <div className="grid md:grid-cols-2 gap-8">
-            {/* SHAP Waterfall Chart Equivalent */}
-            <div className="space-y-4">
-              <h3 className="text-sm font-black text-slate-600 dark:text-slate-400 uppercase tracking-widest flex items-center gap-2">
-                <Network size={14} className="text-indigo-400" /> Poids
-                d'Inférence (SHAP)
+          <div className="grid md:grid-cols-2 gap-6">
+            <div className="space-y-3">
+              <h3 className="text-xs font-mono uppercase tracking-wider text-slate-400 flex items-center gap-2">
+                <Network size={14} className="text-cyan-400" />
+                <span>Contributions par Canal (Top {shapData.length})</span>
               </h3>
-              <div className="h-64 w-full bg-slate-50 dark:bg-slate-800/50 rounded-2xl p-4 border border-slate-100 dark:border-slate-800">
+              <div className="h-64 w-full bg-slate-900 rounded-xl p-4 border border-slate-800">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart
                     data={shapData}
                     layout="vertical"
-                    margin={{ top: 0, right: 0, left: 30, bottom: 0 }}
+                    margin={{ top: 0, right: 12, left: 20, bottom: 0 }}
                   >
-                    <XAxis type="number" hide />
+                    <XAxis
+                      type="number"
+                      tick={{ fontSize: 10, fill: "#64748b" }}
+                    />
                     <YAxis
                       dataKey="algo"
                       type="category"
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fontSize: 10, fill: "#64748b" }}
-                      width={80}
+                      tick={{ fontSize: 10, fill: "#94a3b8" }}
+                      width={120}
                     />
                     <Tooltip
-                      cursor={{ fill: "transparent" }}
-                      contentStyle={{ borderRadius: "12px", fontSize: "12px" }}
+                      cursor={{ fill: "rgba(255,255,255,0.04)" }}
+                      contentStyle={{
+                        backgroundColor: "#0f172a",
+                        borderColor: "#334155",
+                        borderRadius: "8px",
+                        fontSize: "11px",
+                        color: "#f8fafc",
+                      }}
                     />
                     <Bar dataKey="val" radius={[0, 4, 4, 0]}>
                       {shapData.map((_entry, index) => (
@@ -106,10 +143,10 @@ export const ExplainabilityDrawer: React.FC = () => {
                           key={`cell-${index}`}
                           fill={
                             index < 2
-                              ? "#6366f1"
+                              ? "#06b6d4"
                               : index < 5
-                                ? "#818cf8"
-                                : "#cbd5e1"
+                                ? "#6366f1"
+                                : "#475569"
                           }
                         />
                       ))}
@@ -119,55 +156,56 @@ export const ExplainabilityDrawer: React.FC = () => {
               </div>
             </div>
 
-            <div className="space-y-6">
-              {/* Topological Tension */}
-              <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-800">
-                <h3 className="text-xs font-black text-slate-600 dark:text-slate-400 uppercase tracking-widest flex items-center gap-2 mb-3">
-                  <ShieldAlert size={14} className="text-indigo-400" /> Tension
-                  Topologique
-                </h3>
-                <div className="flex items-end gap-3">
-                  <span className="text-3xl font-black font-mono text-indigo-500">
-                    {expData.topologicalTension.toFixed(2)}
-                  </span>
-                  <span className="text-xs text-slate-500 mb-1">
-                    Indice de résistance aux perturbations locales.
-                  </span>
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-4">
+                <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-1">
+                  <div className="text-[11px] font-mono uppercase text-slate-400 flex items-center gap-1.5">
+                    <ShieldAlert size={13} className="text-indigo-400" />
+                    <span>Tension Topologique</span>
+                  </div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-indigo-400">
+                    {typeof resolvedData.topologicalTension === "number"
+                      ? resolvedData.topologicalTension.toFixed(2)
+                      : "n/d"}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Stabilité locale aux perturbations
+                  </div>
+                </div>
+
+                <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-1">
+                  <div className="text-[11px] font-mono uppercase text-slate-400 flex items-center gap-1.5">
+                    <Atom size={13} className="text-emerald-400" />
+                    <span>Indice d'Orbitale ADN</span>
+                  </div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-emerald-400">
+                    {typeof resolvedData.dnaOrbitingIndex === "number"
+                      ? resolvedData.dnaOrbitingIndex.toFixed(4)
+                      : "n/d"}
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    Alignement spectral continu
+                  </div>
                 </div>
               </div>
 
-              {/* DNA Orbiting Index */}
-              <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-800">
-                <h3 className="text-xs font-black text-slate-600 dark:text-slate-400 uppercase tracking-widest flex items-center gap-2 mb-3">
-                  <Atom size={14} className="text-emerald-400" /> Indice
-                  d'Orbitale ADN
-                </h3>
-                <div className="flex items-end gap-3">
-                  <span className="text-3xl font-black font-mono text-emerald-500">
-                    {expData.dnaOrbitingIndex.toFixed(4)}
-                  </span>
-                  <span className="text-xs text-slate-500 mb-1">
-                    Alignement spectral continu avec la signature globale.
-                  </span>
-                </div>
-              </div>
-
-              {/* Narrative Context */}
-              <div className="bg-indigo-50 dark:bg-indigo-900/10 p-5 rounded-2xl border border-indigo-100 dark:border-indigo-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-xs font-black text-indigo-600 dark:text-indigo-400 uppercase tracking-widest flex items-center gap-2">
-                    <Cpu size={14} className="text-indigo-500" /> Synthèse XAP Déterministe
+              <div className="bg-slate-900 p-4 rounded-xl border border-slate-800 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-mono uppercase tracking-wider text-cyan-400 flex items-center gap-1.5">
+                    <Cpu size={13} />
+                    <span>Synthèse XAP Déterministe</span>
                   </h3>
-                  {expData.physicsArchetype && (
-                    <span className="px-2 py-0.5 rounded-md bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-bold text-[10px] uppercase tracking-wider">
-                      {expData.physicsArchetype}
+                  {resolvedData.physicsArchetype && (
+                    <span className="text-[11px] font-mono text-indigo-300">
+                      {resolvedData.physicsArchetype}
                     </span>
                   )}
                 </div>
-                <p className="text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed font-medium">
-                  {expData.narrativeInterpretation || (
-                    `Le numéro ${inspectingNumber} émerge avec une contribution primaire dominée par ${shapData[0]?.algo || "N/A"} et ${shapData[1]?.algo || "N/A"}. Sa résonance spectrale de ${expData.dnaOrbitingIndex != null ? expData.dnaOrbitingIndex.toFixed(4) : "n/d"} confirme sa convergence vers l'attracteur central du tirage.`
-                  )}
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {resolvedData.narrativeInterpretation ||
+                    `Le numéro ${inspectingNumber} est principalement porté par ${
+                      shapData[0]?.algo || "n/d"
+                    }${shapData[1] ? ` et ${shapData[1].algo}` : ""}. Valeurs strictement issues du tenseur de score du tirage actif.`}
                 </p>
               </div>
             </div>

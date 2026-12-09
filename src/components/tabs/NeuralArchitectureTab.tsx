@@ -20,6 +20,7 @@ import { motion, AnimatePresence } from "framer-motion";
 import { audioEngine } from "../../utils/audioEngine";
 import { LCG } from "../../utils/mathUtils";
 import { NeuralWeightsAuditDashboard } from "../prediction/NeuralWeightsAuditDashboard";
+import { SignalOosBenchmarkPanel } from "./backtest/SignalOosBenchmarkPanel";
 
 
 interface NodeData {
@@ -309,7 +310,7 @@ export const NeuralArchitectureTab: React.FC = () => {
                 scaleClass = "scale-110";
               } else if (isInPath) {
                 bgClass =
-                  "bg-emerald-500 border-emerald-400 text-white shadow-lg z-20 animate-pulse";
+                  "bg-emerald-500 border-emerald-400 text-white shadow-lg z-20";
                 scaleClass = "scale-105";
               } else if (isLinked) {
                 bgClass =
@@ -464,7 +465,7 @@ export const NeuralArchitectureTab: React.FC = () => {
                 >
                   <Share2
                     size={64}
-                    className="text-slate-600 mb-6 animate-pulse-slow"
+                    className="text-slate-600 mb-6"
                   />
                   <p className="text-sm font-bold text-slate-400">
                     Sélectionnez un vecteur dans la matrice pour démarrer la
@@ -498,6 +499,13 @@ export const NeuralArchitectureTab: React.FC = () => {
           )}
         </div>
       </div>
+
+      <SignalOosBenchmarkPanel
+        drawName={drawName || "NATIONAL"}
+        domain="neural_graph"
+        title="Banc Walk-Forward OOS · Graphe Neuronal d'Affinité"
+        subtitle="Évalue la centralité pondérée et la propagation par communauté hors échantillon contre la loi uniforme H₀."
+      />
 
       {/* Modal Dashboard d'Audit des Poids Neuronaux */}
       <AnimatePresence>

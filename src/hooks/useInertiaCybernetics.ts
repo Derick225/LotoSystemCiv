@@ -21,6 +21,17 @@ import {
 } from "../services/prediction/systemInertiaEngine";
 import { computeRobustHurst } from "../services/mathCore";
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
+import {
+  evaluateInertiaCyberneticWalkForwardOos,
+  type DomainWalkForwardOosComparison,
+} from "../services/backtest/moduleOosValidators";
+import {
+  buildUnifiedForensicFromSimulationScenario,
+  createSimulationScenarioRecord,
+  saveSimulationScenario,
+  setPendingWhatIfScenario,
+} from "../services/backtest/oosBenchmarkContract";
+import { generateUnifiedForensicScenarioPDF } from "../services/exportService";
 
 export interface ScatterPoint {
   num: number;
@@ -65,6 +76,10 @@ export function useInertiaCybernetics(drawName: string) {
   // Backtesting stats state for retroactive audits
   const [isBacktesting, setIsBacktesting] = useState<boolean>(false);
   const [backtestStats, setBacktestStats] = useState<InertiaBacktestResult | null>(null);
+  const [oosComparison, setOosComparison] = useState<DomainWalkForwardOosComparison | null>(null);
+  const [oosSavedNotice, setOosSavedNotice] = useState<boolean>(false);
+
+  const globalWeights = useNexusStore((state) => state.globalWeights);
 
   // Load persisted calibration for active draw on mount / draw change (Tirage Isolation Rule)
   useEffect(() => {
@@ -76,6 +91,8 @@ export function useInertiaCybernetics(drawName: string) {
     setDampingRatio(saved.dampingRatio);
     setOptimizedVector(null);
     setBacktestStats(null);
+    setOosComparison(null);
+    setOosSavedNotice(false);
   }, [drawName]);
 
   // Hurst mesuré sur l'historique PROPRE au tirage (estimateur R/S robuste) : source primaire.
@@ -297,14 +314,25 @@ export function useInertiaCybernetics(drawName: string) {
     audioEngine.play("loading");
 
     try {
-      const result = await runDeterministicInertiaBacktest(
-        pureHistory,
-        drawName,
-        currentModifiers,
-        hurst,
-        25
-      );
+      const [result, oosBench] = await Promise.all([
+        runDeterministicInertiaBacktest(
+          pureHistory,
+          drawName,
+          currentModifiers,
+          hurst,
+          25
+        ),
+        evaluateInertiaCyberneticWalkForwardOos({
+          drawName,
+          history: pureHistory,
+          modifiers: currentModifiers,
+          weights: globalWeights,
+          depth: Math.min(25, Math.max(8, pureHistory.length - 6)),
+        }),
+      ]);
       setBacktestStats(result);
+      setOosComparison(oosBench);
+      setOosSavedNotice(false);
       audioEngine.play("success");
       showToast(
         `Rétro-audit de l'inertie complété sur ${result.trials} tirages réels antérieurs.`,
@@ -316,7 +344,7 @@ export function useInertiaCybernetics(drawName: string) {
     } finally {
       setIsBacktesting(false);
     }
-  }, [pureHistory, drawName, currentModifiers, hurst, showToast]);
+  }, [pureHistory, drawName, currentModifiers, globalWeights, hurst, showToast]);
 
   // Réinitialisation des contrôles
   const resetControls = useCallback(() => {
@@ -372,6 +400,76 @@ export function useInertiaCybernetics(drawName: string) {
     showToast("Vecteur d'inertie projeté vers le Générateur Combinatoire.", "info");
   }, [optimizedVector, navigateToModule, showToast]);
 
+  const buildInertiaOosScenario = useCallback(() => {
+    if (!oosComparison) return null;
+    return createSimulationScenarioRecord({
+      sourceModule: "walk_forward",
+      label: `Inertie ζ=${dampingRatio.toFixed(2)} · ${oosComparison.activeMetrics.evaluatedDraws}T`,
+      drawName,
+      weights: oosComparison.effectiveWeights,
+      engineConfig: {
+        temporalDepth: Math.max(25, pureHistory.length),
+        isForensicOptimized: false,
+        useSpatioTemporalHawkes: false,
+        adversarialMode: false,
+        forcedOutsiderCount: null,
+      },
+      simulationParams: {
+        depth: oosComparison.activeMetrics.evaluatedDraws,
+        strategy: `INERTIA_ZETA_${dampingRatio.toFixed(2)}`,
+        initialBankroll: 50000,
+        unitBet: 200,
+        payoutModel: "LEGACY",
+      },
+      oosMetrics: oosComparison.activeMetrics,
+    });
+  }, [oosComparison, dampingRatio, drawName, pureHistory.length]);
+
+  const handleSaveOosScenario = useCallback(() => {
+    const rec = buildInertiaOosScenario();
+    if (!rec) return;
+    saveSimulationScenario(rec);
+    setOosSavedNotice(true);
+    audioEngine.play("success");
+    showToast(`Scénario "${rec.label}" archivé dans le coffre OOS.`, "success");
+  }, [buildInertiaOosScenario, showToast]);
+
+  const handleExportOosJson = useCallback(() => {
+    const rec = buildInertiaOosScenario();
+    if (!rec) return;
+    const forensic = buildUnifiedForensicFromSimulationScenario(rec, pureHistory);
+    const blob = new Blob([JSON.stringify(forensic, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `oos_inertia_${drawName.toLowerCase().replace(/\s+/g, "_")}_${Date.now()}.json`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast("Audit OOS d'Inertie exporté en JSON.", "success");
+  }, [buildInertiaOosScenario, pureHistory, drawName, showToast]);
+
+  const handleExportOosPdf = useCallback(async () => {
+    const rec = buildInertiaOosScenario();
+    if (!rec) return;
+    try {
+      const forensic = buildUnifiedForensicFromSimulationScenario(rec, pureHistory);
+      await generateUnifiedForensicScenarioPDF(forensic);
+      showToast("Audit OOS d'Inertie exporté en PDF.", "success");
+    } catch (err: any) {
+      showToast("Erreur export PDF : " + (err?.message || "inconnue"), "error");
+    }
+  }, [buildInertiaOosScenario, pureHistory, showToast]);
+
+  const handleOpenOosWhatIf = useCallback(() => {
+    const rec = buildInertiaOosScenario();
+    if (!rec) return;
+    setPendingWhatIfScenario(rec);
+    navigateToModule("Simulation", "what_if");
+    showToast("Configuration d'inertie transférée vers What-If.", "info");
+  }, [buildInertiaOosScenario, navigateToModule, showToast]);
+
   return {
     viscosityGain,
     massGain,
@@ -383,6 +481,8 @@ export function useInertiaCybernetics(drawName: string) {
     isBacktesting,
     backtestStats,
     setBacktestStats,
+    oosComparison,
+    oosSavedNotice,
     pureHistory,
     hurst,
     hurstIsMeasured,
@@ -400,5 +500,9 @@ export function useInertiaCybernetics(drawName: string) {
     handleSavePrimaryTicket,
     handleSaveSecondaryTicket,
     handleExportToCoveringDesigns,
+    handleSaveOosScenario,
+    handleExportOosJson,
+    handleExportOosPdf,
+    handleOpenOosWhatIf,
   };
 }

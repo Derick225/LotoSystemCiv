@@ -392,73 +392,76 @@ export const GapRangeSequenceWidget: React.FC<GapRangeSequenceWidgetProps> = ({
     .slice(0, 12);
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-3xl p-5 md:p-8 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
+    <div className="bg-slate-950/95 rounded-2xl p-5 md:p-7 border border-slate-800 space-y-6">
       {/* Header Banner */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-5">
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-5">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <div className="p-2 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20">
-              <Layers size={18} />
-            </div>
-            <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-1 rounded-full bg-indigo-500/10 text-indigo-600 dark:text-indigo-400">
-              Markov • 1-Wasserstein • Quotas Hamilton-Hare
+          <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400 flex-wrap">
+            <span className="text-indigo-400 font-bold uppercase tracking-wider inline-flex items-center gap-1.5">
+              <Layers size={14} />
+              Markov · 1-Wasserstein · Quotas Hamilton-Hare
             </span>
-            <span className="text-[10px] font-mono text-slate-400">
-              {report.totalAnalyzedDraws} tirages purifiés • {drawName}
+            <span aria-hidden="true">·</span>
+            <span>
+              {report.totalAnalyzedDraws} tirages purifiés · {drawName}
             </span>
           </div>
-          <h3 className="text-lg md:text-xl font-black text-slate-900 dark:text-white tracking-tight">
+          <h3 className="text-lg md:text-xl font-black text-white uppercase tracking-tight">
             Séquences & Patterns des Écarts par Tranches
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 max-w-3xl leading-relaxed">
+          <p className="text-xs text-slate-400 max-w-3xl leading-relaxed">
             Modélisation bayésienne par gain d’information (Divergence KL), distance topologique Earth-Mover (1-Wasserstein) et combinaison de Z-scores homogènes par la méthode de Stouffer (tranche, sécheresse, hasard de Silverman, affinité, écho W1) pour projeter les quotas Hamilton-Hare et synthétiser la sélection optimale.
           </p>
         </div>
 
         {/* Sub-navigation */}
-        <div className="flex items-center gap-1.5 bg-slate-100 dark:bg-slate-800/90 p-1.5 rounded-2xl self-start lg:self-center flex-wrap">
+        <div className="flex items-center gap-1 bg-slate-900 border border-slate-800 p-1 rounded-xl self-start lg:self-center flex-wrap">
           <button
+            type="button"
             onClick={() => setActiveSubTab('forecast')}
-            className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
               activeSubTab === 'forecast'
-                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Sparkles size={14} />
+            <Sparkles size={13} />
             Projection & Réservoirs
           </button>
           <button
+            type="button"
             onClick={() => setActiveSubTab('timeline')}
-            className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
               activeSubTab === 'timeline'
-                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
-            <History size={14} />
+            <History size={13} />
             Séquences Récentes
           </button>
           <button
+            type="button"
             onClick={() => setActiveSubTab('matrix')}
-            className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
               activeSubTab === 'matrix'
-                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Grid size={14} />
+            <Grid size={13} />
             Transitions & Échos W1
           </button>
           <button
+            type="button"
             onClick={() => setActiveSubTab('simulator')}
-            className={`px-3 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
+            className={`px-3 py-1.5 rounded-lg text-xs font-mono font-bold transition-colors flex items-center gap-1.5 cursor-pointer ${
               activeSubTab === 'simulator'
-                ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-sm'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                ? 'bg-indigo-600 text-white'
+                : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Sliders size={14} />
+            <Sliders size={13} />
             Simulateur & Backtest
           </button>
         </div>
@@ -466,16 +469,16 @@ export const GapRangeSequenceWidget: React.FC<GapRangeSequenceWidgetProps> = ({
 
       {/* Executive Summary & Regime KPIs */}
       <div className="grid grid-cols-1 md:grid-cols-4 gap-3.5">
-        <div className="md:col-span-2 p-4 rounded-2xl bg-gradient-to-br from-indigo-500/10 via-purple-500/5 to-transparent border border-indigo-500/20 flex flex-col justify-between">
+        <div className="md:col-span-2 p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col justify-between">
           <div className="flex items-center justify-between mb-2">
-            <span className="text-[10px] font-black uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+            <span className="text-[10px] font-mono font-bold uppercase tracking-wider text-indigo-400">
               Synthèse Stratégique Markov-Wasserstein
             </span>
-            <span className="text-[10px] font-mono font-bold text-slate-500">
+            <span className="text-[10px] font-mono font-bold text-slate-400 tabular-nums">
               Stabilité Régime : {(report.reasoning.regimeStabilityIndex * 100).toFixed(0)}%
             </span>
           </div>
-          <p className="text-xs font-medium text-slate-700 dark:text-slate-200 leading-relaxed">
+          <p className="text-xs font-medium text-slate-300 leading-relaxed">
             {report.narrativeSummary}
           </p>
         </div>

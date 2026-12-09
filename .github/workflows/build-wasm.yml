@@ -1,0 +1,162 @@
+name: Build & Verify Rust/WASM
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+      - 'release/**'
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+      - master
+  deployment: {}
+  release:
+    types:
+      - published
+  workflow_dispatch:
+    inputs:
+      commit_wasm:
+        description: 'Committer et pousser le binaire WASM recompilé si modifié'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  deployments: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-wasm:
+    name: Compile Rust/WASM & Strict ABI Check
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      !contains(github.event.head_commit.message, '[skip ci]') &&
+      !contains(github.event.head_commit.message, '[skip wasm]')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Configuration de Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Configuration de la toolchain Rust (wasm32-unknown-unknown)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo & Crates Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/loto-core
+            crates/loto-engine
+
+      - name: Installation de wasm-pack
+        run: |
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          if ! command -v wasm-pack >/dev/null 2>&1; then
+            curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+          fi
+          rustc --version
+          cargo --version
+          wasm-pack --version
+
+      - name: Installation des dépendances Node.js
+        run: npm ci
+
+      - name: Tests unitaires Rust (loto-core & loto-engine)
+        run: |
+          cargo test --manifest-path crates/loto-core/Cargo.toml
+          cargo test --manifest-path crates/loto-engine/Cargo.toml
+
+      - name: Recompilation WASM & vérification stricte de l'ABI
+        run: |
+          # Le séparateur "--" est requis pour transmettre --strict à scripts/verify-wasm-abi.ts via npm
+          npm run build:wasm && npm run verify:wasm -- --strict
+
+      - name: Contrôle des artefacts WASM générés
+        run: |
+          for artifact in \
+            public/loto_engine_bg.wasm \
+            crates/loto-engine/pkg/loto_engine_bg.wasm \
+            crates/loto-engine/pkg/loto_engine.js \
+            crates/loto-engine/pkg/loto_engine.d.ts; do
+            if [ ! -s "$artifact" ]; then
+              echo "::error::Artefact WASM manquant ou vide : $artifact"
+              exit 1
+            fi
+          done
+
+          WASM_SIZE=$(wc -c < public/loto_engine_bg.wasm | tr -d ' ')
+          WASM_SHA256=$(sha256sum public/loto_engine_bg.wasm | awk '{print $1}')
+          {
+            echo "### Rust/WASM Build Summary"
+            echo "- **ABI Strict Check**: \`PASS\`"
+            echo "- **public/loto_engine_bg.wasm**: \`${WASM_SIZE}\` octets"
+            echo "- **SHA-256**: \`${WASM_SHA256}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Validation intégration WASM & Build Vite
+        run: |
+          npx vitest run \
+            tests/wasmNativeExecution.test.ts \
+            tests/lotoEngineBridge.test.ts \
+            tests/rust-wasm-integration.test.ts
+          npm run build
+
+      - name: Publication des artefacts WASM & dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: loto-engine-wasm-${{ github.sha }}
+          path: |
+            public/loto_engine_bg.wasm
+            crates/loto-engine/pkg/
+            dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Synchronisation Git du binaire WASM recompilé
+        if: >-
+          success() &&
+          github.event.repository.fork == false &&
+          startsWith(github.ref, 'refs/heads/') &&
+          (
+            github.event_name == 'push' ||
+            (github.event_name == 'workflow_dispatch' && inputs.commit_wasm == true)
+          )
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add public/loto_engine_bg.wasm
+
+          if git ls-files --error-unmatch crates/loto-engine/pkg/loto_engine.js >/dev/null 2>&1; then
+            git add -f \
+              crates/loto-engine/pkg/loto_engine.js \
+              crates/loto-engine/pkg/loto_engine.d.ts \
+              crates/loto-engine/pkg/loto_engine_bg.wasm \
+              crates/loto-engine/pkg/loto_engine_bg.wasm.d.ts \
+              crates/loto-engine/pkg/package.json
+          fi
+
+          if git diff --cached --quiet; then
+            echo "Aucun changement détecté sur le binaire WASM suivi."
+          else
+            git commit -m "chore(wasm): recompile Rust/WASM binary & verify strict ABI [skip ci]"
+            if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "::warning::Impossible de pousser le commit WASM (protections de branche ou permissions Actions). L'artefact WASM compilé reste disponible."
+            fi
+          fi

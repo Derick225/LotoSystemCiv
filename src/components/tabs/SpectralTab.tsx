@@ -9,6 +9,7 @@ import {
   Activity,
 } from "lucide-react";
 import { computeSVD } from "../../services/mathCore";
+import { SignalOosBenchmarkPanel } from "./backtest/SignalOosBenchmarkPanel";
 
 export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
   const spectral = useNexusStore((state) => state.spectral);
@@ -96,8 +97,8 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
 
   if (loading || spectral.length === 0)
     return (
-      <div className="flex flex-col items-center justify-center min-h-[400px] gap-6 animate-pulse">
-        <Zap className="text-indigo-500 animate-bounce" size={48} />
+      <div className="flex flex-col items-center justify-center min-h-[400px] gap-6">
+        <Zap className="text-indigo-500" size={48} />
         <p className="text-xs font-black uppercase tracking-[0.3em] text-slate-400">
           Scan des potentiels énergétiques...
         </p>
@@ -105,10 +106,9 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
     );
 
   return (
-    <div className="space-y-8 animate-fade-in pb-16 w-full">
+    <div className="space-y-8 pb-16 w-full">
       {/* Header Hero */}
-      <div className="bg-slate-950 p-8 md:p-8 rounded-3xl text-white shadow-2xl relative overflow-hidden border border-slate-800">
-        <div className="absolute top-0 right-0 w-80 h-80 bg-indigo-500/10 rounded-full blur-[100px] -mr-20 -mt-20"></div>
+      <div className="bg-slate-950/95 p-6 md:p-8 rounded-2xl text-white relative overflow-hidden border border-slate-800">
         <div className="relative z-10 flex flex-col md:flex-row justify-between items-center gap-8">
           <div className="flex-1">
             <h3 className="text-3xl md:text-4xl font-black tracking-tighter mb-4 flex items-center gap-3">
@@ -122,8 +122,8 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
               prochain tirage.
             </p>
           </div>
-          <div className="bg-white/5 p-6 rounded-3xl border border-white/10 text-center min-w-[200px]">
-            <div className="text-amber-400 font-black text-4xl mb-1">
+          <div className="bg-slate-900/80 p-6 rounded-2xl border border-slate-800 text-center min-w-[200px]">
+            <div className="text-amber-400 font-black text-4xl font-mono tabular-nums mb-1">
               {typeof maxEnergy === "number" ? `${maxEnergy}%` : "n/d"}
             </div>
             <div className="text-[10px] font-black uppercase tracking-widest text-slate-500">
@@ -133,11 +133,17 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
         </div>
       </div>
 
-      {/* Synthèse Harmonique Temporelle & SVD Card */}
-      <div className="glass-card neural-border p-6 rounded-3xl shadow-sm relative overflow-hidden">
-        <div className="absolute top-0 left-0 w-64 h-64 bg-indigo-500/5 rounded-full blur-[80px] -ml-10 -mt-10"></div>
-        <div className="absolute bottom-0 right-0 w-64 h-64 bg-purple-500/5 rounded-full blur-[80px] -mr-10 -mb-10"></div>
+      {/* Audit Walk-Forward OOS */}
+      <SignalOosBenchmarkPanel
+        drawName={drawName}
+        domain="spectral"
+        title="Audit Walk-Forward · Spectre FFT & Ondelettes Continues (CWT)"
+        subtitle="Évaluation causale hors échantillon des modes spectraux et énergies harmoniques contre H₀ uniforme."
+        strategySlug="SPECTRAL_CWT_OOS"
+      />
 
+      {/* Synthèse Harmonique Temporelle & SVD Card */}
+      <div className="glass-card neural-border p-6 rounded-2xl border border-slate-200 dark:border-slate-800 relative overflow-hidden">
         <div className="relative z-10 space-y-6">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-5">
             <div>
@@ -153,12 +159,12 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
               </h4>
             </div>
             <div className="bg-slate-50 dark:bg-slate-950 px-4 py-2 rounded-2xl border border-slate-200 dark:border-slate-800 flex items-center gap-3">
-              <Zap size={16} className="text-amber-500 animate-pulse" />
+              <Zap size={16} className="text-amber-500" />
               <div>
                 <div className="text-[9px] font-black uppercase tracking-widest text-slate-400">
                   Facteur Périodique (T)
                 </div>
-                <div className="text-sm font-mono font-black text-slate-900 dark:text-amber-400">
+                <div className="text-sm font-mono font-black text-slate-900 dark:text-amber-400 tabular-nums">
                   {dominantPeriod !== null ? `${dominantPeriod} Cycles` : "n/d"}
                 </div>
               </div>
@@ -265,8 +271,7 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
 
       {/* CWT: Continuous Wavelet Transform Card */}
       {wavelet && wavelet.length > 0 && (
-        <div className="glass-card neural-border p-6 rounded-3xl shadow-sm relative overflow-hidden border border-slate-100 dark:border-slate-800 bg-slate-900/40">
-          <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/5 rounded-full blur-[80px] -mr-10 -mt-10"></div>
+        <div className="glass-card neural-border p-6 rounded-2xl relative overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-900/40">
 
           <div className="relative z-10 space-y-6">
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-slate-100 dark:border-slate-800 pb-5">
@@ -414,7 +419,7 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                   </div>
                 </div>
                 <div
-                  className="transition-all duration-300 animate-pulse"
+                  className="transition-colors duration-300"
                   style={{ color: activeColor }}
                 >
                   {saturationRatio > 0.5 ? (
@@ -442,9 +447,7 @@ export const SpectralTab: React.FC<{ drawName: string }> = ({ drawName }) => {
                       width: `${m.energy}%`,
                       background: `linear-gradient(to right, rgb(16, 185, 129), ${activeColor})`,
                     }}
-                  >
-                    <div className="absolute inset-0 bg-white/10 animate-[shimmer_2s_infinite]"></div>
-                  </div>
+                  />
                 </div>
               </div>
 

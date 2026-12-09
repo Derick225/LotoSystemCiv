@@ -20,6 +20,7 @@ import { INERTIA_DAMPING_DOMAIN } from "../../services/prediction/systemInertiaE
 import { useInertiaCybernetics } from "../../hooks/useInertiaCybernetics";
 import { InertiaPhaseSpacePlot } from "../inertia/InertiaPhaseSpacePlot";
 import { InertiaTimeMachineReport } from "../inertia/InertiaTimeMachineReport";
+import { OosBenchmarkContractStrip } from "./backtest/OosBenchmarkContractStrip";
 
 export const InertiaOptimizerTab: React.FC<{ drawName: string }> = ({ drawName }) => {
   const {
@@ -33,6 +34,8 @@ export const InertiaOptimizerTab: React.FC<{ drawName: string }> = ({ drawName }
     isBacktesting,
     backtestStats,
     setBacktestStats,
+    oosComparison,
+    oosSavedNotice,
     hurstIsMeasured,
     computedMetrics,
     dampingRegime,
@@ -47,29 +50,28 @@ export const InertiaOptimizerTab: React.FC<{ drawName: string }> = ({ drawName }
     handleSavePrimaryTicket,
     handleSaveSecondaryTicket,
     handleExportToCoveringDesigns,
+    handleSaveOosScenario,
+    handleExportOosJson,
+    handleExportOosPdf,
+    handleOpenOosWhatIf,
   } = useInertiaCybernetics(drawName);
 
   return (
     <div className="space-y-6" id="system-inertia-optimizer-root">
       {/* Top Cybernetic Banner */}
-      <div className="bg-gradient-to-br from-slate-900 via-slate-950 to-indigo-950/40 p-6 rounded-[2rem] border border-cyan-500/20 shadow-2xl relative overflow-hidden group">
-        <div className="absolute top-0 right-0 w-72 h-72 bg-cyan-500/10 rounded-full blur-[90px] pointer-events-none group-hover:bg-cyan-500/15 transition-all duration-700" />
-        <div className="absolute -bottom-10 -left-10 w-52 h-52 bg-indigo-500/10 rounded-full blur-[70px] pointer-events-none" />
-
-        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 relative z-10">
+      <div className="bg-slate-950/95 p-6 rounded-2xl border border-slate-800 relative">
+        <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6">
           <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span className="p-2 bg-cyan-500/10 text-cyan-400 rounded-xl border border-cyan-500/30 shadow-inner">
-                <Gauge size={18} className="animate-pulse" />
+            <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-400">
+              <span className="inline-flex items-center gap-1.5 text-cyan-400 font-bold">
+                <Gauge size={16} />
+                <span>Moteur Cybernétique du 2nd Ordre</span>
               </span>
-              <span className="text-[10px] font-black uppercase tracking-widest text-cyan-400 bg-cyan-500/5 px-2.5 py-1 rounded-md border border-cyan-500/20">
-                Moteur Cybernétique du 2nd Ordre
-              </span>
-              <span className="text-[10px] font-mono text-slate-400 bg-slate-900/80 px-2 py-0.5 rounded border border-white/5">
-                N_max = {computedMetrics.safeMaxNum}
-              </span>
-              <span className="text-[10px] font-mono text-cyan-300 bg-cyan-950/60 px-2 py-0.5 rounded border border-cyan-500/30 flex items-center gap-1">
-                <CheckCircle2 size={11} className="text-cyan-400" />
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">N_max = {computedMetrics.safeMaxNum}</span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1 text-cyan-300">
+                <CheckCircle2 size={12} />
                 Calibration Dédiée : {drawName}
               </span>
             </div>
@@ -297,7 +299,7 @@ export const InertiaOptimizerTab: React.FC<{ drawName: string }> = ({ drawName }
               <div className="space-y-1.5 pt-2 border-t border-white/5">
                 <div className="flex justify-between items-center text-[10px]">
                   <span className="font-bold text-pink-400 uppercase tracking-wider flex items-center gap-1">
-                    <Waves size={10} className="animate-pulse" /> Amortissement Oscillatoire (ζ)
+                    <Waves size={10} /> Amortissement Oscillatoire (ζ)
                   </span>
                   <span className={`font-mono font-black ${dampingRegime.color}`}>
                     {dampingRatio.toFixed(2)} {dampingRegime.label}
@@ -415,10 +417,9 @@ export const InertiaOptimizerTab: React.FC<{ drawName: string }> = ({ drawName }
                     {optimizedVector.primary.map((num) => (
                       <div
                         key={`prime-ball-${num}`}
-                        className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-gradient-to-b from-cyan-950 via-slate-900 to-slate-950 border border-cyan-500 flex items-center justify-center shadow-lg relative group transition-transform hover:scale-110 cursor-pointer"
+                        className="w-10 h-10 md:w-11 md:h-11 rounded-full bg-slate-900 border border-cyan-500 flex items-center justify-center relative group transition-transform hover:scale-105 cursor-pointer"
                       >
-                        <div className="absolute inset-px rounded-full bg-cyan-500/10 animate-pulse" />
-                        <span className="text-sm font-black text-white group-hover:text-cyan-300 font-mono">
+                        <span className="text-sm font-black text-white group-hover:text-cyan-300 font-mono tabular-nums">
                           {String(num).padStart(2, "0")}
                         </span>
                       </div>
@@ -481,7 +482,7 @@ export const InertiaOptimizerTab: React.FC<{ drawName: string }> = ({ drawName }
               >
                 <Sliders
                   size={24}
-                  className="text-slate-600 mb-2 animate-bounce-slow"
+                  className="text-slate-600 mb-2"
                 />
                 <span className="text-[10px] font-black uppercase text-slate-400 tracking-widest block font-sans">
                   Inertie non résolue
@@ -496,6 +497,33 @@ export const InertiaOptimizerTab: React.FC<{ drawName: string }> = ({ drawName }
       </div>
 
       {/* Backtesting Dashboard display (Memoized Component) */}
+      <AnimatePresence>
+        {oosComparison && (
+          <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 10 }}
+          >
+            <OosBenchmarkContractStrip
+              metrics={oosComparison.activeMetrics}
+              baselineMetrics={oosComparison.uniformPriorMetrics}
+              title={`Validation Walk-Forward · Inertie Système (ζ = ${dampingRatio.toFixed(2)})`}
+              subtitle={`Comparaison causale stricte vs H₀ uniforme (Δ Lift ${
+                oosComparison.hitLiftDeltaVsPrior >= 0 ? "+" : ""
+              }${oosComparison.hitLiftDeltaVsPrior.toFixed(2)}x · Δ Brier Skill ${
+                oosComparison.brierSkillDeltaVsPriorPct >= 0 ? "+" : ""
+              }${oosComparison.brierSkillDeltaVsPriorPct.toFixed(2)}%)`}
+              sourceLabel="Cybernétique Inertie"
+              onSaveScenario={handleSaveOosScenario}
+              onExportJSON={handleExportOosJson}
+              onExportPDF={handleExportOosPdf}
+              onOpenWhatIf={handleOpenOosWhatIf}
+              savedNotice={oosSavedNotice}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       <AnimatePresence>
         {backtestStats && (
           <motion.div

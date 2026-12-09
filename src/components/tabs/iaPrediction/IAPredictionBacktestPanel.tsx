@@ -25,6 +25,8 @@ import {
   Legend,
 } from "recharts";
 import type { BacktestChartPoint, BacktestResult, BacktestStats } from "./types";
+import type { DomainWalkForwardOosComparison } from "../../../services/backtest/moduleOosValidators";
+import { OosBenchmarkContractStrip } from "../backtest/OosBenchmarkContractStrip";
 
 interface IAPredictionBacktestPanelProps {
   drawName: string;
@@ -38,8 +40,14 @@ interface IAPredictionBacktestPanelProps {
   backtestResults: BacktestResult[] | null;
   stats: BacktestStats | null;
   chartData: BacktestChartPoint[];
+  oosComparison?: DomainWalkForwardOosComparison | null;
+  oosSavedNotice?: boolean;
   onChangeBacktestDepth: (depth: number) => void;
   onRunBacktesting: () => void;
+  onSaveOosScenario?: () => void;
+  onExportOosJson?: () => void;
+  onExportOosPdf?: () => void;
+  onOpenOosWhatIf?: () => void;
 }
 
 export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps> = ({
@@ -54,8 +62,14 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
   backtestResults,
   stats,
   chartData,
+  oosComparison,
+  oosSavedNotice = false,
   onChangeBacktestDepth,
   onRunBacktesting,
+  onSaveOosScenario,
+  onExportOosJson,
+  onExportOosPdf,
+  onOpenOosWhatIf,
 }) => {
   return (
     <div className="space-y-6">
@@ -157,7 +171,7 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
           <div className="flex items-center gap-2">
             <AlertCircle
               size={18}
-              className="text-amber-400 animate-pulse"
+              className="text-amber-400"
             />
             <h4 className="text-xs font-black uppercase text-amber-300 tracking-wide">
               Historique Insuffisant
@@ -181,10 +195,10 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="flex flex-col items-center justify-center py-20 bg-slate-950/20 rounded-[2rem] border border-slate-800/50"
+            className="flex flex-col items-center justify-center py-20 bg-slate-950/20 rounded-2xl border border-slate-800/50"
           >
             <BrainCircuit
-              className="text-indigo-400 animate-pulse mb-4"
+              className="text-indigo-400 mb-4"
               size={32}
             />
             <h4 className="text-xs font-black uppercase tracking-widest text-slate-300">
@@ -266,7 +280,7 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
                     className={`inline-block px-1.5 py-0.5 rounded text-[7.5px] font-bold uppercase tracking-wider leading-none
                       ${
                         stats.zScore > 1.96
-                          ? "bg-emerald-550/10 text-emerald-400 border border-emerald-500/20"
+                          ? "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
                           : stats.zScore > 0
                             ? "bg-blue-500/10 text-blue-400 border border-blue-500/20"
                             : "bg-slate-800 text-slate-400"
@@ -302,8 +316,28 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
               </div>
             </div>
 
+            {/* Contrat Unifié Walk-Forward OOS vs H₀ */}
+            {oosComparison && (
+              <OosBenchmarkContractStrip
+                metrics={oosComparison.activeMetrics}
+                baselineMetrics={oosComparison.uniformPriorMetrics}
+                title="Contrat Walk-Forward OOS · Inférence Neuro-Vectorielle HPC"
+                subtitle={`Comparaison causale stricte vs H₀ uniforme (Δ Lift ${
+                  oosComparison.hitLiftDeltaVsPrior >= 0 ? "+" : ""
+                }${oosComparison.hitLiftDeltaVsPrior.toFixed(2)}x · Δ Brier Skill ${
+                  oosComparison.brierSkillDeltaVsPriorPct >= 0 ? "+" : ""
+                }${oosComparison.brierSkillDeltaVsPriorPct.toFixed(2)}%)`}
+                sourceLabel="IA Neuro-Vector HPC"
+                onSaveScenario={onSaveOosScenario}
+                onExportJSON={onExportOosJson}
+                onExportPDF={onExportOosPdf}
+                onOpenWhatIf={onOpenOosWhatIf}
+                savedNotice={oosSavedNotice}
+              />
+            )}
+
             {/* Recharts Visualisation */}
-            <div className="bg-slate-900/30 p-6 rounded-[2rem] border border-slate-800/80 shadow-xl">
+            <div className="bg-slate-900/30 p-6 rounded-2xl border border-slate-800/80 shadow-xl">
               <h3 className="text-xs font-black uppercase tracking-widest text-slate-300 flex items-center gap-2 mb-6">
                 <TrendingUp size={14} className="text-indigo-400" />
                 Dynamique de Convergence d'Audit Temporel
@@ -419,7 +453,7 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
                                         : isVoisin
                                           ? "bg-indigo-500/10 text-indigo-300 border border-indigo-500/40 hover:bg-indigo-500/20"
                                           : isMirror
-                                            ? "bg-amber-500/10 text-amber-300 border border-amber-500/40 hover:bg-amber-500/20 animate-pulse"
+                                            ? "bg-amber-500/10 text-amber-300 border border-amber-500/40 hover:bg-amber-500/20"
                                             : "bg-slate-950 text-slate-500 border border-slate-800"
                                     }`}
                                   title={
@@ -471,7 +505,7 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
                       </div>
 
                       {/* Row statistics summary */}
-                      <div className="border-t md:border-t-0 md:border-l border-slate-850 pt-3 md:pt-0 md:pl-5 flex flex-col justify-center items-start md:items-end min-w-[120px] shrink-0">
+                      <div className="border-t md:border-t-0 md:border-l border-slate-800 pt-3 md:pt-0 md:pl-5 flex flex-col justify-center items-start md:items-end min-w-[120px] shrink-0">
                         <span className="text-[9px] font-black uppercase text-slate-400">
                           {totalHits} Hit{totalHits > 1 ? "s" : ""} total
                         </span>
@@ -504,7 +538,7 @@ export const IAPredictionBacktestPanel: React.FC<IAPredictionBacktestPanelProps>
             key="backtest-idle"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
-            className="flex flex-col items-center justify-center py-24 bg-slate-950/30 rounded-[2rem] border border-dashed border-slate-850 text-center p-6"
+            className="flex flex-col items-center justify-center py-24 bg-slate-950/30 rounded-2xl border border-dashed border-slate-800 text-center p-6"
           >
             <div className="p-4 bg-fuchsia-500/5 rounded-full border border-fuchsia-500/10 mb-4">
               <Activity

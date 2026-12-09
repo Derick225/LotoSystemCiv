@@ -43,6 +43,7 @@ import { audioEngine } from '../../utils/audioEngine';
 import { useToast } from '../ui/Toast';
 import { MultiScaleWalkForwardPanel } from './patternDiscovery/MultiScaleWalkForwardPanel';
 import { PatternCandidateGrid } from './patternDiscovery/PatternCandidateGrid';
+import { SignalOosBenchmarkPanel } from './backtest/SignalOosBenchmarkPanel';
 
 interface PatternDiscoveryTabProps {
   drawName: string;
@@ -1416,6 +1417,13 @@ export const PatternDiscoveryTab: React.FC<PatternDiscoveryTabProps> = ({ drawNa
           </div>
         </div>
       )}
+
+      <SignalOosBenchmarkPanel
+        drawName={drawName}
+        domain="patterns"
+        title="Contrat OOS Unifié · Motifs Répétitifs & Séquences"
+        subtitle="Benchmark causal des canaux de motifs récurrents, transitions Markov et co-occurrences Jaccard face à l'hypothèse nulle H₀, avec export et transfert What-If."
+      />
     </div>
   );
 };

@@ -393,22 +393,22 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
   );
 
   return (
-    <div className="bg-white dark:bg-slate-900 rounded-3xl p-6 md:p-8 border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
+    <div className="bg-slate-950/95 rounded-2xl p-6 md:p-7 border border-slate-800 space-y-6">
       {/* En-tête : Titre & Métadonnées unboxed */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-slate-800">
         <div>
-          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 mb-1">
+          <div className="flex items-center gap-2 text-xs text-slate-400 mb-1">
             <span>Validation Empirique Out-Of-Fold</span>
             <span aria-hidden="true">·</span>
             <span>Simplexe {ACTIVE_ALGO_COUNT} Canaux ({activeChannelCount} actifs)</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono text-indigo-600 dark:text-indigo-400 font-semibold">{drawName}</span>
+            <span className="font-mono text-indigo-400 font-semibold">{drawName}</span>
           </div>
-          <h3 className="text-lg md:text-xl font-bold text-slate-900 dark:text-white tracking-tight flex items-center gap-2">
-            <Target size={20} className="text-indigo-500" />
+          <h3 className="text-lg md:text-xl font-black text-white tracking-tight uppercase flex items-center gap-2">
+            <Target size={20} className="text-indigo-400" />
             Tableau Analytique de Calibration & Simplexe Bayésien
           </h3>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-3xl leading-relaxed">
+          <p className="text-xs text-slate-400 mt-1 max-w-3xl leading-relaxed">
             Évaluation Walk-Forward causale face à la loi uniforme 5/90 (
             <span className="font-mono tabular-nums">BS_ref = {uniformBenchmark.toFixed(5)}</span>,{" "}
             <span className="font-mono tabular-nums">LL_ref = {UNIFORM_LOG_LOSS_BENCHMARK.toFixed(4)}</span>) et répartition normalisée des {ACTIVE_ALGO_COUNT} canaux actifs sur le simplexe (
@@ -417,43 +417,47 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
         </div>
 
         {/* Sélecteur de sous-onglets fonctionnel */}
-        <div className="flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-xl self-start md:self-auto">
+        <div className="flex items-center p-1 bg-slate-900 border border-slate-800 rounded-xl self-start md:self-auto flex-wrap gap-1">
           <button
+            type="button"
             onClick={() => setActiveTab("overview")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+            className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-colors cursor-pointer ${
               activeTab === "overview"
-                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-white"
             }`}
           >
             Vue Synthèse
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("simplex_channels")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+            className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-colors cursor-pointer ${
               activeTab === "simplex_channels"
-                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-white"
             }`}
           >
             {ACTIVE_ALGO_COUNT} Canaux ({activeChannelCount}/{channelsList.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("deciles_curve")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+            className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-colors cursor-pointer ${
               activeTab === "deciles_curve"
-                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-white"
             }`}
           >
             Courbe Déciles
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab("stability")}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+            className={`px-3 py-1.5 text-xs font-mono font-bold rounded-lg transition-colors cursor-pointer ${
               activeTab === "stability"
-                ? "bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm"
-                : "text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                ? "bg-indigo-600 text-white"
+                : "text-slate-400 hover:text-white"
             }`}
           >
             Platt & Bootstrap
@@ -463,78 +467,74 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
 
       {/* Grille des 4 Métriques Fondamentales (KPI Cards) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {/* Card 1 : Brier Skill Score */}
-        <div className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-semibold uppercase tracking-wider text-[10px]">Brier Skill Score (BSS)</span>
-            <ShieldCheck size={14} className={bssPositive ? "text-emerald-500" : "text-amber-500"} />
+        <div className="bg-slate-900/80 rounded-xl p-4 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span className="font-mono font-bold uppercase tracking-wider text-[10px]">Brier Skill Score (BSS)</span>
+            <ShieldCheck size={14} className={bssPositive ? "text-emerald-400" : "text-amber-400"} />
           </div>
           <div className="flex items-baseline gap-2">
             <span
               className={`text-2xl font-black font-mono tabular-nums ${
-                bssPositive ? "text-emerald-600 dark:text-emerald-400" : "text-slate-700 dark:text-slate-300"
+                bssPositive ? "text-emerald-400" : "text-slate-200"
               }`}
             >
               {bss !== null ? `${bss > 0 ? "+" : ""}${(bss * 100).toFixed(2)}%` : "n/d"}
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">vs hasard</span>
+            <span className="text-[11px] text-slate-400">vs hasard</span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+          <div className="text-[11px] text-slate-400 leading-tight">
             Gain relatif sur l'erreur quadratique uniforme (1 - BS / BS_ref).
           </div>
         </div>
 
-        {/* Card 2 : Brier Score & Log-Loss */}
-        <div className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-semibold uppercase tracking-wider text-[10px]">Brier Score & Log-Loss</span>
-            <Activity size={14} className="text-indigo-500" />
+        <div className="bg-slate-900/80 rounded-xl p-4 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span className="font-mono font-bold uppercase tracking-wider text-[10px]">Brier Score & Log-Loss</span>
+            <Activity size={14} className="text-indigo-400" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-black font-mono tabular-nums text-slate-900 dark:text-white">
+            <span className="text-2xl font-black font-mono tabular-nums text-white">
               {brierScore !== null ? brierScore.toFixed(4) : "n/d"}
             </span>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] font-mono text-slate-400">
               (LL: {logLoss !== null ? logLoss.toFixed(4) : "n/d"})
             </span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+          <div className="text-[11px] text-slate-400 leading-tight">
             Seuils neutres : BS {uniformBenchmark.toFixed(4)} · LL {UNIFORM_LOG_LOSS_BENCHMARK.toFixed(4)}.
           </div>
         </div>
 
-        {/* Card 3 : Expected Calibration Error (ECE) */}
-        <div className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-semibold uppercase tracking-wider text-[10px]">Calibration Error (ECE)</span>
-            <TrendingUp size={14} className="text-cyan-500" />
+        <div className="bg-slate-900/80 rounded-xl p-4 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span className="font-mono font-bold uppercase tracking-wider text-[10px]">Calibration Error (ECE)</span>
+            <TrendingUp size={14} className="text-cyan-400" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-black font-mono tabular-nums text-indigo-600 dark:text-indigo-400">
+            <span className="text-2xl font-black font-mono tabular-nums text-indigo-400">
               {ece !== null ? `${(ece * 100).toFixed(2)}%` : "n/d"}
             </span>
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">écart pondéré</span>
+            <span className="text-[11px] text-slate-400">écart pondéré</span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+          <div className="text-[11px] text-slate-400 leading-tight">
             Écart moyen pondéré sur 10 déciles quantiles OOF.
           </div>
         </div>
 
-        {/* Card 4 : Lift vs Hasard & Hits */}
-        <div className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl p-4 border border-slate-200/80 dark:border-slate-800 space-y-2">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span className="font-semibold uppercase tracking-wider text-[10px]">Lift vs Hasard (Top 5)</span>
-            <BarChart3 size={14} className="text-emerald-500" />
+        <div className="bg-slate-900/80 rounded-xl p-4 border border-slate-800 space-y-2">
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span className="font-mono font-bold uppercase tracking-wider text-[10px]">Lift vs Hasard (Top 5)</span>
+            <BarChart3 size={14} className="text-emerald-400" />
           </div>
           <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-black font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+            <span className="text-2xl font-black font-mono tabular-nums text-emerald-400">
               {lift !== null ? `${lift.toFixed(2)}x` : "n/d"}
             </span>
-            <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            <span className="text-[11px] font-mono text-slate-400">
               ({meanHits !== null ? `${meanHits.toFixed(2)} hits/tirage` : "n/d"})
             </span>
           </div>
-          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-tight">
+          <div className="text-[11px] text-slate-400 leading-tight">
             Espérance uniforme : {UNIFORM_EXPECTED_HITS_TOP_K.toFixed(3)} numéro touché par ticket de 5 boules.
           </div>
         </div>
@@ -546,40 +546,41 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="lg:col-span-2 space-y-4">
               <div className="flex items-center justify-between">
-                <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
+                <h4 className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wider">
                   Top 6 Canaux Prépondérants sur le Simplexe ({hasExplicitWeights ? "Poids Actifs" : "Prior Uniforme"})
                 </h4>
                 <button
+                  type="button"
                   onClick={() => setActiveTab("simplex_channels")}
-                  className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline flex items-center gap-1"
+                  className="text-xs font-mono font-bold text-indigo-400 hover:underline flex items-center gap-1 cursor-pointer"
                 >
                   Voir les {ACTIVE_ALGO_COUNT} canaux <ChevronRight size={14} />
                 </button>
               </div>
 
-              <div className="space-y-2.5">
+              <div className="space-y-2">
                 {channelsList.slice(0, 6).map((c, i) => (
                   <div
                     key={c.key}
-                    className="p-3 bg-slate-50/70 dark:bg-slate-800/40 rounded-xl border border-slate-100 dark:border-slate-800 flex items-center justify-between gap-4"
+                    className="p-3 bg-slate-900/70 rounded-xl border border-slate-800 flex items-center justify-between gap-4"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <span className="font-mono text-xs text-slate-400 font-bold w-5">{String(i + 1).padStart(2, "0")}.</span>
+                      <span className="font-mono text-xs text-slate-500 font-bold w-5">{String(i + 1).padStart(2, "0")}.</span>
                       <div className="min-w-0">
-                        <div className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">{c.label}</div>
-                        <div className="text-[10px] text-slate-400 dark:text-slate-500 truncate font-mono">
+                        <div className="text-xs font-bold text-white truncate">{c.label}</div>
+                        <div className="text-[10px] text-slate-400 truncate font-mono">
                           {c.layer} · {c.family}
                         </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
-                      <div className="w-24 md:w-36 bg-slate-200 dark:bg-slate-700 h-2 rounded-full overflow-hidden">
+                      <div className="w-24 md:w-36 bg-slate-950 h-2 rounded-full overflow-hidden">
                         <div
-                          className="bg-indigo-600 dark:bg-indigo-400 h-full rounded-full transition-all duration-300"
+                          className="bg-indigo-500 h-full rounded-full transition-all duration-300"
                           style={{ width: `${Math.min(100, c.simplexWeight * 400)}%` }}
                         />
                       </div>
-                      <span className="font-mono text-xs font-bold text-slate-900 dark:text-white tabular-nums w-14 text-right">
+                      <span className="font-mono text-xs font-bold text-white tabular-nums w-14 text-right">
                         {c.percentage}%
                       </span>
                     </div>
@@ -589,45 +590,45 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
             </div>
 
             {/* Diagnostic & Fiabilité Empirique */}
-            <div className="p-5 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200/80 dark:border-slate-800 space-y-4">
-              <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 uppercase tracking-wider">
+            <div className="p-5 bg-slate-900/70 rounded-xl border border-slate-800 space-y-4">
+              <h4 className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wider">
                 Garanties de Convergence
               </h4>
 
               <div className="space-y-3 text-xs">
-                <div className="flex justify-between items-center pb-2 border-b border-slate-200/60 dark:border-slate-800">
-                  <span className="text-slate-500 dark:text-slate-400">Fenêtres Walk-Forward</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+                  <span className="text-slate-400">Fenêtres Walk-Forward</span>
+                  <span className="font-mono font-bold text-white">
                     {evaluatedWindows > 0 ? `${evaluatedWindows} tirages` : "n/d"}
                   </span>
                 </div>
-                <div className="flex justify-between items-center pb-2 border-b border-slate-200/60 dark:border-slate-800">
-                  <span className="text-slate-500 dark:text-slate-400">Échantillon Holdout Gelé</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+                  <span className="text-slate-400">Échantillon Holdout Gelé</span>
+                  <span className="font-mono font-bold text-white">
                     {holdoutDraws > 0 ? `${holdoutDraws} tirages` : "n/d"}
                   </span>
                 </div>
-                <div className="flex justify-between items-center pb-2 border-b border-slate-200/60 dark:border-slate-800">
-                  <span className="text-slate-500 dark:text-slate-400">Pente de Platt (alpha)</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+                  <span className="text-slate-400">Pente de Platt (alpha)</span>
+                  <span className="font-mono font-bold text-white">
                     {plattAlpha !== null ? plattAlpha.toFixed(3) : "n/d"}
                   </span>
                 </div>
-                <div className="flex justify-between items-center pb-2 border-b border-slate-200/60 dark:border-slate-800">
-                  <span className="text-slate-500 dark:text-slate-400">Biais de Platt (beta)</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white">
+                <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+                  <span className="text-slate-400">Biais de Platt (beta)</span>
+                  <span className="font-mono font-bold text-white">
                     {plattBeta !== null ? plattBeta.toFixed(3) : "n/d"}
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-slate-500 dark:text-slate-400">Statut Qualitatif</span>
-                  <span className="font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                  <span className="text-slate-400">Statut Qualitatif</span>
+                  <span className="font-mono text-[11px] font-bold text-indigo-400">
                     {calib?.calibrationQualityLabel?.replace(/_/g, " ") || "n/d"}
                   </span>
                 </div>
               </div>
 
-              <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+              <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 text-[11px] text-slate-400 leading-relaxed">
                 Les probabilités marginales finales sont shrinkées par Empirical Bayes (λ) selon le BSS out-of-fold mesuré sur l'historique causal et projetées sur le simplexe Sum(p_n) = 5.0.
               </div>
             </div>
@@ -639,8 +640,8 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
       {activeTab === "simplex_channels" && (
         <div className="space-y-4 pt-2">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-xs text-slate-500 dark:text-slate-400">
-              Distribution des {channelsList.length} canaux <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">w_k</span> sur le simplexe (
+            <div className="text-xs text-slate-400">
+              Distribution des {channelsList.length} canaux <span className="font-mono font-semibold text-slate-200">w_k</span> sur le simplexe (
               <span className="font-mono tabular-nums">Sum = 100.0%</span>, <span className="font-mono">w_k &gt;= 0</span> ·{" "}
               <span className="font-mono">{activeChannelCount} actifs</span>)
             </div>
@@ -649,56 +650,56 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
               placeholder="Filtrer par nom ou couche..."
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              className="px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded-lg text-slate-900 dark:text-white placeholder-slate-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 w-full sm:w-64"
+              className="px-3 py-1.5 text-xs bg-slate-900 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500 w-full sm:w-64"
             />
           </div>
 
-          <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
+          <div className="overflow-x-auto rounded-xl border border-slate-800">
             <table className="w-full text-left text-xs">
-              <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-slate-800">
+              <thead className="bg-slate-900 text-slate-400 font-mono uppercase text-[10px] border-b border-slate-800">
                 <tr>
                   <th className="py-2.5 px-3">#</th>
                   <th className="py-2.5 px-3">Canal Algorithmique</th>
-                  <th className="py-2.5 px-3">Couche & Famille Mathématique</th>
+                  <th className="py-2.5 px-3">Couche & Famille</th>
                   <th className="py-2.5 px-3">Formule Opératoire</th>
                   <th className="py-2.5 px-3 w-40">Distribution</th>
                   <th className="py-2.5 px-3 text-right">Poids Simplexe</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+              <tbody className="divide-y divide-slate-900">
                 {filteredChannels.map((c, i) => (
                   <tr
                     key={c.key}
-                    className={`hover:bg-slate-50/50 dark:hover:bg-slate-800/30 transition-colors ${
-                      !c.isActive ? "opacity-55" : ""
+                    className={`hover:bg-slate-900/50 transition-colors ${
+                      !c.isActive ? "opacity-50" : ""
                     }`}
                   >
-                    <td className="py-2.5 px-3 font-mono text-slate-400 font-bold">{String(i + 1).padStart(2, "0")}</td>
+                    <td className="py-2.5 px-3 font-mono text-slate-500 font-bold">{String(i + 1).padStart(2, "0")}</td>
                     <td className="py-2.5 px-3">
-                      <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <div className="font-bold text-white flex items-center gap-2">
                         <span>{c.label}</span>
                         {!c.isActive && (
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-200/70 dark:bg-slate-700/70 text-slate-600 dark:text-slate-300">
-                            Inactif
+                          <span className="text-[10px] font-mono text-slate-400">
+                            · Inactif
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] font-mono text-slate-400">{c.key}</div>
+                      <div className="text-[10px] font-mono text-slate-500">{c.key}</div>
                     </td>
                     <td className="py-2.5 px-3">
-                      <div className="text-slate-700 dark:text-slate-300 font-medium">{c.layer}</div>
-                      <div className="text-[10px] text-slate-400">{c.family}</div>
+                      <div className="text-slate-300 font-medium">{c.layer}</div>
+                      <div className="text-[10px] text-slate-500">{c.family}</div>
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500 dark:text-slate-400">{c.formula}</td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400">{c.formula}</td>
                     <td className="py-2.5 px-3">
-                      <div className="w-full bg-slate-200 dark:bg-slate-700 h-2 rounded-full overflow-hidden">
+                      <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden">
                         <div
-                          className="bg-indigo-600 dark:bg-indigo-400 h-full rounded-full"
+                          className="bg-indigo-500 h-full rounded-full"
                           style={{ width: `${Math.min(100, c.simplexWeight * 400)}%` }}
                         />
                       </div>
                     </td>
-                    <td className="py-2.5 px-3 font-mono font-bold text-slate-900 dark:text-white tabular-nums text-right">
+                    <td className="py-2.5 px-3 font-mono font-bold text-white tabular-nums text-right">
                       {c.percentage}%
                     </td>
                   </tr>
@@ -712,18 +713,18 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
       {/* Onglet : Courbe de Calibration Décile par Décile */}
       {activeTab === "deciles_curve" && (
         <div className="space-y-4 pt-2">
-          <div className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          <div className="text-xs text-slate-400 leading-relaxed">
             Diagramme de fiabilité (Reliability Diagram) comparant la probabilité prédite moyenne de chaque décile quantile à la fréquence observée out-of-fold. La diagonale pointillée représente la calibration parfaite (<span className="font-mono">P_obs = P_pred</span>) et l'axe [0, {reliabilityScale.axisMax.toFixed(2)}] épouse l'échelle réelle 5/90 (<span className="font-mono">p_0 = 0.0556</span>).
           </div>
 
           {deciles.length === 0 ? (
-            <div className="p-8 rounded-2xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200 dark:border-slate-800 text-center text-xs text-slate-500 dark:text-slate-400">
+            <div className="p-8 rounded-xl bg-slate-900/70 border border-slate-800 text-center text-xs text-slate-400">
               Données out-of-fold insuffisantes pour calculer les 10 déciles quantiles (minimum 8 tirages historiques requis).
             </div>
           ) : (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
               {/* Visualisation SVG Haute Précision */}
-              <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-800/40 p-4 rounded-2xl border border-slate-200 dark:border-slate-800">
+              <div className="lg:col-span-7 bg-slate-900/70 p-4 rounded-xl border border-slate-800">
                 <div className="relative aspect-[4/3] w-full">
                   <svg viewBox="0 0 400 300" className="w-full h-full overflow-visible font-mono text-[10px]">
                     {/* Grille de fond alignée sur [0, axisMax] */}
@@ -808,31 +809,31 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
               </div>
 
               {/* Tableau des 10 Déciles */}
-              <div className="lg:col-span-5 overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-slate-50 dark:bg-slate-800/80 text-slate-500 dark:text-slate-400 font-semibold border-b border-slate-200 dark:border-slate-800">
+              <div className="lg:col-span-5 overflow-x-auto rounded-xl border border-slate-800">
+                <table className="w-full text-left text-xs font-mono tabular-nums">
+                  <thead className="bg-slate-900 text-slate-400 font-bold border-b border-slate-800">
                     <tr>
                       <th className="py-2 px-2.5">Décile</th>
-                      <th className="py-2 px-2.5 font-mono">P_pred</th>
-                      <th className="py-2 px-2.5 font-mono">P_obs</th>
-                      <th className="py-2 px-2.5 text-right font-mono">Écart</th>
-                      <th className="py-2 px-2.5 text-right font-mono">N</th>
+                      <th className="py-2 px-2.5">P_pred</th>
+                      <th className="py-2 px-2.5">P_obs</th>
+                      <th className="py-2 px-2.5 text-right">Écart</th>
+                      <th className="py-2 px-2.5 text-right">N</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  <tbody className="divide-y divide-slate-900 text-slate-300">
                     {deciles.map((d) => {
                       const gap = Math.abs(d.meanPredicted - d.meanObserved);
                       return (
-                        <tr key={d.decile} className="hover:bg-slate-50/50 dark:hover:bg-slate-800/30">
-                          <td className="py-1.5 px-2.5 font-mono font-bold text-slate-600 dark:text-slate-400">D{d.decile}</td>
-                          <td className="py-1.5 px-2.5 font-mono tabular-nums">{d.meanPredicted.toFixed(4)}</td>
-                          <td className="py-1.5 px-2.5 font-mono tabular-nums text-slate-900 dark:text-white font-semibold">
+                        <tr key={d.decile} className="hover:bg-slate-900/50">
+                          <td className="py-1.5 px-2.5 font-bold text-slate-400">D{d.decile}</td>
+                          <td className="py-1.5 px-2.5">{d.meanPredicted.toFixed(4)}</td>
+                          <td className="py-1.5 px-2.5 text-white font-semibold">
                             {d.meanObserved.toFixed(4)}
                           </td>
-                          <td className="py-1.5 px-2.5 font-mono tabular-nums text-right text-indigo-600 dark:text-indigo-400">
+                          <td className="py-1.5 px-2.5 text-right text-indigo-400">
                             {gap.toFixed(4)}
                           </td>
-                          <td className="py-1.5 px-2.5 font-mono tabular-nums text-right text-slate-500">
+                          <td className="py-1.5 px-2.5 text-right text-slate-500">
                             {d.count}
                           </td>
                         </tr>
@@ -850,68 +851,66 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
       {activeTab === "stability" && (
         <div className="space-y-6 pt-2">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            {/* Régression Affine de Platt */}
-            <div className="p-5 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="p-5 bg-slate-900/70 rounded-xl border border-slate-800 space-y-4">
               <div className="flex items-center gap-2">
-                <Sliders size={16} className="text-indigo-500" />
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                <Sliders size={16} className="text-indigo-400" />
+                <h4 className="text-xs font-mono font-bold text-white uppercase tracking-wider">
                   Calibration de Platt Out-Of-Fold
                 </h4>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Transformation affine continue <span className="font-mono font-semibold">p' = alpha * p + beta</span> estimée sur les sorties de validation sans jamais toucher aux tirages de holdout.
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Transformation affine continue <span className="font-mono font-semibold text-slate-200">p' = alpha * p + beta</span> estimée sur les sorties de validation sans jamais toucher aux tirages de holdout.
               </p>
 
               <div className="space-y-3 pt-2 text-xs">
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex justify-between items-center">
-                  <span className="text-slate-500">Pente de Calibration (alpha)</span>
-                  <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center">
+                  <span className="text-slate-400">Pente de Calibration (alpha)</span>
+                  <span className="font-mono font-bold text-indigo-400 tabular-nums">
                     {plattAlpha !== null ? plattAlpha.toFixed(4) : "n/d"}
                   </span>
                 </div>
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex justify-between items-center">
-                  <span className="text-slate-500">Biais Stochastique (beta)</span>
-                  <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center">
+                  <span className="text-slate-400">Biais Stochastique (beta)</span>
+                  <span className="font-mono font-bold text-indigo-400 tabular-nums">
                     {plattBeta !== null ? plattBeta.toFixed(4) : "n/d"}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Jackknife / Block Bootstrap */}
-            <div className="p-5 bg-slate-50 dark:bg-slate-800/40 rounded-2xl border border-slate-200 dark:border-slate-800 space-y-4">
+            <div className="p-5 bg-slate-900/70 rounded-xl border border-slate-800 space-y-4">
               <div className="flex items-center gap-2">
-                <ShieldCheck size={16} className="text-emerald-500" />
-                <h4 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
+                <ShieldCheck size={16} className="text-emerald-400" />
+                <h4 className="text-xs font-mono font-bold text-white uppercase tracking-wider">
                   Stabilité Jackknife & Holdout Gelé
                 </h4>
               </div>
-              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              <p className="text-xs text-slate-400 leading-relaxed">
                 Validation par ré-échantillonnage par blocs contigus non-chevauchants pour mesurer l'autocorrélation temporelle et vérifier le BSS hors-échantillon final.
               </p>
 
               <div className="space-y-3 pt-2 text-xs">
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex justify-between items-center">
-                  <span className="text-slate-500">BSS Holdout Gelé</span>
-                  <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 tabular-nums">
+                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center">
+                  <span className="text-slate-400">BSS Holdout Gelé</span>
+                  <span className="font-mono font-bold text-indigo-400 tabular-nums">
                     {holdoutBss !== null ? `${holdoutBss > 0 ? "+" : ""}${(holdoutBss * 100).toFixed(2)}%` : "n/d"}
                   </span>
                 </div>
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex justify-between items-center">
-                  <span className="text-slate-500">BSS Moyen Bootstrap</span>
-                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center">
+                  <span className="text-slate-400">BSS Moyen Bootstrap</span>
+                  <span className="font-mono font-bold text-emerald-400 tabular-nums">
                     {bootstrapMean !== null ? `${bootstrapMean > 0 ? "+" : ""}${(bootstrapMean * 100).toFixed(2)}%` : "n/d"}
                   </span>
                 </div>
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex justify-between items-center">
-                  <span className="text-slate-500">Écart-Type Jackknife (sigma)</span>
-                  <span className="font-mono font-bold text-slate-700 dark:text-slate-300 tabular-nums">
+                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center">
+                  <span className="text-slate-400">Écart-Type Jackknife (sigma)</span>
+                  <span className="font-mono font-bold text-slate-200 tabular-nums">
                     {bootstrapStd !== null ? bootstrapStd.toFixed(4) : "n/d"}
                   </span>
                 </div>
-                <div className="p-3 bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 flex justify-between items-center">
-                  <span className="text-slate-500">Tirages Holdout Évalués</span>
-                  <span className="font-mono font-bold text-slate-900 dark:text-white tabular-nums">
+                <div className="p-3 bg-slate-950 rounded-xl border border-slate-800 flex justify-between items-center">
+                  <span className="text-slate-400">Tirages Holdout Évalués</span>
+                  <span className="font-mono font-bold text-white tabular-nums">
                     {holdoutDraws > 0 ? `${holdoutDraws} tirages` : "n/d"}
                   </span>
                 </div>
