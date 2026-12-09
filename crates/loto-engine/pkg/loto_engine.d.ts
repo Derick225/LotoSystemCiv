@@ -310,6 +310,21 @@ export class NativePredictionResult {
     readonly top_5: Uint8Array;
 }
 
+export class NeuralBceOptimizationHpc {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    best_epoch: number;
+    early_stopped: boolean;
+    readonly best_weights: Float64Array;
+    readonly epoch_entropies: Float64Array;
+    readonly epoch_grad_norms: Float64Array;
+    readonly epoch_train_losses: Float64Array;
+    readonly epoch_val_losses: Float64Array;
+    readonly last_gradients: Float64Array;
+    readonly last_momentum: Float64Array;
+}
+
 export class PatternMiningWasmResult {
     private constructor();
     free(): void;
@@ -594,6 +609,8 @@ export function compute_cyclic_candidates_hpc(current_gaps: Float64Array, avg_ga
  */
 export function compute_domino_advection_wasm(history_flat: Int32Array, draws_count: number, damping_gamma: number): WasmDominoResult;
 
+export function compute_epigenome_matrix_continuous_wasm(raw_epistasis_flat: Float64Array, epistasis_samples_flat: Float64Array, lineage_weights_flat: Float64Array, num_lineage: number, initial_weights: Float64Array, arm_ids: Uint8Array, proof_credibilities: Float64Array, proof_scores: Float64Array, base_analysis_signals: Float64Array, forced_zero_flags: Uint8Array, num_genes: number, hurst: number, entropy_norm: number, total_evidence_units: number): EpigenomeMatrixWasmResult;
+
 export function compute_epigenome_matrix_wasm(raw_epistasis_flat: Float64Array, epistasis_samples_flat: Float64Array, lineage_weights_flat: Float64Array, num_lineage: number, initial_weights: Float64Array, arm_ids: Uint8Array, proof_flags: Uint8Array, proof_scores: Float64Array, base_analysis_signals: Float64Array, forced_zero_flags: Uint8Array, num_genes: number, hurst: number, entropy_norm: number, total_evidence_units: number): EpigenomeMatrixWasmResult;
 
 /**
@@ -707,6 +724,11 @@ export function engine_version(): string;
 export function init_engine(): void;
 
 export function mine_cycle_patterns_wasm(chrono_draws_flat: Int32Array, num_draws: number, win_cols: number, cycle_length: number, min_support_override: number, include_transitions: boolean): PatternMiningWasmResult;
+
+/**
+ * Rétropropagation BCE 5/90 multi-labels native en Rust/WASM avec Early Stopping Walk-Forward.
+ */
+export function optimize_neural_weights_bce_wasm(train_features_flat: Float64Array, train_targets_flat: Float64Array, val_features_flat: Float64Array, val_targets_flat: Float64Array, init_weights: Float64Array, credibility: Float64Array, locked_zero: Uint8Array, num_train: number, num_val: number, k_algos: number, epochs: number, learning_rate: number, momentum: number, l2_reg: number): NeuralBceOptimizationHpc;
 
 /**
  * Évalue les probabilités d'état futur par projection Markovienne d'ordre 1
@@ -836,6 +858,8 @@ export interface InitOutput {
     readonly __wbg_get_nativepredictionresult_confidence_score: (a: number) => number;
     readonly __wbg_get_nativepredictionresult_hurst_exponent: (a: number) => number;
     readonly __wbg_get_nativepredictionresult_shannon_entropy: (a: number) => number;
+    readonly __wbg_get_neuralbceoptimizationhpc_best_epoch: (a: number) => number;
+    readonly __wbg_get_neuralbceoptimizationhpc_early_stopped: (a: number) => number;
     readonly __wbg_get_patternminingwasmresult_active_cycle_draws_count: (a: number) => number;
     readonly __wbg_get_patternminingwasmresult_active_cycle_index: (a: number) => number;
     readonly __wbg_get_patternminingwasmresult_completed_cycles_count: (a: number) => number;
@@ -903,6 +927,7 @@ export interface InitOutput {
     readonly __wbg_montecarloballstat_free: (a: number, b: number) => void;
     readonly __wbg_montecarloreporthpc_free: (a: number, b: number) => void;
     readonly __wbg_nativepredictionresult_free: (a: number, b: number) => void;
+    readonly __wbg_neuralbceoptimizationhpc_free: (a: number, b: number) => void;
     readonly __wbg_patternminingwasmresult_free: (a: number, b: number) => void;
     readonly __wbg_prioranalysisreport_free: (a: number, b: number) => void;
     readonly __wbg_set_acoresulthpc_best_score: (a: number, b: number) => void;
@@ -964,6 +989,8 @@ export interface InitOutput {
     readonly __wbg_set_nativepredictionresult_confidence_score: (a: number, b: number) => void;
     readonly __wbg_set_nativepredictionresult_hurst_exponent: (a: number, b: number) => void;
     readonly __wbg_set_nativepredictionresult_shannon_entropy: (a: number, b: number) => void;
+    readonly __wbg_set_neuralbceoptimizationhpc_best_epoch: (a: number, b: number) => void;
+    readonly __wbg_set_neuralbceoptimizationhpc_early_stopped: (a: number, b: number) => void;
     readonly __wbg_set_patternminingwasmresult_active_cycle_draws_count: (a: number, b: number) => void;
     readonly __wbg_set_patternminingwasmresult_active_cycle_index: (a: number, b: number) => void;
     readonly __wbg_set_patternminingwasmresult_completed_cycles_count: (a: number, b: number) => void;
@@ -1053,6 +1080,7 @@ export interface InitOutput {
     readonly compute_cross_hawkes_kernel: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly compute_cyclic_candidates_hpc: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly compute_domino_advection_wasm: (a: number, b: number, c: number, d: number) => number;
+    readonly compute_epigenome_matrix_continuous_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number) => number;
     readonly compute_epigenome_matrix_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number, v: number, w: number) => number;
     readonly compute_fft_power_spectrum: (a: number, b: number, c: number) => void;
     readonly compute_frequency_counts_wasm: (a: number, b: number, c: number, d: number, e: number) => void;
@@ -1148,6 +1176,14 @@ export interface InitOutput {
     readonly nativepredictionresult_scores: (a: number, b: number) => void;
     readonly nativepredictionresult_top_10: (a: number, b: number) => void;
     readonly nativepredictionresult_top_5: (a: number, b: number) => void;
+    readonly neuralbceoptimizationhpc_best_weights: (a: number, b: number) => void;
+    readonly neuralbceoptimizationhpc_epoch_entropies: (a: number, b: number) => void;
+    readonly neuralbceoptimizationhpc_epoch_grad_norms: (a: number, b: number) => void;
+    readonly neuralbceoptimizationhpc_epoch_train_losses: (a: number, b: number) => void;
+    readonly neuralbceoptimizationhpc_epoch_val_losses: (a: number, b: number) => void;
+    readonly neuralbceoptimizationhpc_last_gradients: (a: number, b: number) => void;
+    readonly neuralbceoptimizationhpc_last_momentum: (a: number, b: number) => void;
+    readonly optimize_neural_weights_bce_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number, s: number, t: number, u: number) => number;
     readonly patternminingwasmresult_active_cycle_numbers: (a: number, b: number) => void;
     readonly patternminingwasmresult_ball_cycle_counts: (a: number, b: number) => void;
     readonly patternminingwasmresult_pair_cycle_indices_flat: (a: number, b: number) => void;

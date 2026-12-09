@@ -2303,6 +2303,164 @@ export class NativePredictionResult {
 }
 if (Symbol.dispose) NativePredictionResult.prototype[Symbol.dispose] = NativePredictionResult.prototype.free;
 
+export class NeuralBceOptimizationHpc {
+    static __wrap(ptr) {
+        const obj = Object.create(NeuralBceOptimizationHpc.prototype);
+        obj.__wbg_ptr = ptr;
+        NeuralBceOptimizationHpcFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        NeuralBceOptimizationHpcFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_neuralbceoptimizationhpc_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get best_epoch() {
+        const ret = wasm.__wbg_get_neuralbceoptimizationhpc_best_epoch(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get early_stopped() {
+        const ret = wasm.__wbg_get_neuralbceoptimizationhpc_early_stopped(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get best_weights() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.neuralbceoptimizationhpc_best_weights(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get epoch_entropies() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.neuralbceoptimizationhpc_epoch_entropies(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get epoch_grad_norms() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.neuralbceoptimizationhpc_epoch_grad_norms(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get epoch_train_losses() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.neuralbceoptimizationhpc_epoch_train_losses(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get epoch_val_losses() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.neuralbceoptimizationhpc_epoch_val_losses(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get last_gradients() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.neuralbceoptimizationhpc_last_gradients(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get last_momentum() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.neuralbceoptimizationhpc_last_momentum(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {number} arg0
+     */
+    set best_epoch(arg0) {
+        wasm.__wbg_set_neuralbceoptimizationhpc_best_epoch(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {boolean} arg0
+     */
+    set early_stopped(arg0) {
+        wasm.__wbg_set_neuralbceoptimizationhpc_early_stopped(this.__wbg_ptr, arg0);
+    }
+}
+if (Symbol.dispose) NeuralBceOptimizationHpc.prototype[Symbol.dispose] = NeuralBceOptimizationHpc.prototype.free;
+
 export class PatternMiningWasmResult {
     static __wrap(ptr) {
         const obj = Object.create(PatternMiningWasmResult.prototype);
@@ -4231,6 +4389,46 @@ export function compute_domino_advection_wasm(history_flat, draws_count, damping
  * @param {number} num_lineage
  * @param {Float64Array} initial_weights
  * @param {Uint8Array} arm_ids
+ * @param {Float64Array} proof_credibilities
+ * @param {Float64Array} proof_scores
+ * @param {Float64Array} base_analysis_signals
+ * @param {Uint8Array} forced_zero_flags
+ * @param {number} num_genes
+ * @param {number} hurst
+ * @param {number} entropy_norm
+ * @param {number} total_evidence_units
+ * @returns {EpigenomeMatrixWasmResult}
+ */
+export function compute_epigenome_matrix_continuous_wasm(raw_epistasis_flat, epistasis_samples_flat, lineage_weights_flat, num_lineage, initial_weights, arm_ids, proof_credibilities, proof_scores, base_analysis_signals, forced_zero_flags, num_genes, hurst, entropy_norm, total_evidence_units) {
+    const ptr0 = passArrayF64ToWasm0(raw_epistasis_flat, wasm.__wbindgen_export2);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(epistasis_samples_flat, wasm.__wbindgen_export2);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArrayF64ToWasm0(lineage_weights_flat, wasm.__wbindgen_export2);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passArrayF64ToWasm0(initial_weights, wasm.__wbindgen_export2);
+    const len3 = WASM_VECTOR_LEN;
+    const ptr4 = passArray8ToWasm0(arm_ids, wasm.__wbindgen_export2);
+    const len4 = WASM_VECTOR_LEN;
+    const ptr5 = passArrayF64ToWasm0(proof_credibilities, wasm.__wbindgen_export2);
+    const len5 = WASM_VECTOR_LEN;
+    const ptr6 = passArrayF64ToWasm0(proof_scores, wasm.__wbindgen_export2);
+    const len6 = WASM_VECTOR_LEN;
+    const ptr7 = passArrayF64ToWasm0(base_analysis_signals, wasm.__wbindgen_export2);
+    const len7 = WASM_VECTOR_LEN;
+    const ptr8 = passArray8ToWasm0(forced_zero_flags, wasm.__wbindgen_export2);
+    const len8 = WASM_VECTOR_LEN;
+    const ret = wasm.compute_epigenome_matrix_continuous_wasm(ptr0, len0, ptr1, len1, ptr2, len2, num_lineage, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, ptr7, len7, ptr8, len8, num_genes, hurst, entropy_norm, total_evidence_units);
+    return EpigenomeMatrixWasmResult.__wrap(ret);
+}
+
+/**
+ * @param {Float64Array} raw_epistasis_flat
+ * @param {Float64Array} epistasis_samples_flat
+ * @param {Float64Array} lineage_weights_flat
+ * @param {number} num_lineage
+ * @param {Float64Array} initial_weights
+ * @param {Uint8Array} arm_ids
  * @param {Uint8Array} proof_flags
  * @param {Float64Array} proof_scores
  * @param {Float64Array} base_analysis_signals
@@ -4635,6 +4833,43 @@ export function mine_cycle_patterns_wasm(chrono_draws_flat, num_draws, win_cols,
 }
 
 /**
+ * Rétropropagation BCE 5/90 multi-labels native en Rust/WASM avec Early Stopping Walk-Forward.
+ * @param {Float64Array} train_features_flat
+ * @param {Float64Array} train_targets_flat
+ * @param {Float64Array} val_features_flat
+ * @param {Float64Array} val_targets_flat
+ * @param {Float64Array} init_weights
+ * @param {Float64Array} credibility
+ * @param {Uint8Array} locked_zero
+ * @param {number} num_train
+ * @param {number} num_val
+ * @param {number} k_algos
+ * @param {number} epochs
+ * @param {number} learning_rate
+ * @param {number} momentum
+ * @param {number} l2_reg
+ * @returns {NeuralBceOptimizationHpc}
+ */
+export function optimize_neural_weights_bce_wasm(train_features_flat, train_targets_flat, val_features_flat, val_targets_flat, init_weights, credibility, locked_zero, num_train, num_val, k_algos, epochs, learning_rate, momentum, l2_reg) {
+    const ptr0 = passArrayF64ToWasm0(train_features_flat, wasm.__wbindgen_export2);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(train_targets_flat, wasm.__wbindgen_export2);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArrayF64ToWasm0(val_features_flat, wasm.__wbindgen_export2);
+    const len2 = WASM_VECTOR_LEN;
+    const ptr3 = passArrayF64ToWasm0(val_targets_flat, wasm.__wbindgen_export2);
+    const len3 = WASM_VECTOR_LEN;
+    const ptr4 = passArrayF64ToWasm0(init_weights, wasm.__wbindgen_export2);
+    const len4 = WASM_VECTOR_LEN;
+    const ptr5 = passArrayF64ToWasm0(credibility, wasm.__wbindgen_export2);
+    const len5 = WASM_VECTOR_LEN;
+    const ptr6 = passArray8ToWasm0(locked_zero, wasm.__wbindgen_export2);
+    const len6 = WASM_VECTOR_LEN;
+    const ret = wasm.optimize_neural_weights_bce_wasm(ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3, ptr4, len4, ptr5, len5, ptr6, len6, num_train, num_val, k_algos, epochs, learning_rate, momentum, l2_reg);
+    return NeuralBceOptimizationHpc.__wrap(ret);
+}
+
+/**
  * Évalue les probabilités d'état futur par projection Markovienne d'ordre 1
  * sur le dernier tirage gagnant `last_draw_numbers` (5 entiers).
  * @param {Float64Array} transition_matrix
@@ -4965,6 +5200,9 @@ const MonteCarloReportHpcFinalization = (typeof FinalizationRegistry === 'undefi
 const NativePredictionResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_nativepredictionresult_free(ptr, 1));
+const NeuralBceOptimizationHpcFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_neuralbceoptimizationhpc_free(ptr, 1));
 const PatternMiningWasmResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_patternminingwasmresult_free(ptr, 1));
