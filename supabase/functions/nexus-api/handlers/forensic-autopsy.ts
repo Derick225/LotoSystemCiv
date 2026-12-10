@@ -115,13 +115,21 @@ export async function handleForensicAutopsy(
       },
 
       async hasGlobalDrawLearned(drawResultId, modelVersion) {
-        const { data } = await supabase
-          .from('global_learning_draw_log')
-          .select('id')
-          .eq('draw_result_id', drawResultId)
-          .eq('model_version', modelVersion)
-          .maybeSingle();
-        return Boolean(data);
+        const [{ data: logEntry }, { data: ledgerEntry }] = await Promise.all([
+          supabase
+            .from('global_learning_draw_log')
+            .select('id')
+            .eq('draw_result_id', drawResultId)
+            .eq('model_version', modelVersion)
+            .maybeSingle(),
+          supabase
+            .from('global_draw_learning_ledger')
+            .select('id')
+            .eq('draw_result_id', drawResultId)
+            .eq('model_version', modelVersion)
+            .maybeSingle(),
+        ]);
+        return Boolean(logEntry || ledgerEntry);
       },
 
       async getPriorDrawResults(drawName, beforeDateIso, limit) {

@@ -31,6 +31,7 @@ pub mod interdraw_matrix;
 pub mod gap_range;
 pub mod pattern_discovery;
 pub mod epigenome;
+pub mod forensic_autopsy;
 
 // Noyau mathématique pur (crate `loto-core`, sans wasm-bindgen).
 pub use loto_core::{combinatorics, hyperparams, stacking};
@@ -108,6 +109,8 @@ pub fn abi_hash() -> String {
         "EpigenomeWalkForwardWasmResult",
         "GapRangeAnalysisWasmResult",
         "GapRangeWalkForwardWasmResult",
+        "GeneAutopsy90WasmResult",
+        "GeneWalkForwardWasmResult",
         "HybridRegimeOptimizationHpc",
         "InMemoryDrawStore",
         "NativePredictionResult",
@@ -137,6 +140,8 @@ pub fn abi_hash() -> String {
         "compute_frequency_counts_wasm",
         "compute_gap_range_analysis_wasm",
         "compute_gap_range_walk_forward_wasm",
+        "compute_gene_autopsy_90_wasm",
+        "compute_gene_walk_forward_wasm",
         "compute_graph_heat_kernel_wasm",
         "compute_hawkes_intensity_hpc",
         "compute_hedge_fixed_share_step_wasm",

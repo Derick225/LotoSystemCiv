@@ -549,6 +549,13 @@ export interface ForensicReport {
   recommendedAdjustments?: ForensicActionableAdjustment[];
   warnings?: string[];
   postMortemStabilityScore?: number;
+  // Audit génique complet 90 boules & intégrité pré-tirage
+  geneAutopsy?: import('./services/forensic/geneAttributionAnalyzer').Full90BallGeneAutopsy;
+  frozenWeightsUsed?: Record<string, number>;
+  snapshotHashVerified?: boolean | null;
+  leakageFlags?: string[];
+  drawResultVersion?: number;
+  geneScoresSource?: 'FROZEN_PRE_DRAW_MATRIX' | 'PREDICTION_BREAKDOWN' | 'SERVER_RECONSTRUCTED';
 }
 
 export interface CondensedForensicReport {
@@ -578,6 +585,10 @@ export interface CondensedForensicReport {
   verdict?: ForensicFailureMode;
   severity?: SeverityLevel;
   aiAnalysisSummary?: string;
+  drawResultVersion?: number;
+  snapshotHashVerified?: boolean | null;
+  geneScoresSource?: 'FROZEN_PRE_DRAW_MATRIX' | 'PREDICTION_BREAKDOWN' | 'SERVER_RECONSTRUCTED';
+  leakageFlags?: string[];
   isCondensed: boolean;
   hasFullPayload?: boolean;
 }

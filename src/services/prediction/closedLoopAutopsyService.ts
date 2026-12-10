@@ -332,24 +332,27 @@ export const executeClosedLoopAutopsy = async (
 
   const hasMachineData = drawHasMachineNumbers(drawName, priorHistory);
 
-  // Résolution des poids en vigueur à t-1 : si targetDrawIndex > 0 et qu'une version ADN
-  // antérieure ou contemporaine au tirage cible existe, on l'utilise pour éviter toute fuite temporelle.
+  // Résolution des poids en vigueur à t-1 : même lorsque targetDrawIndex === 0, si une lignée ADN
+  // a déjà été mutée postérieurement au tirage cible, on restaure la dernière version <= targetTimeMs.
   let weightsAtTargetTime: AlgoWeights = { ...currentWeights };
-  if (targetDrawIndex > 0) {
-    try {
-      const targetTimeMs = parseDateSafely(targetDraw.date).getTime();
-      const dnaHistory = await getModelDnaHistory(drawName, 60);
-      const priorDna = dnaHistory.find(
-        (r) => parseDateSafely(r.timestamp).getTime() <= targetTimeMs
-      );
-      if (priorDna && priorDna.weights && Object.keys(priorDna.weights).length > 0) {
-        weightsAtTargetTime = { ...priorDna.weights };
-      } else {
-        // ZÉRO FUITE TEMPORELLE : Si aucune version ADN antérieure n'est trouvée,
-        // repli strict sur les poids par défaut (baseline canonique non contaminée par les entraînements futurs).
-        weightsAtTargetTime = getDefaultWeights();
-      }
-    } catch {
+  try {
+    const targetTimeMs = parseDateSafely(targetDraw.date).getTime();
+    const dnaHistory = await getModelDnaHistory(drawName, 60);
+    const hasPostTargetMutation = dnaHistory.some(
+      (r) => parseDateSafely(r.timestamp).getTime() > targetTimeMs
+    );
+    const priorDna = dnaHistory.find(
+      (r) => parseDateSafely(r.timestamp).getTime() <= targetTimeMs
+    );
+    if (priorDna && priorDna.weights && Object.keys(priorDna.weights).length > 0 && (targetDrawIndex > 0 || hasPostTargetMutation)) {
+      weightsAtTargetTime = { ...priorDna.weights };
+    } else if (targetDrawIndex > 0) {
+      // ZÉRO FUITE TEMPORELLE : Si aucune version ADN antérieure n'est trouvée pour un tirage passé,
+      // repli strict sur les poids par défaut (baseline canonique non contaminée par les entraînements futurs).
+      weightsAtTargetTime = getDefaultWeights();
+    }
+  } catch {
+    if (targetDrawIndex > 0) {
       weightsAtTargetTime = getDefaultWeights();
     }
   }

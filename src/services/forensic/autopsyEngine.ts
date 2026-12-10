@@ -11,7 +11,22 @@ import type {
   SeverityLevel,
   ForensicConfidence,
 } from "../../types";
+import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
+import { drawHasMachineNumbers } from "../../config/networks";
+import { toCanonicalIsoDate } from "../drawScheduleExceptionService";
 import { getAlgoWeights } from "../prediction/predictionFacade";
+import { normalizeWeights, getDefaultWeights } from "../prediction/weightsManager";
+import {
+  isSyntheticBreakdownKey,
+  verifyFrozenBallGeneSnapshotHash,
+  type FrozenBallGeneSnapshot,
+} from "../prediction/snapshotFreezeService";
+import { analyzeAll90BallsGeneAttribution } from "./geneAttributionAnalyzer";
+import {
+  DOMAIN_SIZE,
+  DRAW_PICK_SIZE,
+  projectScoresToCoherentMarginals,
+} from "../../../supabase/functions/_shared/forensic-learning-engine.ts";
 import { fetchResults } from "../lotteryService";
 import { generateAutopsyAnalysis } from "../geminiService";
 import { analyzeForManipulation } from "../forensicAuditService";
@@ -19,6 +34,13 @@ import { parseDateSafely } from "../../utils/dateUtils";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { getDeterministicUUID } from "../../utils/mathUtils";
 import { runCounterfactualSimulation } from "./counterfactualEngine";
+
+export interface ForensicAnalysisOptions {
+  frozenWeights?: Record<string, number>;
+  frozenSnapshot?: FrozenBallGeneSnapshot | null;
+  drawResultVersion?: number;
+  candidateNumbers?: number[];
+}
 
 /**
  * Calcule la probabilité binomiale cumulée P(X >= k) pour X ~ B(n, p)
@@ -48,7 +70,7 @@ const binomialPValue = (n: number, p: number, k: number): number => {
 };
 
 // ============================================================================
-// MOTEUR D'AUTOPSIE MATHÉMATIQUE (ZÉRO NOMBRE MAGIQUE)
+// MOTEUR D'AUTOPSIE MATHÉMATIQUE (ZÉRO NOMBRE MAGIQUE, ZÉRO FUITE TEMPORELLE)
 // ============================================================================
 
 export const runForensicAutopsy = (
@@ -60,7 +82,8 @@ export const runForensicAutopsy = (
   predictionId?: string,
   drawResultId?: string,
   skipLLM: boolean = false,
-  fullHistory?: DrawResult[]
+  fullHistory?: DrawResult[],
+  options?: ForensicAnalysisOptions
 ) => performForensicAnalysis(
   drawName,
   date,
@@ -70,7 +93,8 @@ export const runForensicAutopsy = (
   predictionId,
   drawResultId,
   skipLLM,
-  fullHistory
+  fullHistory,
+  options
 );
 
 export const performForensicAnalysis = async (
@@ -82,25 +106,179 @@ export const performForensicAnalysis = async (
   predictionId?: string,
   drawResultId?: string,
   skipLLM: boolean = false,
-  fullHistory?: DrawResult[]
+  fullHistory?: DrawResult[],
+  options?: ForensicAnalysisOptions
 ): Promise<ForensicReport> => {
   const matches: ForensicEvidence[] = [];
   const actualSet = new Set(actualWinningNumbers);
   const algoImpacts: Record<string, number> = {};
+  const leakageFlags = new Set<string>();
 
   if (!fullHistory) {
     const { data } = await fetchResults(drawName);
     fullHistory = purifyHistoryForDraw(drawName, data);
   }
 
-  const resultRef = fullHistory.find((d) => d.date === date);
+  const targetIsoDate = toCanonicalIsoDate(date);
+  const targetMs = parseDateSafely(date).getTime();
+
+  const resultRef = fullHistory.find(
+    (d) =>
+      (drawResultId && d.id === drawResultId) ||
+      d.date === date ||
+      toCanonicalIsoDate(d.date) === targetIsoDate
+  );
   const machineNumbers = resultRef?.machine || [];
   const machineSet = new Set(machineNumbers);
+  const resolvedDrawResultVersion =
+    options?.drawResultVersion ?? resultRef?.version ?? 1;
 
-  // Exclure le tirage actuel de l'historique pour l'analyse Forensic afin d'éviter la pollution/double compte
-  const priorHistory = resultRef ? fullHistory.filter(h => h.id !== resultRef.id) : fullHistory;
+  // Filtrage temporel strict : exclure le tirage cible ET tout tirage futur (date > targetDate)
+  let blockedFutureDrawsCount = 0;
+  const priorHistory = fullHistory.filter((h) => {
+    if (resultRef && h.id === resultRef.id) return false;
+    if (drawResultId && h.id === drawResultId) return false;
+    const hIso = toCanonicalIsoDate(h.date);
+    if (hIso === targetIsoDate) return false;
+    if (Number.isFinite(targetMs)) {
+      const hMs = parseDateSafely(h.date).getTime();
+      if (Number.isFinite(hMs) && hMs > targetMs) {
+        blockedFutureDrawsCount++;
+        return false;
+      }
+    }
+    return true;
+  });
 
-  // 1. Unification Forensic & Intégrité (UFI)
+  if (blockedFutureDrawsCount > 0) {
+    leakageFlags.add(`FUTURE_HISTORY_LEAK_BLOCKED:${blockedFutureDrawsCount}`);
+  }
+
+  // Récupération de l'instantané pré-tirage figé et des poids exacts figés au moment t-1
+  let resolvedSnapshot: FrozenBallGeneSnapshot | null = options?.frozenSnapshot ?? null;
+  let storedPredictionWeights: Record<string, number> | undefined = options?.frozenWeights;
+  let storedCandidateNumbers: number[] = options?.candidateNumbers || [];
+  let antiConsensusActive = false;
+  let challengedTargets: number[] = [];
+
+  if (predictionId) {
+    try {
+      const { getPredictionHistoryAsync, getPredictionSnapshotById } =
+        await import("../predictionHistoryService");
+      if (!resolvedSnapshot) {
+        resolvedSnapshot = await getPredictionSnapshotById(predictionId);
+      }
+      const historyItems = await getPredictionHistoryAsync(drawName);
+      const matched = historyItems.find((item) => item.id === predictionId);
+      if (matched?.prediction) {
+        antiConsensusActive = matched.prediction.adversarialApplied || false;
+        challengedTargets = matched.prediction.challengedNumbers || [];
+        if (storedCandidateNumbers.length === 0 && Array.isArray(matched.prediction.candidates)) {
+          storedCandidateNumbers = matched.prediction.candidates;
+        }
+        if (!storedPredictionWeights && matched.prediction.walkForwardCalibration?.channelWeights) {
+          storedPredictionWeights = matched.prediction.walkForwardCalibration.channelWeights;
+        }
+      }
+    } catch (e) {
+      console.warn("Failed to retrieve prediction/snapshot for forensic loop check", e);
+    }
+  }
+
+  let snapshotHashVerified: boolean | null = null;
+  if (resolvedSnapshot?.pre_draw_hash) {
+    const hashCheck = await verifyFrozenBallGeneSnapshotHash(resolvedSnapshot);
+    snapshotHashVerified = hashCheck.verified;
+    if (!hashCheck.verified) {
+      leakageFlags.add("PRE_DRAW_HASH_MISMATCH");
+    }
+  } else if (!resolvedSnapshot) {
+    leakageFlags.add("NO_PRE_DRAW_SNAPSHOT_FOUND");
+  }
+
+  // Résolution déterministe des poids d'inférence pré-tirage (pas les poids courants post-tirage !)
+  const hasMachineHistory = drawHasMachineNumbers(drawName, priorHistory);
+  const liveWeights: AlgoWeights = await getAlgoWeights(drawName).catch(() => getDefaultWeights());
+  let rawWeightsSource: Record<string, number>;
+  if (storedPredictionWeights && Object.keys(storedPredictionWeights).length > 0) {
+    rawWeightsSource = storedPredictionWeights;
+  } else if (resolvedSnapshot?.decision_dna && Object.keys(resolvedSnapshot.decision_dna).length > 0) {
+    rawWeightsSource = resolvedSnapshot.decision_dna;
+  } else {
+    rawWeightsSource = liveWeights as Record<string, number>;
+    leakageFlags.add("NO_FROZEN_WEIGHTS_USING_LIVE");
+  }
+
+  const filteredWeightsInput: Record<string, number> = {};
+  for (const [k, v] of Object.entries(rawWeightsSource)) {
+    if (isSyntheticBreakdownKey(k)) continue;
+    if (RETIRED_ALGO_WEIGHT_KEYS.has(k as AlgoKey)) {
+      filteredWeightsInput[k] = 0;
+      continue;
+    }
+    if (!hasMachineHistory && k.toLowerCase().includes("machine")) {
+      filteredWeightsInput[k] = 0;
+      continue;
+    }
+    filteredWeightsInput[k] = typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+  }
+  const baseWeights: AlgoWeights = normalizeWeights(filteredWeightsInput as AlgoWeights);
+
+  // Vérifier si les poids actuels ont dérivé par rapport aux poids pré-tirage figés
+  if (!leakageFlags.has("NO_FROZEN_WEIGHTS_USING_LIVE")) {
+    const liveNorm = normalizeWeights(liveWeights);
+    let maxWeightDiff = 0;
+    for (const k of Object.keys(baseWeights)) {
+      const diff = Math.abs(
+        (baseWeights[k as AlgoKey] ?? 0) - (liveNorm[k as AlgoKey] ?? 0)
+      );
+      if (diff > maxWeightDiff) maxWeightDiff = diff;
+    }
+    if (maxWeightDiff > 0.01) {
+      leakageFlags.add("PROTECTED_FROM_LIVE_WEIGHT_DRIFT");
+    }
+  }
+
+  // Reconstituer un breakdown propre (sans clés synthétiques score/total ni machine fantôme)
+  const sanitizedBreakdown: Record<number, ScoreBreakdown> | undefined = predictionBreakdown
+    ? (() => {
+        const clean: Record<number, ScoreBreakdown> = {};
+        for (let b = 1; b <= DOMAIN_SIZE; b++) {
+          const row = predictionBreakdown[b] as Record<string, number> | undefined;
+          if (!row) continue;
+          const outRow: Record<string, number> = {};
+          for (const [k, val] of Object.entries(row)) {
+            if (typeof val !== "number" || !Number.isFinite(val)) continue;
+            if (isSyntheticBreakdownKey(k)) {
+              leakageFlags.add("SYNTHETIC_KEYS_EXCLUDED");
+              continue;
+            }
+            if (RETIRED_ALGO_WEIGHT_KEYS.has(k as AlgoKey)) continue;
+            if (!hasMachineHistory && k.toLowerCase().includes("machine")) continue;
+            outRow[k] = val;
+          }
+          clean[b] = outRow as ScoreBreakdown;
+        }
+        return clean;
+      })()
+    : resolvedSnapshot?.ball_gene_matrix && resolvedSnapshot?.gene_keys
+      ? (() => {
+          const clean: Record<number, ScoreBreakdown> = {};
+          const keys = resolvedSnapshot.gene_keys!;
+          resolvedSnapshot.ball_gene_matrix!.forEach((row, idx) => {
+            const outRow: Record<string, number> = {};
+            keys.forEach((k, col) => {
+              if (!isSyntheticBreakdownKey(k) && (hasMachineHistory || !k.toLowerCase().includes("machine"))) {
+                outRow[k] = Number(((row[col] ?? 0) * 100).toFixed(4));
+              }
+            });
+            clean[idx + 1] = outRow as ScoreBreakdown;
+          });
+          return clean;
+        })()
+      : undefined;
+
+  // 1. Unification Forensic & Intégrité (UFI) sur historique strictement antérieur
   const UFI_Data = analyzeForManipulation(actualWinningNumbers, priorHistory);
   const driftTolerance = UFI_Data.idealAlgorithmicDriftTolerance;
 
@@ -198,7 +376,38 @@ export const performForensicAnalysis = async (
     }
   });
 
-  // 3. Identification des occasions manquées (Signaux forts non retenus)
+  // Pré-calcul de la moyenne et de l'écart-type par gène sur les 90 boules (standardisation Z inter-boules sans biais d'échelle)
+  const geneDistributionStats: Record<string, { mean: number; std: number; maxRaw: number }> = {};
+  if (sanitizedBreakdown) {
+    const geneKeySet = new Set<string>();
+    for (let b = 1; b <= DOMAIN_SIZE; b++) {
+      const row = sanitizedBreakdown[b] as Record<string, number> | undefined;
+      if (!row) continue;
+      for (const k of Object.keys(row)) geneKeySet.add(k);
+    }
+    for (const gKey of geneKeySet) {
+      const vals: number[] = [];
+      let maxRaw = 0;
+      for (let b = 1; b <= DOMAIN_SIZE; b++) {
+        const v = (sanitizedBreakdown[b] as Record<string, number> | undefined)?.[gKey];
+        if (typeof v === "number" && Number.isFinite(v)) {
+          vals.push(v);
+          if (v > maxRaw) maxRaw = v;
+        }
+      }
+      if (vals.length > 0) {
+        const mean = vals.reduce((a, b) => a + b, 0) / vals.length;
+        const variance = vals.reduce((acc, v) => acc + (v - mean) * (v - mean), 0) / vals.length;
+        geneDistributionStats[gKey] = {
+          mean,
+          std: Math.sqrt(Math.max(0, variance)),
+          maxRaw,
+        };
+      }
+    }
+  }
+
+  // 3. Identification des occasions manquées (uniquement sur exact hits manqués, standardisé par Z-score inter-boules)
   const missed: {
     number: number;
     reason: string;
@@ -207,59 +416,53 @@ export const performForensicAnalysis = async (
     bestAlgo?: string;
   }[] = [];
 
-  if (predictionBreakdown) {
+  if (sanitizedBreakdown) {
     actualWinningNumbers.forEach((win) => {
-      const isCovered = matches.some((m) => m.actual === win);
-      const scores = predictionBreakdown[win];
+      const isExactHit = predictedNumbers.includes(win);
+      const scores = sanitizedBreakdown[win] as Record<string, number> | undefined;
       if (scores) {
-        const sortedAlgos = Object.entries(scores)
-          .filter(([_, v]) => typeof v === "number")
-          .sort((a: [string, number], b: [string, number]) => b[1] - a[1]);
+        const standardized = Object.entries(scores)
+          .filter(([, v]) => typeof v === "number" && Number.isFinite(v))
+          .map(([algo, val]) => {
+            const st = geneDistributionStats[algo];
+            const z = st && st.std > 1e-12 ? (val - st.mean) / st.std : 0;
+            const normVal = st && st.maxRaw > 1.0001 ? val / 100.0 : val;
+            return { algo, rawVal: val, normVal, zScore: z };
+          })
+          .sort((a, b) => b.zScore - a.zScore || b.normVal - a.normVal || a.algo.localeCompare(b.algo));
 
-        const bestAlgo = sortedAlgos[0];
+        const bestAlgo = standardized[0];
         if (bestAlgo) {
-          const scoreVal = bestAlgo[1] as number;
-          const allScores = Object.values(scores).filter(
-            (v) => typeof v === "number",
-          ) as number[];
-          const meanScore =
-            allScores.reduce((a, b) => a + b, 0) / (allScores.length || 1);
-          const stdevScore = Math.sqrt(
-            allScores.reduce((a, b) => a + Math.pow(b - meanScore, 2), 0) /
-              (allScores.length || 1),
-          );
-
-          const zScore = (scoreVal - meanScore) / (stdevScore + Number.EPSILON);
-          // CDF Logistique exacte : remplace les seuils binaires arbitraires
+          const zScore = bestAlgo.zScore;
           const continuousWeight = 1.0 / (1.0 + Math.exp(-zScore));
 
-          algoImpacts[bestAlgo[0]] =
-            (algoImpacts[bestAlgo[0]] || 0) + scoreVal * continuousWeight;
+          algoImpacts[bestAlgo.algo] =
+            (algoImpacts[bestAlgo.algo] || 0) + Math.max(0, bestAlgo.normVal * 100) * continuousWeight;
 
-          if (!isCovered) {
+          if (!isExactHit) {
             const certaintyPercent = (continuousWeight * 100).toFixed(1);
             missed.push({
               number: win,
-              reason: `Signal de perte détecté sur ${bestAlgo[0]} (Z=${zScore.toFixed(2)}, Certitude=${certaintyPercent}%). Activée proportionnellement via CDF logistique.`,
+              reason: `Signal de perte détecté sur ${bestAlgo.algo} (Z=${zScore.toFixed(2)}, Certitude=${certaintyPercent}%). Activée proportionnellement via CDF logistique.`,
               zScore,
               continuousWeight,
-              bestAlgo: bestAlgo[0]
+              bestAlgo: bestAlgo.algo,
             });
           }
-        } else if (!isCovered) {
+        } else if (!isExactHit) {
           missed.push({
             number: win,
             reason: "Aucune donnée spectrale continue capturée.",
             zScore: 0,
-            continuousWeight: 0.5
+            continuousWeight: 0.5,
           });
         }
-      } else if (!isCovered) {
+      } else if (!isExactHit) {
         missed.push({
           number: win,
           reason: "Aucune donnée spectrale capturée.",
           zScore: 0,
-          continuousWeight: 0.5
+          continuousWeight: 0.5,
         });
       }
     });
@@ -277,35 +480,73 @@ export const performForensicAnalysis = async (
     }
   });
 
-  // 5. Calcul de la déviation spectrale (RMSE) & Métriques Chirurgicales
+  // 5. Calcul de la déviation spectrale pondérée & métriques propres sur marginales cohérentes (Σ p_n = 5)
   const spectralDeviations: SpectralDeviation[] = [];
   let squaredErrorSum = 0;
   let validPoints = 0;
-  let brierSum = 0;
   let shannonEntropy: number | undefined;
   const allScores: { number: number; score: number }[] = [];
 
-  const activeBreakdown = predictionBreakdown;
+  const activeBreakdown = sanitizedBreakdown;
+  const rawEnsemble90 = new Float64Array(DOMAIN_SIZE);
+  let hasFrozenEnsemble =
+    Array.isArray(resolvedSnapshot?.ball_ensemble_scores) &&
+    resolvedSnapshot!.ball_ensemble_scores!.length === DOMAIN_SIZE;
 
-  if (activeBreakdown) {
-    for (let i = 1; i <= 90; i++) {
-      const scores = activeBreakdown[i];
+  if (hasFrozenEnsemble) {
+    for (let i = 0; i < DOMAIN_SIZE; i++) {
+      rawEnsemble90[i] = Math.max(0, Math.min(1, resolvedSnapshot!.ball_ensemble_scores![i] ?? 0));
+    }
+  } else if (activeBreakdown) {
+    for (let i = 1; i <= DOMAIN_SIZE; i++) {
+      const scores = activeBreakdown[i] as Record<string, number> | undefined;
       if (!scores) continue;
-      const values = Object.values(scores).filter(
-        (v) => typeof v === "number",
-      ) as number[];
-      const predictedScore =
-        values.length > 0
-          ? values.reduce((a, b) => a + b, 0) / values.length
-          : 0;
-      allScores.push({ number: i, score: predictedScore });
+      let wSum = 0;
+      let weightedScoreSum = 0;
+      let fallbackSum = 0;
+      let fallbackCount = 0;
+      for (const [k, v] of Object.entries(scores)) {
+        if (typeof v !== "number" || !Number.isFinite(v)) continue;
+        const st = geneDistributionStats[k];
+        const normVal = st && st.maxRaw > 1.0001 ? Math.max(0, Math.min(1, v / 100.0)) : Math.max(0, Math.min(1, v));
+        const w = Math.max(0, Number((baseWeights as Record<string, number>)[k] ?? 0));
+        if (w > 0) {
+          weightedScoreSum += w * normVal;
+          wSum += w;
+        }
+        fallbackSum += normVal;
+        fallbackCount++;
+      }
+      rawEnsemble90[i - 1] =
+        wSum > 1e-12
+          ? weightedScoreSum / wSum
+          : fallbackCount > 0
+            ? fallbackSum / fallbackCount
+            : 0;
+    }
+  }
+
+  let brier_score: number | undefined;
+  if (hasFrozenEnsemble || (activeBreakdown && Object.keys(activeBreakdown).length > 0)) {
+    const coherentMarginals =
+      Array.isArray(resolvedSnapshot?.ball_calibrated_probs) &&
+      resolvedSnapshot!.ball_calibrated_probs!.length === DOMAIN_SIZE
+        ? resolvedSnapshot!.ball_calibrated_probs!
+        : projectScoresToCoherentMarginals(Array.from(rawEnsemble90), DRAW_PICK_SIZE);
+
+    let brierSum = 0;
+    for (let i = 1; i <= DOMAIN_SIZE; i++) {
+      const hasRow = hasFrozenEnsemble || Boolean(activeBreakdown?.[i]);
+      if (!hasRow) continue;
+      const predictedScore100 = rawEnsemble90[i - 1] * 100.0;
+      allScores.push({ number: i, score: predictedScore100 });
 
       const isActual = actualSet.has(i) ? 100 : 0;
-      const delta = predictedScore - isActual;
-      squaredErrorSum += Math.pow(delta, 2);
+      const delta = predictedScore100 - isActual;
+      squaredErrorSum += delta * delta;
       validPoints++;
 
-      const pPredicted = predictedScore / 100.0;
+      const pPredicted = Math.max(0, Math.min(1, coherentMarginals[i - 1] ?? DRAW_PICK_SIZE / DOMAIN_SIZE));
       const pActual = actualSet.has(i) ? 1 : 0;
       brierSum += Math.pow(pPredicted - pActual, 2);
 
@@ -315,16 +556,17 @@ export const performForensicAnalysis = async (
       ) {
         spectralDeviations.push({
           number: i,
-          predictedEnergy: Math.round(predictedScore),
+          predictedEnergy: Math.round(predictedScore100),
           actualEnergy: isActual,
           delta: Math.round(delta),
         });
       }
     }
+    if (validPoints > 0) {
+      brier_score = brierSum / validPoints;
+    }
   }
 
-  const brier_score =
-    validPoints > 0 ? brierSum / validPoints : undefined;
   const rmse =
     validPoints > 0 ? Math.sqrt(squaredErrorSum / validPoints) : undefined;
 
@@ -354,7 +596,7 @@ export const performForensicAnalysis = async (
       }
       const epsilon = Number.EPSILON;
       const pActual = actualSet.has(s.number)
-        ? 1 / actualWinningNumbers.length
+        ? 1 / Math.max(1, actualWinningNumbers.length)
         : 0;
       if (pActual > 0) {
         kl_divergence =
@@ -363,11 +605,10 @@ export const performForensicAnalysis = async (
     });
   }
 
-  // 6. Simulation Contrefactuelle
+  // 6. Simulation Contrefactuelle basée sur les poids pré-tirage figés (`baseWeights`)
   let counterfactuals: CounterfactualResult[] = [];
-  let continuousTopologicalLoss = 1.0; // Ratio neutre (Log-Loss = baseline uniforme 5/90)
-  let wassersteinLoss = 1.0; // Ratio neutre (Brier marginal = baseline uniforme 5/90)
-  const baseWeights: AlgoWeights = await getAlgoWeights(drawName);
+  let continuousTopologicalLoss = 1.0;
+  let wassersteinLoss = 1.0;
   if (activeBreakdown) {
     const simulationResult = runCounterfactualSimulation(
       baseWeights,
@@ -382,7 +623,7 @@ export const performForensicAnalysis = async (
     }
   }
 
-  // 7. Extraction des données pour l'Oracle Base (Dérive, Proximités, Manquements)
+  // 7. Dérive algorithmique stricte sur gagnants vs non-gagnants (les near-misses ne biaisent pas les poids)
   const algorithmicDrift: {
     algo: string;
     driftScore: number;
@@ -403,44 +644,43 @@ export const performForensicAnalysis = async (
 
   const algoOverestimation: Record<string, number[]> = {};
   const algoUnderestimation: Record<string, number[]> = {};
+  const predictedSet = new Set(predictedNumbers);
 
   if (activeBreakdown) {
-    for (let i = 1; i <= 90; i++) {
-      const scores = activeBreakdown[i];
+    for (let i = 1; i <= DOMAIN_SIZE; i++) {
+      const scores = activeBreakdown[i] as Record<string, number> | undefined;
       if (!scores) continue;
 
-      let minDistance = 90;
-      actualWinningNumbers.forEach(win => {
-        const directDist = Math.abs(i - win);
-        const circularDist = Math.min(directDist, 90 - directDist);
-        if (circularDist < minDistance) {
-          minDistance = circularDist;
+      const isActualWinner = actualSet.has(i) ? 1.0 : 0.0;
+      const isPredicted = predictedSet.has(i) ? 1.0 : 0.0;
+
+      Object.entries(scores).forEach(([algo, rawScore]) => {
+        if (typeof rawScore !== "number" || !Number.isFinite(rawScore)) return;
+        const st = geneDistributionStats[algo];
+        const numScore100 =
+          st && st.maxRaw > 1.0001
+            ? Math.max(0, Math.min(100, rawScore))
+            : Math.max(0, Math.min(100, rawScore * 100));
+
+        // Sous-estimation : vraie boule gagnante non prédite et sous-scorée
+        const underPenalty = isActualWinner * (1.0 - isPredicted) * (100.0 - numScore100);
+        if (underPenalty > Number.EPSILON) {
+          if (!algoUnderestimation[algo]) algoUnderestimation[algo] = [];
+          algoUnderestimation[algo].push(underPenalty);
         }
-      });
 
-      const affinity = Math.exp(-(Math.pow(minDistance, 2)) / 2.0);
-
-      Object.entries(scores).forEach(([algo, numScore]) => {
-        if (typeof numScore === "number") {
-          const isPredicted = predictedNumbers.includes(i) ? 1.0 : 0.0;
-
-          const underPenalty = (1.0 - isPredicted) * affinity * (100.0 - numScore);
-          if (underPenalty > Number.EPSILON) {
-            if (!algoUnderestimation[algo]) algoUnderestimation[algo] = [];
-            algoUnderestimation[algo].push(underPenalty);
-          }
-
-          const overPenalty = isPredicted * (1.0 - affinity) * numScore;
-          if (overPenalty > Number.EPSILON) {
-            if (!algoOverestimation[algo]) algoOverestimation[algo] = [];
-            algoOverestimation[algo].push(overPenalty);
-          }
+        // Surestimation : boule prédite non gagnante et sur-scorée
+        const overPenalty = isPredicted * (1.0 - isActualWinner) * numScore100;
+        if (overPenalty > Number.EPSILON) {
+          if (!algoOverestimation[algo]) algoOverestimation[algo] = [];
+          algoOverestimation[algo].push(overPenalty);
         }
       });
     }
 
     const algoStats: Record<string, { mean: number; std: number }> = {};
     Object.keys(baseWeights || {}).forEach((algo) => {
+      if (!hasMachineHistory && algo.toLowerCase().includes("machine")) return;
       const over = algoOverestimation[algo] || [];
       const under = algoUnderestimation[algo] || [];
       const all = [...over, ...under];
@@ -470,14 +710,14 @@ export const performForensicAnalysis = async (
       const overDriftWeight = 1.0 / (1.0 + Math.exp(-sigmoidK * (zOver - 1.0)));
       const underDriftWeight = 1.0 / (1.0 + Math.exp(-sigmoidK * (zUnder - 1.0)));
 
-      if (overDriftWeight > Number.EPSILON) {
+      if (over.length > 0 && overDriftWeight > Number.EPSILON) {
         algorithmicDrift.push({
           algo,
           driftScore: overAvg * overDriftWeight,
           direction: "overestimating",
         });
       }
-      if (underDriftWeight > Number.EPSILON) {
+      if (under.length > 0 && underDriftWeight > Number.EPSILON) {
         algorithmicDrift.push({
           algo,
           driftScore: underAvg * underDriftWeight,
@@ -534,7 +774,23 @@ export const performForensicAnalysis = async (
       });
   }
 
-  // 8. XAI - Autopsie Littéraire (définition canonique : exactHits Top-5 et Voisin circulaire ±1)
+  // 8. Audit génique complet sur les 90 boules (5 gagnantes vs 85 non-gagnantes)
+  const geneAutopsy = analyzeAll90BallsGeneAttribution({
+    actualWinners: actualWinningNumbers,
+    predictedNumbers,
+    candidateNumbers: storedCandidateNumbers,
+    frozenMatrix: resolvedSnapshot?.ball_gene_matrix ?? null,
+    frozenGeneKeys: resolvedSnapshot?.gene_keys ?? null,
+    frozenEnsembleScores: resolvedSnapshot?.ball_ensemble_scores ?? null,
+    frozenCalibratedProbs: resolvedSnapshot?.ball_calibrated_probs ?? null,
+    breakdown: activeBreakdown,
+    decisionDna: baseWeights as Record<string, number>,
+    hasMachineHistory,
+    snapshotHashVerified,
+    leakageFlags: Array.from(leakageFlags),
+  });
+
+  // 9. XAI - Autopsie Littéraire (définition canonique : exactHits Top-5 et Voisin circulaire ±1)
   const exactHitsCount = matches.filter((m) => m.errorType === "Hit").length;
   const nearMissesCount = matches.filter((m) => m.errorType === "Voisin").length;
   let machineHits = 0;
@@ -557,7 +813,7 @@ export const performForensicAnalysis = async (
     );
   }
 
-  // 9. Proposed Weight Adjustments based on anomalies
+  // 10. Proposed Weight Adjustments based on anomalies
   const proposedAdjustments: {
     algo: string;
     proposedWeightChange: number;
@@ -565,7 +821,7 @@ export const performForensicAnalysis = async (
   }[] = [];
 
   algorithmicDrift.forEach((drift) => {
-    let adjustment = (drift.driftScore / 100.0) * driftTolerance;
+    const adjustment = (drift.driftScore / 100.0) * driftTolerance;
     const driftCompensationRate = 1.0 - Math.exp(-driftTolerance);
     if (drift.direction === "overestimating") {
       proposedAdjustments.push({
@@ -582,36 +838,17 @@ export const performForensicAnalysis = async (
     }
   });
 
-  // Les ajustements algorithmiques proviennent exclusivement de la dérive agrégée des gènes
-  // et de la calibration contrefactuelle DNAOptimizer (aucun ajustement arbitraire "Numéro X" sur le bruit).
-
-  // 10. Audit d'Orbitage d'ADN & Force de Consensus (Théorie de l'Information)
-  let antiConsensusActive = false;
-  let challengedTargets: number[] = [];
-  if (predictionId) {
-    try {
-      const { getPredictionHistoryAsync } =
-        await import("../predictionHistoryService");
-      const historyItems = await getPredictionHistoryAsync(drawName);
-      const matched = historyItems.find((item) => item.id === predictionId);
-      if (matched && matched.prediction) {
-        antiConsensusActive = matched.prediction.adversarialApplied || false;
-        challengedTargets = matched.prediction.challengedNumbers || [];
-      }
-    } catch (e) {
-      console.warn("Failed to retrieve prediction for forensic loop check", e);
-    }
-  }
-
-  // Calcul du DNA XAP pour les numéros gagnants
+  // Calcul du DNA XAP pour les numéros gagnants à partir du breakdown assaini et des poids figés
   let winningXAP: import("../training/DNAOptimizer").XAPExplanation[] = [];
-  if (predictionBreakdown && Object.keys(baseWeights).length > 0) {
+  if (activeBreakdown && Object.keys(baseWeights).length > 0) {
     const { DNAOptimizer } = await import("../training/DNAOptimizer");
-    const algoKeys = Object.keys(baseWeights) as import("../../shared/prediction.types").AlgoKey[];
+    const algoKeys = Object.keys(baseWeights).filter(
+      (k) => hasMachineHistory || !k.toLowerCase().includes("machine")
+    ) as AlgoKey[];
     const optimizer = new DNAOptimizer(algoKeys);
     const numAlgos = optimizer.getNumAlgos();
     const dnaMatrix = actualWinningNumbers.map((num) => {
-      const bdown = predictionBreakdown[num] || {};
+      const bdown = activeBreakdown[num] || {};
       const vec = new Float32Array(numAlgos);
       algoKeys.forEach((k, i) => {
         vec[i] = (bdown as Record<string, number>)[k] || 0;
@@ -652,11 +889,10 @@ export const performForensicAnalysis = async (
     );
 
     try {
-      const actualSet = new Set(actualWinningNumbers);
       const nonWinningVectors: Float32Array[] = [];
-      for (let num = 1; num <= 90; num++) {
+      for (let num = 1; num <= DOMAIN_SIZE; num++) {
         if (actualSet.has(num)) continue;
-        const bdown = predictionBreakdown[num];
+        const bdown = activeBreakdown[num];
         if (!bdown) continue;
         const vec = new Float32Array(numAlgos);
         algoKeys.forEach((k, i) => {
@@ -678,15 +914,17 @@ export const performForensicAnalysis = async (
   }
 
   let consensusStrength = 0;
-  if (predictionBreakdown && Object.keys(baseWeights).length > 0) {
-    const keyAlgos = Object.keys(baseWeights);
-    const numAlgos = keyAlgos.length;
+  if (activeBreakdown && Object.keys(baseWeights).length > 0) {
+    const keyAlgos = Object.keys(baseWeights).filter(
+      (k) => hasMachineHistory || !k.toLowerCase().includes("machine")
+    );
+    const numAlgos = Math.max(1, keyAlgos.length);
 
     const algoRecommendations: Record<string, Set<number>> = {};
     keyAlgos.forEach(algo => {
       const scored: { num: number; s: number }[] = [];
-      for (let i = 1; i <= 90; i++) {
-        const bdMap = predictionBreakdown as Record<number, Record<string, number>>;
+      for (let i = 1; i <= DOMAIN_SIZE; i++) {
+        const bdMap = activeBreakdown as Record<number, Record<string, number>>;
         const score = bdMap[i]?.[algo] || bdMap[i]?.[algo.toUpperCase()] || 0;
         scored.push({ num: i, s: score });
       }
@@ -718,7 +956,7 @@ export const performForensicAnalysis = async (
     consensusStrength = 10;
   }
 
-  const maxPossibleEntropy = Math.log2(90);
+  const maxPossibleEntropy = Math.log2(DOMAIN_SIZE);
   const entropyRatio = shannonEntropy
     ? shannonEntropy / maxPossibleEntropy
     : 0;
@@ -733,8 +971,8 @@ export const performForensicAnalysis = async (
     dnaOrbitingIndex = Math.round(dnaOrbitingIndex * antiConsensusDamping);
   }
 
-  // Hash déterministe pour l'ID
-  const seed = `${drawName}_${date}_${predictionId || ""}_${drawResultId || ""}_${actualWinningNumbers.join("")}`;
+  // Hash déterministe pour l'ID (invariant par rapport au contenu afin que les mises à jour tardives réconcilient le même rapport)
+  const seed = `${drawName}_${date}_${predictionId || ""}_${drawResultId || ""}`;
   let hashVal = 0;
   for (let i = 0; i < seed.length; i++) {
     hashVal = (hashVal << 5) - hashVal + seed.charCodeAt(i);
@@ -764,7 +1002,6 @@ export const performForensicAnalysis = async (
     (structuralQualityScore * 0.5) + ((100.0 - modelMissScore) * 0.5)
   )));
 
-  // Attribution Causale Déterministe
   const dominantCauses: string[] = [];
   const warnings: string[] = [];
 
@@ -803,7 +1040,6 @@ export const performForensicAnalysis = async (
     }
   }
 
-  // Classification du Mode de Défaillance
   let failureMode: ForensicFailureMode = "normalnoise";
   if (drawAnomalyScore >= 70) {
     failureMode = "anomalousdraw";
@@ -819,7 +1055,6 @@ export const performForensicAnalysis = async (
     failureMode = "normalnoise";
   }
 
-  // Gravité (Severity)
   let severity: SeverityLevel = "low";
   if (modelMissScore > 80 && drawAnomalyScore < 40) {
     severity = "critical";
@@ -832,18 +1067,21 @@ export const performForensicAnalysis = async (
     severity = "low";
   }
 
-  // Confiance Forensique
+  if (geneAutopsy.leakageFlags.includes("PRE_DRAW_HASH_MISMATCH")) {
+    warnings.push("Alerte intégrité : le hash pré-tirage du snapshot ne correspond pas à la matrice de gènes enregistrée.");
+  }
+
   const confidenceReasons: string[] = [];
   if (exactHitsCount > 0 || nearMisses.length > 0) confidenceReasons.push(`${exactHitsCount} hits et ${nearMisses.length} near-misses analysés.`);
   if (counterfactuals.length > 0) confidenceReasons.push(`${counterfactuals.length} simulations contrefactuelles résolues.`);
+  confidenceReasons.push(`Audit complet ${geneAutopsy.evaluatedBallsCount}/90 boules · AUC ensemble ${(geneAutopsy.ensembleRocAuc * 100).toFixed(1)}%.`);
   confidenceReasons.push(`UFI du tirage: ${(UFI_Data.unifiedIntegrityIndex ?? 100).toFixed(1)}/100.`);
 
   const forensicConfidence: ForensicConfidence = {
-    level: counterfactuals.length >= 3 ? "high" : "medium",
+    level: counterfactuals.length >= 3 && geneAutopsy.evaluatedBallsCount === DOMAIN_SIZE ? "high" : "medium",
     reasons: confidenceReasons,
   };
 
-  // Ajustements Actionnables Déterministes (Actionable Improvements)
   const recommendedAdjustments: ForensicActionableAdjustment[] = [];
   proposedAdjustments.forEach(adj => {
     const magnitude = Math.abs(adj.proposedWeightChange || 0);
@@ -866,6 +1104,11 @@ export const performForensicAnalysis = async (
     });
   }
 
+  const frozenWeightsRecord: Record<string, number> = {};
+  for (const [k, v] of Object.entries(baseWeights)) {
+    frozenWeightsRecord[k] = Number((Number(v) || 0).toFixed(6));
+  }
+
   return {
     id: deterministicId,
     drawName,
@@ -874,6 +1117,7 @@ export const performForensicAnalysis = async (
     combo: [...actualWinningNumbers].sort((a, b) => a - b),
     predictionId,
     drawResultId,
+    drawResultVersion: resolvedDrawResultVersion,
     matches,
     missedOpportunities: missed,
     scoreDivergence: scoreDivergence
@@ -927,5 +1171,13 @@ export const performForensicAnalysis = async (
     topologicalTensionIndex: UFI_Data.topologicalTensionIndex,
     catastropheControlParams: UFI_Data.catastropheControlParams,
     winningXAP,
+    geneAutopsy,
+    frozenWeightsUsed: frozenWeightsRecord,
+    snapshotHashVerified,
+    leakageFlags: geneAutopsy.leakageFlags,
+    geneScoresSource:
+      geneAutopsy.dataSource === "FROZEN_PRE_DRAW_MATRIX"
+        ? "FROZEN_PRE_DRAW_MATRIX"
+        : "PREDICTION_BREAKDOWN",
   };
 };

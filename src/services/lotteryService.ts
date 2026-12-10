@@ -1428,8 +1428,12 @@ export const triggerAutomationForNewResults = async (drawName: string, date: str
 
       if (match && match.id === resultToMatch.id) {
           const existingReport = await getForensicReportByPredictionId(pred.id);
-          if (!existingReport) {
-            logger.debug({ predictionId: pred.id }, `[Autopsy Locale] Execution forensics`);
+          const incomingVersion = resultToMatch.version ?? 1;
+          const isLateVersionUpdate =
+            Boolean(existingReport) && (existingReport?.drawResultVersion ?? 1) < incomingVersion;
+
+          if (!existingReport || isLateVersionUpdate) {
+            logger.debug({ predictionId: pred.id, version: incomingVersion }, `[Autopsy Locale] Execution forensics`);
             const report = await performForensicAnalysis(
               drawName,
               resultToMatch.date,
@@ -1439,21 +1443,28 @@ export const triggerAutomationForNewResults = async (drawName: string, date: str
               pred.id,
               resultToMatch.id,
               true, // skipLLM for automated background analysis
-              cleanHistory
+              cleanHistory,
+              {
+                frozenWeights: pred.prediction.walkForwardCalibration?.channelWeights,
+                drawResultVersion: incomingVersion,
+                candidateNumbers: pred.prediction.candidates,
+              }
             );
             await saveForensicReport(report);
             autopsiesRun++;
 
-            // Auto-Calibration Rétroactive en Boucle Fermée (Continuous Closed-Loop SGD)
-            try {
-              const { generateLearningSession, applyForensicAdjustments } = await import('./forensicTrainingBridge');
-              const learningSession = await generateLearningSession(report, cleanHistory);
-              if (learningSession && learningSession.adjustments && learningSession.adjustments.length > 0) {
-                await applyForensicAdjustments(learningSession, undefined, false, undefined, cleanHistory);
-                logger.info({ drawName }, `[Closed-Loop Auto-Feedback] Poids algorithmiques mis à jour`);
+            // Auto-Calibration Rétroactive uniquement sur première autopsie (anti double-mutation lors des updates tardifs)
+            if (!existingReport) {
+              try {
+                const { generateLearningSession, applyForensicAdjustments } = await import('./forensicTrainingBridge');
+                const learningSession = await generateLearningSession(report, cleanHistory);
+                if (learningSession && learningSession.adjustments && learningSession.adjustments.length > 0) {
+                  await applyForensicAdjustments(learningSession, undefined, false, undefined, cleanHistory);
+                  logger.info({ drawName }, `[Closed-Loop Auto-Feedback] Poids algorithmiques mis à jour`);
+                }
+              } catch (closedLoopErr) {
+                logger.warn({ err: closedLoopErr }, "[Closed-Loop Auto-Feedback] Auto-ajustement non critique");
               }
-            } catch (closedLoopErr) {
-              logger.warn({ err: closedLoopErr }, "[Closed-Loop Auto-Feedback] Auto-ajustement non critique");
             }
           }
           if (pred.drawResultId !== resultToMatch.id) {

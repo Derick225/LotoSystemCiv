@@ -110,14 +110,17 @@ Deno.serve(async (req) => {
         // État actuel en base pour ne réécrire que le nécessaire (gagnants OU machine mis à jour)
         const { data: existing } = await supabase
           .from('draw_results')
-          .select('draw_name,date,gagnants,machine')
+          .select('draw_name,date,gagnants,machine,version')
           .gte('date', minDate)
           .lte('date', maxDate)
           .limit(5000)
-        const existingMap = new Map<string, string>(
+        const existingMap = new Map<string, { sig: string; version: number }>(
           (existing || []).map((r: any) => [
             `${r.draw_name}|${r.date}`,
-            `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`,
+            {
+              sig: `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`,
+              version: typeof r.version === 'number' && Number.isFinite(r.version) ? r.version : 1,
+            },
           ])
         )
         const { data: cancels } = await supabase
@@ -127,24 +130,42 @@ Deno.serve(async (req) => {
           .lte('date', maxDate)
         const cancelMap = new Map<string, string>((cancels || []).map((c: any) => [`${c.draw_name}|${c.date}`, c.source]))
 
-        const changed = rows.filter(
-          (r) => existingMap.get(`${r.draw_name}|${r.date}`) !== `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`
-        )
-        let toProcess: Array<{ id: string; draw_name: string; date: string }> = []
+        const changed = rows.filter((r) => {
+          const prev = existingMap.get(`${r.draw_name}|${r.date}`)
+          return prev?.sig !== `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`
+        })
+        let toProcess: Array<{ id: string; draw_name: string; date: string; isCorrection: boolean }> = []
 
         if (changed.length > 0) {
           const nowIso = new Date().toISOString()
           for (let i = 0; i < changed.length; i += 200) {
             const slice = changed.slice(i, i + 200)
+            const payload = slice.map((r) => {
+              const prev = existingMap.get(`${r.draw_name}|${r.date}`)
+              return {
+                ...r,
+                version: prev ? prev.version + 1 : 1,
+                updated_at: nowIso,
+              }
+            })
             const { data: upserted, error } = await supabase
               .from('draw_results')
-              .upsert(slice.map((r) => ({ ...r, updated_at: nowIso })), { onConflict: 'draw_name,date' })
-              .select('id,draw_name,date')
+              .upsert(payload, { onConflict: 'draw_name,date' })
+              .select('id,draw_name,date,version')
             if (error) {
               log.errors.push(`upsert ${monthParam}: ${error.message}`)
             } else {
               log.upserted += slice.length
-              if (upserted) toProcess.push(...(upserted as Array<{ id: string; draw_name: string; date: string }>))
+              if (upserted) {
+                toProcess.push(
+                  ...(upserted as Array<{ id: string; draw_name: string; date: string; version?: number }>).map((row) => ({
+                    id: row.id,
+                    draw_name: row.draw_name,
+                    date: row.date,
+                    isCorrection: (row.version ?? 1) > 1,
+                  }))
+                )
+              }
             }
           }
         }
@@ -187,25 +208,29 @@ Deno.serve(async (req) => {
         const started = startedAt.getTime()
         for (const result of toProcess) {
           if (Date.now() - started > MAX_EXECUTION_TIME) { log.errors.push('timeout avant la fin des autopsies'); break }
-          const { data: pending } = await supabase
+          const allowedStatuses = result.isCorrection ? ['PENDING', 'AUDITED'] : ['PENDING']
+          const { data: snapshots } = await supabase
             .from('prediction_snapshots')
-            .select('id')
+            .select('id,status')
             .eq('draw_name', result.draw_name)
-            .eq('status', 'PENDING')
-            .or(`target_date.is.null,target_date.eq.${result.date}`)
-          if (!pending || pending.length === 0) continue
+            .eq('target_date', result.date)
+            .in('status', allowedStatuses)
+          if (!snapshots || snapshots.length === 0) continue
           const internalHeaders = { Authorization: `Bearer ${supabaseKey}` }
-          for (let i = 0; i < pending.length; i += 5) {
-            await Promise.all(pending.slice(i, i + 5).map((snap: { id: string }) =>
+          for (let i = 0; i < snapshots.length; i += 5) {
+            await Promise.all(snapshots.slice(i, i + 5).map((snap: { id: string; status: string }) =>
               supabase.functions.invoke('nexus-api', {
                 body: { action: 'forensic-autopsy', snapshotId: snap.id, drawResultId: result.id },
                 headers: internalHeaders,
               }).catch((e: unknown) => console.error(`autopsy ${snap.id}:`, e))))
           }
-          await supabase.functions.invoke('nexus-api', {
-            body: { action: 'self-learn', drawName: result.draw_name },
-            headers: internalHeaders,
-          }).catch((e: unknown) => console.error('self-learn:', e))
+          const hasPending = snapshots.some((s: { status: string }) => s.status === 'PENDING')
+          if (hasPending) {
+            await supabase.functions.invoke('nexus-api', {
+              body: { action: 'self-learn', drawName: result.draw_name },
+              headers: internalHeaders,
+            }).catch((e: unknown) => console.error('self-learn:', e))
+          }
         }
       } catch (e) {
         log.errors.push(`${monthParam}: ${(e as Error).message}`)

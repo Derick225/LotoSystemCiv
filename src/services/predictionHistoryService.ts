@@ -12,6 +12,12 @@ import { parseDateSafely, formatDateSafely } from '../utils/dateUtils';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { logActivePredictionDna } from './prediction/dnaAuditLogService';
 import {
+  buildFrozenBallGeneSnapshot,
+  resolveActiveDecisionDna,
+  type FrozenBallGeneSnapshot,
+} from './prediction/snapshotFreezeService';
+import { drawHasMachineNumbers } from '../config/networks';
+import {
   getDrawException,
   getScheduledWeekdaysForDraw,
   toCanonicalIsoDate,
@@ -440,45 +446,85 @@ export const findPredictionsByDate = async (drawName: string, date: string): Pro
     });
 };
 
-export const savePredictionSnapshot = async (id: string, drawName: string, prediction: Prediction, metrics?: EnhancedMetrics) => {
-    const weights = await getAlgoWeights(drawName);
-    const targetDate = new Date().toISOString().split('T')[0];
-    
+export const getPredictionSnapshotById = async (
+  id: string
+): Promise<(FrozenBallGeneSnapshot & { metrics_snapshot?: Record<string, any>; status?: string; draw_result_version?: number }) | null> => {
+  if (!id || typeof indexedDB === 'undefined') return null;
+  try {
+    const raw = await get(`prediction_snapshot_${id}`);
+    if (!raw) return null;
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+};
+
+export const savePredictionSnapshot = async (
+  id: string,
+  drawName: string,
+  prediction: Prediction,
+  metrics?: EnhancedMetrics,
+  historyContext?: DrawResult[],
+  explicitWeights?: Record<string, number>
+) => {
+    const weights = explicitWeights && Object.keys(explicitWeights).length > 0
+      ? explicitWeights
+      : await getAlgoWeights(drawName);
+    const hasMachine = historyContext && historyContext.length > 0
+      ? drawHasMachineNumbers(drawName, historyContext)
+      : drawHasMachineNumbers(drawName, []);
+
+    const frozen = await buildFrozenBallGeneSnapshot({
+      id,
+      drawName,
+      prediction,
+      activeWeights: weights as Record<string, number>,
+      hasMachineHistory: hasMachine,
+      timestampMs: prediction.timestamp || Date.now(),
+    });
+
     // Enrich metrics_snapshot with full mathematical and model context (sans champs scellés serveur)
     const enrichedMetrics: Record<string, any> = { ...(metrics || {}) };
     delete enrichedMetrics.geneScores;
-    
+
     enrichedMetrics.app_version = "v12.0";
-    
+    enrichedMetrics.confidence = prediction.confidence;
+
     // Prior bayésien uniforme si non fourni : entropie normalisée maximale (1.0) et marche brownienne neutre (H = 0.5)
     const currentEntropy = metrics?.statisticalBounds?.shannonEntropy !== undefined
         ? metrics.statisticalBounds.shannonEntropy
         : 1.0; // Entropie d'information maximale uniforme (Hypothèse nulle d'entropie)
-        
+
     enrichedMetrics.shannon_entropy = currentEntropy;
     enrichedMetrics.hurst_exponent = metrics?.statisticalBounds?.hurstExponent !== undefined
         ? metrics.statisticalBounds.hurstExponent
         : 0.5; // Marche brownienne standard neutre (Hypothèse nulle H = 0.5)
-        
+
     enrichedMetrics.fft_spectral_metrics = metrics?.spectral || [];
-    
+
     enrichedMetrics.hyperparameters = prediction.hyperparameters || {
         sigmoid_slope: 1.2 - 0.8 * currentEntropy,
         sigmoid_intercept: -0.5 - 1.5 * currentEntropy,
         boosting_multiplier: 1.0,
-        prudence_mode_active: false
+        prudence_mode_active: false,
+        confidence: prediction.confidence,
     };
-
-    const sanitizedPredicted = Array.from(
-        new Set((prediction.suggestedNumbers || []).filter((n) => Number.isInteger(n) && n >= 1 && n <= 90))
-    ).slice(0, 5);
 
     const snapshotData = {
         id: id,
         draw_name: drawName,
-        target_date: targetDate,
-        predicted_numbers: sanitizedPredicted,
-        decision_dna: weights,
+        target_date: frozen.target_date,
+        predicted_numbers: frozen.predicted_numbers,
+        decision_dna: frozen.decision_dna,
+        gene_keys: frozen.gene_keys,
+        ball_gene_matrix: frozen.ball_gene_matrix,
+        ball_ensemble_scores: frozen.ball_ensemble_scores,
+        ball_calibrated_probs: frozen.ball_calibrated_probs,
+        pre_draw_hash: frozen.pre_draw_hash,
+        is_frozen: frozen.is_frozen,
+        frozen_at: frozen.frozen_at,
+        model_version: frozen.model_version,
         metrics_snapshot: enrichedMetrics,
         status: 'PENDING'
     };
@@ -493,6 +539,8 @@ export const savePredictionSnapshot = async (id: string, drawName: string, predi
     offlineQueueService.enqueue('prediction_snapshot', drawName, snapshotData).catch(e => {
         console.error("Failed to enqueue prediction snapshot for offline sync", e);
     });
+
+    return snapshotData;
 };
 
 export const savePredictionToHistory = async (
@@ -502,27 +550,50 @@ export const savePredictionToHistory = async (
   metrics?: EnhancedMetrics,
   historyContext?: DrawResult[]
 ): Promise<PredictionHistoryItem> => {
-  const seed = `${drawName}_${Date.now()}_${prediction.suggestedNumbers.join(',')}`;
+  const nowTs = Date.now();
+  const seed = `${drawName}_${nowTs}_${prediction.suggestedNumbers.join(',')}`;
   let hashVal = 0;
   for (let i = 0; i < seed.length; i++) {
     hashVal = (hashVal << 5) - hashVal + seed.charCodeAt(i);
     hashVal |= 0;
   }
-  const deterministicId = getDeterministicUUID(`pred_${Math.abs(hashVal)}_${Date.now()}`);
+  const deterministicId = getDeterministicUUID(`pred_${Math.abs(hashVal)}_${nowTs}`);
 
   const resolvedEngineType: "local" | "cloud" =
     prediction.engineType === "cloud" && !prediction.isLocalFallback
       ? "cloud"
       : "local";
 
+  const activeWeights = await getAlgoWeights(drawName).catch(() => undefined);
+  const resolvedHasMachine = historyContext && historyContext.length > 0
+    ? drawHasMachineNumbers(drawName, historyContext)
+    : drawHasMachineNumbers(drawName, []);
+  const frozenWeights = resolveActiveDecisionDna(prediction, activeWeights, resolvedHasMachine);
+
   const normalizedPrediction: Prediction = {
     ...prediction,
+    timestamp: prediction.timestamp || nowTs,
     engineType: resolvedEngineType,
+    walkForwardCalibration: prediction.walkForwardCalibration
+      ? {
+          ...prediction.walkForwardCalibration,
+          channelWeights: prediction.walkForwardCalibration.channelWeights || frozenWeights,
+        }
+      : {
+          brierScore: 0.0525,
+          brierSkillScore: 0,
+          plattAlpha: 1,
+          plattBeta: 0,
+          empiricalReliabilityScore: 0,
+          evaluatedWindows: 0,
+          calibrationQualityLabel: 'BASELINE_UNIFORME',
+          channelWeights: frozenWeights,
+        },
   };
 
   const newItem: PredictionHistoryItem = {
     id: deterministicId,
-    timestamp: Date.now(),
+    timestamp: normalizedPrediction.timestamp,
     drawName,
     prediction: normalizedPrediction,
     engineType: resolvedEngineType,
@@ -530,7 +601,7 @@ export const savePredictionToHistory = async (
   };
 
   const key = `${HISTORY_KEY_PREFIX}${newItem.id}`;
-  
+
   try {
       await set(key, JSON.stringify(newItem));
   } catch (e) {
@@ -538,15 +609,15 @@ export const savePredictionToHistory = async (
   }
 
   // Enregistrement persistant transparent dans le cache local indexé par drawName (Offline Fallback)
-  saveLatestPredictionForDraw(drawName, prediction).catch(e => console.warn("Latest prediction cache failed", e));
-  
+  saveLatestPredictionForDraw(drawName, normalizedPrediction).catch(e => console.warn("Latest prediction cache failed", e));
+
   // Automate sync in background
   syncAllHistory(drawName).catch(e => console.error("Auto-sync prediction history failed", e));
-  
-  // Save forensic snapshot
-  savePredictionSnapshot(newItem.id, drawName, prediction, metrics).catch(e => console.error("Snapshot save failed", e));
 
-  // Enregistrement systématique de l'ADN actif de la prédiction pour l'audit post-tirage
+  // Save frozen 90-ball forensic snapshot
+  savePredictionSnapshot(newItem.id, drawName, normalizedPrediction, metrics, historyContext, frozenWeights).catch(e => console.error("Snapshot save failed", e));
+
+  // Enregistrement systématique de l'ADN actif complet (toutes les 90 boules + top-5) pour l'audit post-tirage
   Promise.resolve()
     .then(async () => {
       let resolvedHistory = historyContext && historyContext.length > 0
@@ -561,15 +632,22 @@ export const savePredictionToHistory = async (
           resolvedHistory = [];
         }
       }
-      const weights = await getAlgoWeights(drawName);
-      await logActivePredictionDna(drawName, newItem.id, prediction.suggestedNumbers, weights, resolvedHistory, {
-        entropy: metrics?.statisticalBounds?.shannonEntropy,
-        hurst: metrics?.statisticalBounds?.hurstExponent,
-        confidence: prediction.confidence
-      });
+      await logActivePredictionDna(
+        drawName,
+        newItem.id,
+        normalizedPrediction.suggestedNumbers,
+        frozenWeights as any,
+        resolvedHistory,
+        {
+          entropy: metrics?.statisticalBounds?.shannonEntropy,
+          hurst: metrics?.statisticalBounds?.hurstExponent,
+          confidence: normalizedPrediction.confidence
+        },
+        normalizedPrediction.breakdown as Record<number, Record<string, number>>
+      );
     })
     .catch(e => console.warn("[DnaAudit] Échec de l'enregistrement automatique de l'ADN actif:", e));
-  
+
   // Purge automatique en tâche de fond des logs de plus de 90 jours
   autoPurgePredictionLogsIfEnabled(drawName).catch(e => console.warn("Auto-purge background task warning:", e));
 

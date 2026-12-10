@@ -114,7 +114,12 @@ export const useForensicData = (drawName: string) => {
                             pred.id,
                             actual.id,
                             true, // Skip LLM for bulk syncs
-                            cleanHistory
+                            cleanHistory,
+                            {
+                                frozenWeights: pred.prediction.walkForwardCalibration?.channelWeights,
+                                drawResultVersion: actual.version,
+                                candidateNumbers: pred.prediction.candidates,
+                            }
                         ).then(async (rep) => {
                             await saveForensicReport(rep);
                             if (!pred.drawResultId) {

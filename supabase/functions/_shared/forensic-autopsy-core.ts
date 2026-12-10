@@ -20,6 +20,10 @@ import {
   type GeneCounterfactualAttribution,
   type LearningAuditPayload,
 } from './forensic-learning-engine.ts';
+import {
+  analyzeAll90BallsGeneAttributionServer,
+  verifyPreDrawSnapshotHash,
+} from './forensic-90ball-audit.ts';
 
 export const AutopsyRequestSchema = z.object({
   snapshotId: z.string().uuid(),
@@ -43,6 +47,13 @@ export interface SnapshotRecord {
   created_at?: string | null;
   predicted_numbers: number[];
   decision_dna?: Record<string, number> | null;
+  gene_keys?: string[] | null;
+  ball_gene_matrix?: number[][] | null;
+  ball_ensemble_scores?: number[] | null;
+  ball_calibrated_probs?: number[] | null;
+  pre_draw_hash?: string | null;
+  is_frozen?: boolean | null;
+  model_version?: string | null;
   metrics_snapshot?: Record<string, any> | null;
   status?: string | null;
   autopsy_report?: Record<string, any> | null;
@@ -54,6 +65,7 @@ export interface DrawResultRecord {
   date: string;
   gagnants: number[];
   machine?: number[] | null;
+  version?: number | null;
 }
 
 export interface PriorPostMortemRecord {
@@ -148,6 +160,9 @@ export interface ForensicAutopsyDeps {
     p_expected_weight_version?: number | null;
     p_gene_scores_source?: string;
     p_telemetry_gaps?: string[];
+    p_gene_autopsy_metrics?: Array<Record<string, any>>;
+    p_pre_draw_hash_verified?: boolean | null;
+    p_draw_result_version?: number;
   }): Promise<{
     applied: boolean;
     idempotent_hit: boolean;
@@ -360,13 +375,21 @@ export async function runForensicAutopsyCore(
     }
   }
 
-  // 2. Idempotence stricte par (snapshotId, drawResultId, modelVersion)
+  const resultData = await deps.getDrawResult(drawResultId);
+  if (!resultData) {
+    return { status: 404, body: { success: false, error: 'Résultat introuvable' } };
+  }
+
+  const drawResultVersion = Math.max(1, Number(resultData.version ?? 1));
+
+  // 2. Idempotence stricte par (snapshotId, drawResultId, modelVersion) et version du tirage
   const existingReview = await deps.findExistingReview(
     snapshotId,
     drawResultId,
     FORENSIC_MODEL_VERSION
   );
-  if (existingReview) {
+  const existingReportVersion = Number(existingReview?.report?.drawResultVersion ?? snapData.autopsy_report?.drawResultVersion ?? 1);
+  if (existingReview && existingReportVersion >= drawResultVersion) {
     return {
       status: 200,
       body: {
@@ -382,7 +405,8 @@ export async function runForensicAutopsyCore(
   if (
     snapData.status === 'COMPLETED' &&
     snapData.autopsy_report?.modelVersion === FORENSIC_MODEL_VERSION &&
-    snapData.autopsy_report?.drawResultId === drawResultId
+    snapData.autopsy_report?.drawResultId === drawResultId &&
+    Number(snapData.autopsy_report?.drawResultVersion ?? 1) >= drawResultVersion
   ) {
     return {
       status: 200,
@@ -394,11 +418,6 @@ export async function runForensicAutopsyCore(
         report: snapData.autopsy_report,
       },
     };
-  }
-
-  const resultData = await deps.getDrawResult(drawResultId);
-  if (!resultData) {
-    return { status: 404, body: { success: false, error: 'Résultat introuvable' } };
   }
 
   // 3. Contrôle strict de cohérence snapshot <-> tirage réel & causalité temporelle (A.1)
@@ -579,7 +598,18 @@ export async function runForensicAutopsyCore(
     priorDraws: normalizedPriorDraws,
   });
 
-  // 9. Attribution contrefactuelle causale uniquement pour CETTE nouvelle observation (A.4 : zéro double-comptage)
+  // 9. Attribution contrefactuelle causale + contraste Gagnantes vs Non-Gagnantes sur toutes les 90 boules
+  const preDrawHashVerified = await verifyPreDrawSnapshotHash(snapData);
+  const geneAutopsy = analyzeAll90BallsGeneAttributionServer({
+    actualWinners: actual,
+    frozenMatrix: snapData.ball_gene_matrix ?? null,
+    frozenGeneKeys: snapData.gene_keys ?? null,
+    frozenEnsembleScores: snapData.ball_ensemble_scores ?? null,
+    reconstructedGeneScores,
+    decisionDna: snapshotEvalWeights,
+    snapshotHashVerified: preDrawHashVerified,
+  });
+
   const currentGeneAttributions: GeneCounterfactualAttribution[] =
     reconstructedGeneScores && snapshotKeys.length > 0
       ? computeCounterfactualGeneAttributions({
@@ -720,10 +750,13 @@ export async function runForensicAutopsyCore(
 
   const finalReport = {
     drawResultId,
+    drawResultVersion,
     modelVersion: FORENSIC_MODEL_VERSION,
     actorKind: actor.kind,
     globalLearningApplied: applyGlobalLearning,
     geneScoresSource,
+    preDrawHashVerified,
+    geneAutopsy,
     telemetryGaps,
     matches: exactHitsDiagnostic,
     hypergeometricPValue,
@@ -783,6 +816,7 @@ export async function runForensicAutopsyCore(
       modelVersion: FORENSIC_MODEL_VERSION,
       snapshotWeightsEvaluated: snapshotEvalWeights,
       geneAttributions: currentGeneAttributions,
+      geneAutopsy90Balls: geneAutopsy,
       historicalBaseline: marginalEval.historicalBaseline ?? null,
     },
     p_learning_audit: audit,
@@ -803,6 +837,12 @@ export async function runForensicAutopsyCore(
     p_expected_weight_version: currentConfig?.weight_version ?? null,
     p_gene_scores_source: geneScoresSource,
     p_telemetry_gaps: telemetryGaps,
+    p_gene_autopsy_metrics: geneAutopsy.genes.map((g) => ({
+      ...g,
+      dataSource: geneAutopsy.dataSource,
+    })),
+    p_pre_draw_hash_verified: preDrawHashVerified,
+    p_draw_result_version: drawResultVersion,
   });
 
   if (persistResult.idempotent_hit) {

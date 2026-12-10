@@ -194,6 +194,7 @@ const OPTIONAL_NUMERIC_FIELDS = [
   "dnaOrbitingIndex",
   "consensusStrength",
   "topologicalTensionIndex",
+  "drawResultVersion",
 ] as const;
 
 const OPTIONAL_ARRAY_FIELDS = [
@@ -213,6 +214,7 @@ const OPTIONAL_ARRAY_FIELDS = [
   "dominantCauses",
   "challengedTargets",
   "winningXAP",
+  "leakageFlags",
 ] as const;
 
 /**

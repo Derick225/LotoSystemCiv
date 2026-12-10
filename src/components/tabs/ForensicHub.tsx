@@ -43,6 +43,7 @@ import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { ForensicHubHeader } from "../forensic/ForensicHubHeader";
 import { ForensicKpiBanner, ForensicKpiStats } from "../forensic/ForensicKpiBanner";
 import { ForensicAutopsyTable } from "../forensic/ForensicAutopsyTable";
+import { GeneAutopsy90Panel } from "../forensic/GeneAutopsy90Panel";
 
 type ForensicTab = "audits" | "closedloop" | "dna_drift" | "matrices_entropy" | "timemachine";
 
@@ -189,7 +190,7 @@ export const ForensicHub: React.FC<{
     return "audits";
   });
 
-  const [auditSubView, setAuditSubView] = useState<"table" | "logs">("table");
+  const [auditSubView, setAuditSubView] = useState<"table" | "gene90" | "logs">("table");
   const [closedLoopSubView, setClosedLoopSubView] = useState<"autopsy" | "neural_opt">(
     "autopsy"
   );
@@ -590,7 +591,12 @@ export const ForensicHub: React.FC<{
         `flash-${lastDraw.id || Date.now()}`,
         lastDraw.id,
         true,
-        cleanHistory
+        cleanHistory,
+        {
+          frozenWeights: pred.walkForwardCalibration?.channelWeights || (globalWeights as Record<string, number>),
+          drawResultVersion: lastDraw.version,
+          candidateNumbers: pred.candidates,
+        }
       );
 
       await saveForensicReport(reportData);
@@ -821,9 +827,23 @@ export const ForensicHub: React.FC<{
               <button
                 onClick={() => {
                   audioEngine.play("click");
+                  setAuditSubView("gene90");
+                }}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
+                  auditSubView === "gene90"
+                    ? "bg-emerald-600 text-white shadow-sm"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                <Dna size={13} />
+                Autopsie 90 Boules &amp; Gènes
+              </button>
+              <button
+                onClick={() => {
+                  audioEngine.play("click");
                   setAuditSubView("logs");
                 }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 ${
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer whitespace-nowrap ${
                   auditSubView === "logs"
                     ? "bg-purple-600 text-white shadow-sm"
                     : "text-slate-400 hover:text-white"
@@ -837,6 +857,12 @@ export const ForensicHub: React.FC<{
 
           {auditSubView === "logs" ? (
             <ForensicAuditLogsView drawName={drawName} />
+          ) : auditSubView === "gene90" ? (
+            <GeneAutopsy90Panel
+              drawName={drawName}
+              reports={reports}
+              onRunFlashAutopsy={handleFlashAutopsy}
+            />
           ) : (
             <ForensicAutopsyTable
               reports={reports}

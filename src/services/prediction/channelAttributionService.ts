@@ -33,8 +33,8 @@ import {
 export interface ChannelAttributionInput {
   /** Clés des canaux dans l'ordre déterministe de l'appelant (Object.values(AlgoKey)) */
   channelKeys: string[];
-  /** Scores bruts par canal, indexés 1..90, valeurs dans [0, 1] */
-  algoScores: Record<string, Float32Array>;
+  /** Scores bruts par canal (indexés 1..90 ou 0..89), valeurs dans [0, 1] */
+  algoScores: Record<string, ArrayLike<number>>;
   /** Poids normalisés de l'ensemble (somme = 1) au moment t-1 */
   weights: Record<string, number>;
   /** Gagnants réels du tirage cible */
@@ -90,6 +90,17 @@ interface EnsembleOutcome {
 }
 
 const FLOAT_GUARD = 1e-12;
+
+/**
+ * Lit de façon sûre le score d'une boule `n` (1..90) qu'un vecteur soit 1-based (len >= 91)
+ * ou 0-based (len === 90). Évite le décalage d'index silencieux `scores[n]`.
+ */
+export const readBallScore = (scores: ArrayLike<number> | undefined, ball: number): number => {
+  if (!scores || ball < 1 || ball > TOTAL_NUMBERS) return 0;
+  const idx = scores.length >= TOTAL_NUMBERS + 1 ? ball : ball - 1;
+  const val = scores[idx];
+  return typeof val === 'number' && Number.isFinite(val) ? val : 0;
+};
 /**
  * Recalcule le résultat d'ensemble avec les marginales cohérentes (Σ q_i = K = 5)
  * issues du moteur unifié `forensic-learning-engine.ts` afin de garantir que les Δ
@@ -209,8 +220,8 @@ export const computeChannelAttribution = (
       const scores = algoScores[key];
       if (!scores || w === 0) continue;
       for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-        const s = scores[n];
-        if (Number.isFinite(s)) acc[n] += w * s;
+        const s = readBallScore(scores, n);
+        acc[n] += w * s;
       }
     }
     return acc;
@@ -231,8 +242,8 @@ export const computeChannelAttribution = (
       let contribution = 0;
       if (scores && w > 0) {
         for (const n of subset) {
-          const s = scores[n];
-          if (Number.isFinite(s)) contribution += w * s;
+          const s = readBallScore(scores, n);
+          contribution += w * s;
         }
       }
       shares[key] = totalEnsemble > FLOAT_GUARD ? contribution / totalEnsemble : 0;

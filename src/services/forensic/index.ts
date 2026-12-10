@@ -6,3 +6,5 @@ export * from "./stochasticEntropyService";
 export * from "./forensicStorageService";
 export * from "./counterfactualEngine";
 export * from "./autopsyEngine";
+export * from "./geneAttributionAnalyzer";
+export * from "./geneLeaderboardService";

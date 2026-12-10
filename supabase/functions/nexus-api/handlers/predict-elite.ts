@@ -78,24 +78,76 @@ const calculateACValue = (numbers: number[]): number => {
   return diffs.size - (numbers.length - 1);
 };
 
-const calculateCoherence = (numbers: number[]): number => {
+interface StructuralMoments {
+  meanAC: number;
+  stdAC: number;
+  meanAmplitude: number;
+  stdAmplitude: number;
+}
+
+const computeEmpiricalStructuralMoments = (history: any[]): StructuralMoments => {
+  const N_DOMAIN = 90;
+  const K_DRAW = 5;
+  // Repli analytique hypergéométrique exact sur 5/90 (sans constante magique)
+  const fallbackMeanAmp = ((K_DRAW - 1) * (N_DOMAIN + 1)) / (K_DRAW + 1);
+  const fallbackVarAmp =
+    (2 * (K_DRAW - 1) * (N_DOMAIN + 1) * (N_DOMAIN - K_DRAW)) /
+    (Math.pow(K_DRAW + 1, 2) * (K_DRAW + 2));
+  const fallbackStdAmp = Math.sqrt(fallbackVarAmp);
+
+  const acValues: number[] = [];
+  const ampValues: number[] = [];
+
+  for (const draw of history) {
+    const nums = Array.isArray(draw?.gagnants)
+      ? draw.gagnants.filter((n: unknown) => typeof n === 'number' && n >= 1 && n <= N_DOMAIN)
+      : [];
+    if (nums.length < 2) continue;
+    const sorted = [...nums].sort((a: number, b: number) => a - b);
+    acValues.push(calculateACValue(sorted));
+    ampValues.push(sorted[sorted.length - 1] - sorted[0]);
+  }
+
+  if (acValues.length < 2) {
+    const maxDiffs = (K_DRAW * (K_DRAW - 1)) / 2 - (K_DRAW - 1);
+    return {
+      meanAC: maxDiffs,
+      stdAC: 1,
+      meanAmplitude: fallbackMeanAmp,
+      stdAmplitude: fallbackStdAmp,
+    };
+  }
+
+  const meanAC = acValues.reduce((a, b) => a + b, 0) / acValues.length;
+  const varAC = acValues.reduce((sum, v) => sum + Math.pow(v - meanAC, 2), 0) / acValues.length;
+  const stdAC = Math.max(1e-3, Math.sqrt(varAC));
+
+  const meanAmplitude = ampValues.reduce((a, b) => a + b, 0) / ampValues.length;
+  const varAmp = ampValues.reduce((sum, v) => sum + Math.pow(v - meanAmplitude, 2), 0) / ampValues.length;
+  const stdAmplitude = Math.max(1e-3, Math.sqrt(varAmp));
+
+  return { meanAC, stdAC, meanAmplitude, stdAmplitude };
+};
+
+const calculateCoherence = (numbers: number[], moments: StructuralMoments): number => {
   if (numbers.length < 2) return 0;
-  const meanAC = 9.66;
-  const stdAC = 0.64;
-  const meanAmplitude = 58.9;
-  const stdAmplitude = 13.5;
 
   const sorted = [...numbers].sort((a, b) => a - b);
   const ac = calculateACValue(sorted);
   const amplitude = sorted[sorted.length - 1] - sorted[0];
 
-  const acZ = (ac - meanAC) / Math.max(Number.EPSILON, stdAC);
+  const acZ = (ac - moments.meanAC) / Math.max(Number.EPSILON, moments.stdAC);
   const acScore = 100 * Math.exp(-0.5 * Math.pow(acZ, 2));
 
-  const ampZ = (amplitude - meanAmplitude) / Math.max(Number.EPSILON, stdAmplitude);
+  const ampZ = (amplitude - moments.meanAmplitude) / Math.max(Number.EPSILON, moments.stdAmplitude);
   const ampScore = 100 * Math.exp(-0.5 * Math.pow(ampZ, 2));
 
-  return Math.round((acScore * 0.5) + (ampScore * 0.5));
+  const invAc = 1 / Math.max(1e-6, moments.stdAC);
+  const invAmp = 1 / Math.max(1e-6, moments.stdAmplitude);
+  const normAc = invAc / (invAc + invAmp);
+  const normAmp = invAmp / (invAc + invAmp);
+
+  return Math.round((acScore * normAc) + (ampScore * normAmp));
 };
 
 const calculateFastHurst = (signal: number[]): number => {
@@ -308,6 +360,7 @@ const getPerformanceMemoryByRegime = async (supabase: any, drawName: string) => 
 const extractSignals = (history: any[], adaptiveHalfLife: number, lookBack: number, timeDecay: number, hasMachine: boolean = true): Record<number, FeatureVector> => {
   const rawFeatures: Record<number, FeatureVector> = {};
   const totalDraws = history.length;
+  const structuralMoments = computeEmpiricalStructuralMoments(history);
   
   const lastSeen = new Map<number, number>();
   const appearances = new Map<number, number>();
@@ -476,7 +529,7 @@ const extractSignals = (history: any[], adaptiveHalfLife: number, lookBack: numb
 
     // 8. structuralCoherence
     const testSetForCoherence = [...lastDrawWinners.slice(0, 4), num];
-    const structuralCoherenceRaw = calculateCoherence(testSetForCoherence) / 100.0;
+    const structuralCoherenceRaw = calculateCoherence(testSetForCoherence, structuralMoments) / 100.0;
 
     rawFeatures[num] = {
       repeatShort: repeatRaw,
@@ -976,6 +1029,8 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       };
     }
 
+    const selectedMoments = computeEmpiricalStructuralMoments(validatedData.history);
+
     const predictionResponse = {
       drawName: validatedData.drawName,
       suggestedNumbers: selected,
@@ -990,7 +1045,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       analysis: analysisMessage,
       timestamp: Date.now(),
       confidence: confidenceScore,
-      realityAlignment: Math.max(10, Math.min(99, Math.round(stabilityScore * 50 + calculateCoherence(selected) * 0.5))),
+      realityAlignment: Math.max(10, Math.min(99, Math.round(stabilityScore * 50 + calculateCoherence(selected, selectedMoments) * 0.5))),
       realityAlignmentNote: "Indicateur interne de cohérence du moteur — ne reflète PAS une probabilité de gain."
     };
 

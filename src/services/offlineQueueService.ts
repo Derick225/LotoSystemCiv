@@ -149,7 +149,7 @@ class OfflineQueueService {
         ? { ...(raw.metrics_snapshot as Record<string, unknown>) }
         : {};
     delete cleanMetrics.geneScores;
-    return {
+    const payload: Record<string, unknown> = {
       id: raw.id,
       user_id: userId,
       draw_name: raw.draw_name,
@@ -159,6 +159,17 @@ class OfflineQueueService {
       metrics_snapshot: cleanMetrics,
       status: 'PENDING',
     };
+
+    if (Array.isArray(raw.gene_keys)) payload.gene_keys = raw.gene_keys;
+    if (Array.isArray(raw.ball_gene_matrix)) payload.ball_gene_matrix = raw.ball_gene_matrix;
+    if (Array.isArray(raw.ball_ensemble_scores)) payload.ball_ensemble_scores = raw.ball_ensemble_scores;
+    if (Array.isArray(raw.ball_calibrated_probs)) payload.ball_calibrated_probs = raw.ball_calibrated_probs;
+    if (typeof raw.pre_draw_hash === 'string') payload.pre_draw_hash = raw.pre_draw_hash;
+    if (typeof raw.is_frozen === 'boolean') payload.is_frozen = raw.is_frozen;
+    if (typeof raw.frozen_at === 'string') payload.frozen_at = raw.frozen_at;
+    if (typeof raw.model_version === 'string') payload.model_version = raw.model_version;
+
+    return payload;
   }
 
   /**

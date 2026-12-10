@@ -1134,6 +1134,11 @@ export const NexusEngine: React.FC = () => {
                     match.id,
                     true, // skipLLM for automated background analysis
                     history,
+                    {
+                      frozenWeights: item.prediction.walkForwardCalibration?.channelWeights,
+                      drawResultVersion: match.version,
+                      candidateNumbers: item.prediction.candidates,
+                    }
                   );
                   await saveForensicReport(report);
                   forensicGenerated = true;

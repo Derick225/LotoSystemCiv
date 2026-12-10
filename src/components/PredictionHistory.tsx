@@ -314,6 +314,11 @@ export const PredictionHistory: React.FC<PredictionHistoryProps> = ({
                     match.id,
                     true, // skipLLM for automated background analysis
                     cleanHistory,
+                    {
+                      frozenWeights: item.prediction.walkForwardCalibration?.channelWeights,
+                      drawResultVersion: match.version,
+                      candidateNumbers: item.prediction.candidates,
+                    }
                   );
                   saveForensicReport(report);
                   forensicGenerated = true;
@@ -376,6 +381,11 @@ export const PredictionHistory: React.FC<PredictionHistoryProps> = ({
       result.id,
       true, // skip LLM by default, ForensicAutopsyView will load it when "Autopsy" tab is clicked
       cleanHistory,
+      {
+        frozenWeights: predictionItem.prediction.walkForwardCalibration?.channelWeights,
+        drawResultVersion: result.version,
+        candidateNumbers: predictionItem.prediction.candidates,
+      }
     );
     saveForensicReport(report);
     setForensicReport(report);

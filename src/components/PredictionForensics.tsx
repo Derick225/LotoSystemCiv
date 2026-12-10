@@ -12,6 +12,7 @@ import { generateLearningSession, applyForensicAdjustments } from "../services/f
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
 import { useNexusStore } from "../store/useNexusStore";
 import { audioEngine } from "../utils/audioEngine";
+import { GeneAutopsy90Panel } from "./forensic/GeneAutopsy90Panel";
 import {
   ThumbsUp,
   ThumbsDown,
@@ -357,6 +358,13 @@ export const PredictionForensics: React.FC<PredictionForensicsProps> = ({
               </div>
             </div>
           )}
+
+          {/* Audit Génique Intégral 90 Boules (5 Gagnantes vs 85 Non-Gagnantes) */}
+          <GeneAutopsy90Panel
+            drawName={report.drawName || useNexusStore.getState().drawName || "GLOBAL"}
+            report={report}
+            compact
+          />
 
           {/* Actionable Adjustments / Recommendations */}
           <div className="bg-slate-50 dark:bg-slate-800/50 p-5 rounded-2xl border border-slate-100 dark:border-slate-800 space-y-4">

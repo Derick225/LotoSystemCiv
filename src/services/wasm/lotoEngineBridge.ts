@@ -45,4 +45,5 @@ export * from './calibrationStackingBridge';
 export * from './gapRangePatternBridge';
 export * from './epigenomeBridge';
 export * from './simulationAutopsyBridge';
+export * from './forensicAutopsyBridge';
 export * from './spatialTensorBridge';

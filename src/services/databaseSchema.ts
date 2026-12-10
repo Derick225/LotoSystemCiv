@@ -164,6 +164,14 @@ CREATE TABLE IF NOT EXISTS public.prediction_snapshots (
     target_date DATE,
     predicted_numbers INTEGER[] NOT NULL,
     decision_dna JSONB,
+    gene_keys TEXT[],
+    ball_gene_matrix JSONB,
+    ball_ensemble_scores DOUBLE PRECISION[],
+    ball_calibrated_probs DOUBLE PRECISION[],
+    pre_draw_hash TEXT,
+    is_frozen BOOLEAN NOT NULL DEFAULT TRUE,
+    frozen_at TIMESTAMPTZ DEFAULT NOW(),
+    model_version TEXT DEFAULT 'v12.1-unified-cf',
     metrics_snapshot JSONB,
     status TEXT DEFAULT 'PENDING',
     actual_numbers INTEGER[],
@@ -179,12 +187,40 @@ CREATE TABLE IF NOT EXISTS public.forensic_reports (
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
     prediction_id UUID,
     draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE CASCADE,
+    draw_result_version INTEGER NOT NULL DEFAULT 1,
     draw_name TEXT,
     draw_date DATE,
     model_version TEXT DEFAULT 'v12.1-unified-cf',
     report_data JSONB NOT NULL,
     ai_model_used TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- J2. GENE AUTOPSY METRICS (Contraste 5 Gagnantes vs 85 Non-Gagnantes)
+CREATE TABLE IF NOT EXISTS public.gene_autopsy_metrics (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    snapshot_id UUID NOT NULL REFERENCES public.prediction_snapshots(id) ON DELETE CASCADE,
+    draw_result_id UUID NOT NULL REFERENCES public.draw_results(id) ON DELETE CASCADE,
+    draw_name TEXT NOT NULL,
+    draw_date DATE NOT NULL,
+    draw_result_version INTEGER NOT NULL DEFAULT 1,
+    model_version TEXT NOT NULL DEFAULT 'v12.1-unified-cf',
+    gene_key TEXT NOT NULL,
+    active_weight NUMERIC NOT NULL DEFAULT 0,
+    mean_winners NUMERIC NOT NULL DEFAULT 0,
+    mean_non_winners NUMERIC NOT NULL DEFAULT 0,
+    cohens_d NUMERIC NOT NULL DEFAULT 0,
+    roc_auc NUMERIC NOT NULL DEFAULT 0.5,
+    mean_winner_rank NUMERIC NOT NULL DEFAULT 45.5,
+    top18_winner_hits INTEGER NOT NULL DEFAULT 0,
+    winner_dominance_count INTEGER NOT NULL DEFAULT 0,
+    attribution_score NUMERIC NOT NULL DEFAULT 0,
+    verdict TEXT NOT NULL DEFAULT 'NEUTRAL',
+    data_source TEXT NOT NULL DEFAULT 'MISSING',
+    pre_draw_hash_verified BOOLEAN,
+    created_at TIMESTAMPTZ DEFAULT NOW(),
+    updated_at TIMESTAMPTZ DEFAULT NOW(),
+    CONSTRAINT unique_gene_autopsy_metric UNIQUE (snapshot_id, draw_result_id, model_version, gene_key)
 );
 
 -- K. LEARNING SESSIONS
@@ -223,6 +259,8 @@ CREATE TABLE IF NOT EXISTS public.post_mortem_reviews (
     counterfactual_analysis JSONB,
     learning_audit JSONB,
     ai_forensic_critique TEXT,
+    pre_draw_hash_verified BOOLEAN,
+    draw_result_version INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -264,7 +302,8 @@ CREATE TABLE IF NOT EXISTS public.model_weights_config (
     last_autopsy_key TEXT,
     last_draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE SET NULL,
     last_draw_date DATE,
-    weight_version INTEGER NOT NULL DEFAULT 1,
+    last_learned_draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE SET NULL,
+    weight_version BIGINT NOT NULL DEFAULT 1,
     sample_size INTEGER DEFAULT 0,
     last_audit JSONB,
     updated_at TIMESTAMPTZ DEFAULT NOW()
@@ -274,8 +313,10 @@ CREATE TABLE IF NOT EXISTS public.global_draw_learning_ledger (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     draw_name TEXT NOT NULL,
     draw_result_id UUID NOT NULL REFERENCES public.draw_results(id) ON DELETE CASCADE,
+    draw_date DATE,
     model_version TEXT NOT NULL,
     snapshot_id UUID REFERENCES public.prediction_snapshots(id) ON DELETE SET NULL,
+    applied_weight_version BIGINT NOT NULL DEFAULT 1,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT unique_global_draw_learning UNIQUE (draw_name, draw_result_id, model_version)
 );
@@ -319,6 +360,7 @@ ALTER TABLE public.post_mortem_reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.model_performance_metrics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.model_weights_config ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.global_draw_learning_ledger ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.gene_autopsy_metrics ENABLE ROW LEVEL SECURITY;
 
 -- Nettoyage préventif des politiques
 DO $$ 
@@ -363,6 +405,10 @@ DROP POLICY IF EXISTS "Service role can update snapshots" ON public.prediction_s
 CREATE POLICY "Service role can update snapshots" ON public.prediction_snapshots FOR UPDATE TO service_role USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS "Service Full Access Learning Ledger" ON public.global_draw_learning_ledger;
 CREATE POLICY "Service Full Access Learning Ledger" ON public.global_draw_learning_ledger FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Users read own or public gene autopsy metrics" ON public.gene_autopsy_metrics;
+CREATE POLICY "Users read own or public gene autopsy metrics" ON public.gene_autopsy_metrics FOR SELECT USING (EXISTS (SELECT 1 FROM public.prediction_snapshots s WHERE s.id = public.gene_autopsy_metrics.snapshot_id AND (s.user_id = auth.uid() OR s.user_id IS NULL)));
+DROP POLICY IF EXISTS "Service Full Access Gene Autopsy Metrics" ON public.gene_autopsy_metrics;
+CREATE POLICY "Service Full Access Gene Autopsy Metrics" ON public.gene_autopsy_metrics FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- --- POLITIQUES UTILISATEUR (ISOLATION - IDEMPOTENTES) ---
 -- Les utilisateurs ne voient et ne modifient que leurs propres données
@@ -393,7 +439,6 @@ CREATE POLICY "Users can insert their own snapshots" ON public.prediction_snapsh
 DROP POLICY IF EXISTS "Users can view their own snapshots" ON public.prediction_snapshots;
 CREATE POLICY "Users can view their own snapshots" ON public.prediction_snapshots FOR SELECT USING (auth.uid() = user_id);
 DROP POLICY IF EXISTS "Users can update their own snapshots" ON public.prediction_snapshots;
-CREATE POLICY "Users can update their own snapshots" ON public.prediction_snapshots FOR UPDATE USING (auth.uid() = user_id);
 
 DROP POLICY IF EXISTS "Users can view their own forensic reports" ON public.forensic_reports;
 CREATE POLICY "Users can view their own forensic reports" ON public.forensic_reports FOR SELECT USING (auth.uid() = user_id);

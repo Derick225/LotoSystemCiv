@@ -1,17 +1,24 @@
 import { createClient } from 'supabase'
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts"
-import { computeCanonicalTopologicalLoss } from "../../_shared/forensic-learning-engine.ts"
+import {
+  computeCanonicalTopologicalLoss,
+  reconstructDeterministicGeneScores,
+} from "../../_shared/forensic-learning-engine.ts"
 
 const SelfLearnRequestSchema = z.object({
     drawName: z.string().default('Global')
 });
 
 const GENOME_KEYS = [
-    'frequency', 'gap', 'spectral', 'markov', 'bayes', 
-    'momentum', 'affinity', 'spatial', 'temporal',
-    'fractal'
-]
+    'frequency', 'gap', 'spectral', 'markov', 'bayes',
+    'momentum', 'affinity', 'spatial', 'temporal', 'fractal',
+    'shadow', 'network', 'echo_state', 'gap_sequence',
+    'derived_neighbor', 'gap_pattern', 'sequence_pattern',
+    'gap_cadence', 'gap_trend', 'inter_monthly_resonance',
+    'isolation_anomaly', 'gap_band_sequence', 'machine_transfer',
+    'inter_draw_resonance', 'jaccard'
+];
 
 // Grid position helper on Loto 5/90 grid (10 columns, 9 rows)
 const getGridPos = (val: number) => {
@@ -20,7 +27,7 @@ const getGridPos = (val: number) => {
     return { row, col };
 };
 
-const ALL_GENOME_KEYS = [...GENOME_KEYS, 'machine_bias'];
+const ALL_GENOME_KEYS = [...GENOME_KEYS];
 
 // Normalize weight genomes to sum to 1.0 continuously
 const normalizeGenomeWeights = (weights: Record<string, number>) => {
@@ -39,104 +46,17 @@ const normalizeGenomeWeights = (weights: Record<string, number>) => {
     return normalized;
 };
 
-// Extract features and build signals for all 10 algorithms dynamically
+// Extract features and build signals for all canonical genome algorithms dynamically across 1..90
 const computeSignalMatrix = (trainingContext: { gagnants: number[], machine?: number[] }[]) => {
-    const signalMatrix: Record<number, any> = {};
-    const totalDraws = trainingContext.length || 1;
-    const lastDrawWinners = trainingContext[0]?.gagnants || [];
-
+    const reconstructed = reconstructDeterministicGeneScores(trainingContext, ALL_GENOME_KEYS);
+    const signalMatrix: Record<number, Record<string, number>> = {};
     for (let i = 1; i <= 90; i++) {
-        const freqCount = trainingContext.filter(d => d.gagnants?.includes(i)).length;
-        const lastIdx = trainingContext.findIndex(d => d.gagnants?.includes(i));
-        const gap = lastIdx === -1 ? 50 : lastIdx;
-        const momentumCount = trainingContext.slice(0, 5).filter(d => d.gagnants?.includes(i)).length;
-        const wasInLastMachine = trainingContext[0]?.machine?.includes(i) || false;
-
-        // 1. frequency
-        const freq = freqCount / totalDraws;
-
-        // 2. gap decay (continuous exponential)
-        const gapDecay = Math.exp(-0.05 * gap);
-
-        // 3. spectral periodic wave
-        const spectral = Math.abs(Math.cos(freqCount * 0.15 + gap * 0.25));
-
-        // 4. markov transition probability
-        let markovTransitionCount = 0;
-        lastDrawWinners.forEach((lastNum: number) => {
-            for (let d = 1; d < trainingContext.length; d++) {
-                if (trainingContext[d].gagnants?.includes(lastNum) && trainingContext[d - 1].gagnants?.includes(i)) {
-                    markovTransitionCount++;
-                }
-            }
-        });
-        const markov = markovTransitionCount / totalDraws;
-
-        // 5. bayes conditional probability relative to expected average gap
-        const baseLikelihood = freqCount / totalDraws;
-        const bayes = baseLikelihood * (1.0 / (1.0 + Math.abs(gap - (totalDraws / (freqCount || 1)))));
-
-        // 6. momentum
-        const momentum = momentumCount / 5.0;
-
-        // 7. affinity (co-occurrence with last winners)
-        let correlationSum = 0;
-        lastDrawWinners.forEach((lw: number) => {
-            if (lw !== i) {
-                const coOccurrences = trainingContext.filter(d => d.gagnants?.includes(i) && d.gagnants?.includes(lw)).length;
-                correlationSum += coOccurrences;
-            }
-        });
-        const affinity = correlationSum / totalDraws;
-
-        // 8. spatial grid proximity to last winners
-        let minGridDist = 99.0;
-        const posI = getGridPos(i);
-        lastDrawWinners.forEach((lw: number) => {
-            const posLW = getGridPos(lw);
-            const dist = Math.sqrt(Math.pow(posI.row - posLW.row, 2) + Math.pow(posI.col - posLW.col, 2));
-            if (dist < minGridDist) minGridDist = dist;
-        });
-        const spatial = Math.exp(-0.5 * minGridDist);
-
-        // 9. temporal cycle period alignment
-        const occurrenceIndices: number[] = [];
-        trainingContext.forEach((d, index) => {
-            if (d.gagnants?.includes(i)) {
-                occurrenceIndices.push(index);
-            }
-        });
-        let avgCycle = 0;
-        if (occurrenceIndices.length > 1) {
-            let sumDiffs = 0;
-            for (let o = 0; o < occurrenceIndices.length - 1; o++) {
-                sumDiffs += (occurrenceIndices[o + 1] - occurrenceIndices[o]);
-            }
-            avgCycle = sumDiffs / (occurrenceIndices.length - 1);
+        const entry: Record<string, number> = {};
+        for (const key of ALL_GENOME_KEYS) {
+            entry[key] = Number(reconstructed[key]?.[i - 1] ?? 0);
         }
-        const cycleDev = avgCycle > 0 ? (gap % avgCycle) : gap;
-        const temporal = Math.exp(-0.2 * cycleDev);
-
-        // 10. fractal multi-scale self-similarity (short vs long frequency matching)
-        const shortFreq = trainingContext.slice(0, 10).filter(d => d.gagnants?.includes(i)).length / 10.0;
-        const longFreq = freqCount / totalDraws;
-        const fractal = Math.exp(-Math.abs(shortFreq - longFreq));
-
-        signalMatrix[i] = {
-            frequency: freq,
-            gap: gapDecay,
-            spectral,
-            markov,
-            bayes,
-            momentum,
-            affinity,
-            spatial,
-            temporal,
-            fractal,
-            machine_bias: wasInLastMachine ? 1.0 : 0.0
-        };
+        signalMatrix[i] = entry;
     }
-
     return signalMatrix;
 };
 
@@ -158,9 +78,8 @@ const evaluateGenome = (weights: Record<string, number>, foldsData: { signalMatr
 
                 let score_i = 0;
                 for (const key of GENOME_KEYS) {
-                    score_i += (sig[key] || 0) * (normW[key] || 0.1);
+                    score_i += (sig[key] || 0) * (normW[key] || (1 / GENOME_KEYS.length));
                 }
-                score_i += (sig.machine_bias || 0) * (normW.machine_bias || 0.1) * 30.0;
 
                 candidates.push({ n: i, v: score_i });
             }
@@ -418,7 +337,7 @@ export async function handleSelfLearn(
         return lcgSeed / 4294967296;
     }
 
-    const allMutationKeys = [...GENOME_KEYS, 'machine_bias'];
+    const allMutationKeys = [...GENOME_KEYS];
 
     let population = Array(25).fill(null).map((_, i) => {
         if (i === 0) return { ...bestW }

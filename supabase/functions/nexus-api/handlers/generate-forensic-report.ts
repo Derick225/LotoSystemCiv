@@ -3,9 +3,10 @@ import {
   computeCanonicalExactHitsAndNearMisses,
   computeCanonicalTopologicalLoss,
 } from "../../_shared/forensic-learning-engine.ts";
+import { analyzeAll90BallsGeneAttributionServer } from "../../_shared/forensic-90ball-audit.ts";
 
 // generate-forensic-report: Generates the extensive XAP explainability JSON report
-// aligned strictly with canonical circular near-miss & topological loss definitions.
+// evaluating ALL 90 balls (winners vs non-winners) and excluding synthetic breakdown keys.
 export async function handleGenerateForensicReport(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -49,43 +50,36 @@ export async function handleGenerateForensicReport(req: Request, reqBody?: any):
     // 2. Canonical continuous grid/circular topological loss
     const continuousTopologicalLoss = computeCanonicalTopologicalLoss(predicted, actual);
 
-    // 3. Exact SHAP distribution based on score breakdowns
-    const shapDistribution: Record<string, number> = {
-      frequency: 0.1,
-      gap: 0.1,
-      spectral: 0.1,
-      markov: 0.1,
-      bayes: 0.1,
-      momentum: 0.1,
-      affinity: 0.1,
-      spatial: 0.1,
-      temporal: 0.1,
-      fractal: 0.1
-    };
+    // 3. Full 90-ball Winners vs Non-Winners gene attribution (excludes synthetic `score`/`total`)
+    const breakdown = (prediction.breakdown || {}) as Record<string, Record<string, number>>;
+    const decisionDna =
+      (prediction.walkForwardCalibration?.channelWeights as Record<string, number> | undefined) ||
+      (prediction.decision_dna as Record<string, number> | undefined) ||
+      null;
 
-    const breakdown = prediction.breakdown || {};
-    const keys = Object.keys(shapDistribution);
-
-    let totalScoreSum = 0;
-    const keySums: Record<string, number> = {};
-    keys.forEach(k => { keySums[k] = 0; });
-
-    predicted.forEach((p: number) => {
-      const pBreakdown = breakdown[p] || {};
-      keys.forEach(k => {
-        const val = Number(pBreakdown[k] ?? pBreakdown[k === "gap" ? "gaps" : k] ?? 0);
-        keySums[k] += Math.max(0, val);
-      });
+    const geneAutopsy = analyzeAll90BallsGeneAttributionServer({
+      actualWinners: actual,
+      breakdown,
+      decisionDna,
+      snapshotHashVerified: null,
     });
 
-    keys.forEach(k => {
-      totalScoreSum += keySums[k];
-    });
-
-    if (totalScoreSum > 0) {
-      keys.forEach(k => {
-        shapDistribution[k] = parseFloat((keySums[k] / totalScoreSum).toFixed(4));
-      });
+    const shapDistribution: Record<string, number> = {};
+    if (geneAutopsy.genes.length > 0) {
+      // Distribution basée sur la force positive d'attribution (ou activations moyennes des gagnantes)
+      const positiveDrivers = geneAutopsy.genes.map((g) => ({
+        key: g.key,
+        mass: Math.max(0, g.attributionScore) > 0 ? g.attributionScore : Math.max(0, g.meanWinners),
+      }));
+      const totalMass = positiveDrivers.reduce((acc, g) => acc + g.mass, 0);
+      if (totalMass > 0) {
+        for (const item of positiveDrivers) {
+          shapDistribution[item.key] = parseFloat((item.mass / totalMass).toFixed(4));
+        }
+      } else {
+        const uniformVal = parseFloat((1 / geneAutopsy.genes.length).toFixed(4));
+        for (const g of geneAutopsy.genes) shapDistribution[g.key] = uniformVal;
+      }
     }
 
     // 4. Regime change detection
@@ -102,9 +96,10 @@ export async function handleGenerateForensicReport(req: Request, reqBody?: any):
         nearMissesDetails,
         continuousTopologicalLoss: parseFloat(continuousTopologicalLoss.toFixed(4)),
         shapDistribution,
-        regimeChangeDetected
+        geneAutopsy,
+        regimeChangeDetected,
       },
-      timestamp: Date.now()
+      timestamp: Date.now(),
     };
 
     return new Response(

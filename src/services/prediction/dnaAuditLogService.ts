@@ -58,6 +58,16 @@ export interface PredictionDnaAuditLog {
   suggestedNumbers: number[];
   numbersMicroDna: Record<number, Record<string, number>>;
   dominantAlgos: Record<number, string>;
+  allBallsPreDrawRanks?: Record<number, number>;
+  allBallsMicroDnaSummary?: {
+    evaluatedBallsCount: number;
+    meanActivationByGene: Record<string, number>;
+  };
+  nonWinnersBaselineSummary?: {
+    nonWinnerBallsCount: number;
+    meanActivationByGene: Record<string, number>;
+    winnerMinusNonWinnerDeltaByGene: Record<string, number>;
+  };
   metricsSnapshot?: {
     entropy: number;
     hurst: number;
@@ -312,7 +322,8 @@ export const logActivePredictionDna = async (
     hurst?: number;
     confidence?: number;
     regime?: string;
-  }
+  },
+  _predictionBreakdown?: Record<number, Record<string, number>>
 ): Promise<PredictionDnaAuditLog> => {
   const pureHistory = purifyHistoryForDraw(drawName, history);
   const ctx = createMicroDnaContext(drawName, pureHistory);
@@ -323,18 +334,34 @@ export const logActivePredictionDna = async (
 
   const numbersMicroDna: Record<number, Record<string, number>> = {};
   const dominantAlgos: Record<number, string> = {};
+  const allBallsPreDrawRanks: Record<number, number> = {};
+  const geneSumsAll90: Record<string, number> = {};
 
-  suggestedNumbers.forEach((num) => {
+  const compositeRanks = computeCompositeRanksFromMicroDnaContext(
+    ctx,
+    normalizedWeights as Record<string, number>
+  );
+
+  for (let ball = 1; ball <= DOMAIN_SIZE; ball++) {
     const micro = calculateMicroDNAPerNumber(
       drawName,
-      num,
+      ball,
       pureHistory,
       normalizedWeights as Record<string, number>,
       ctx
     );
-    numbersMicroDna[num] = micro.behavioralDna;
-    dominantAlgos[num] = pickDominantAlgo(micro.behavioralDna).algo;
-  });
+    numbersMicroDna[ball] = micro.behavioralDna;
+    dominantAlgos[ball] = pickDominantAlgo(micro.behavioralDna).algo;
+    allBallsPreDrawRanks[ball] = compositeRanks[ball]?.rank ?? DOMAIN_SIZE;
+    for (const [k, val] of Object.entries(micro.behavioralDna)) {
+      geneSumsAll90[k] = (geneSumsAll90[k] || 0) + (Number.isFinite(val) ? val : 0);
+    }
+  }
+
+  const meanActivationByGene: Record<string, number> = {};
+  for (const [k, sum] of Object.entries(geneSumsAll90)) {
+    meanActivationByGene[k] = Number((sum / DOMAIN_SIZE).toFixed(4));
+  }
 
   const auditLog: PredictionDnaAuditLog = {
     id: getDeterministicUUID(`dnalog_${drawName}_${predictionId}_${dnaFingerprint}`),
@@ -353,6 +380,11 @@ export const logActivePredictionDna = async (
     suggestedNumbers: [...suggestedNumbers],
     numbersMicroDna,
     dominantAlgos,
+    allBallsPreDrawRanks,
+    allBallsMicroDnaSummary: {
+      evaluatedBallsCount: DOMAIN_SIZE,
+      meanActivationByGene,
+    },
     metricsSnapshot: {
       entropy: metrics?.entropy ?? 0.5,
       hurst: metrics?.hurst ?? 0.5,
@@ -578,6 +610,45 @@ export const reconcileDnaLogsWithDrawResult = async (
       );
     });
 
+    // Comparaison causale Gagnantes vs Non-Gagnantes sur l'ensemble des 90 boules
+    const winnerSet = new Set(winningNumbers);
+    const nonWinnerSums: Record<string, number> = {};
+    const winnerSums: Record<string, number> = {};
+    let nonWinnerCount = 0;
+
+    for (let ball = 1; ball <= DOMAIN_SIZE; ball++) {
+      const microDna =
+        log.numbersMicroDna?.[ball] ??
+        calculateMicroDNAPerNumber(
+          drawName,
+          ball,
+          antecedentHistory,
+          effectiveWeights as Record<string, number>,
+          ctx
+        ).behavioralDna;
+      if (winnerSet.has(ball)) {
+        for (const [k, val] of Object.entries(microDna)) {
+          winnerSums[k] = (winnerSums[k] || 0) + (Number.isFinite(val) ? val : 0);
+        }
+      } else {
+        nonWinnerCount++;
+        for (const [k, val] of Object.entries(microDna)) {
+          nonWinnerSums[k] = (nonWinnerSums[k] || 0) + (Number.isFinite(val) ? val : 0);
+        }
+      }
+    }
+
+    const winnerCount = Math.max(1, winnerSet.size);
+    const safeNonWinnerCount = Math.max(1, nonWinnerCount);
+    const meanActivationByGene: Record<string, number> = {};
+    const winnerMinusNonWinnerDeltaByGene: Record<string, number> = {};
+    for (const k of new Set([...Object.keys(nonWinnerSums), ...Object.keys(winnerSums)])) {
+      const nonWinMean = (nonWinnerSums[k] || 0) / safeNonWinnerCount;
+      const winMean = (winnerSums[k] || 0) / winnerCount;
+      meanActivationByGene[k] = Number(nonWinMean.toFixed(4));
+      winnerMinusNonWinnerDeltaByGene[k] = Number((winMean - nonWinMean).toFixed(4));
+    }
+
     const hits = winningNumbers.filter((n) => predicted.includes(n)).length;
     const hitRatio = hits / Math.max(1, winningNumbers.length);
 
@@ -592,6 +663,11 @@ export const reconcileDnaLogsWithDrawResult = async (
       reconciledAt: Date.now(),
       actualWinningNumbers: winningNumbers,
       winningNumbersAttribution: winningAttribution,
+      nonWinnersBaselineSummary: {
+        nonWinnerBallsCount: nonWinnerCount,
+        meanActivationByGene,
+        winnerMinusNonWinnerDeltaByGene,
+      },
       driftScore,
       status: 'RECONCILED_POST_DRAW' as const,
     };
@@ -727,7 +803,7 @@ export const calculateDnaPerformanceDrift = async (
   const allowMachine = drawHasMachineNumbers(drawName, pureHistory);
   const normalizedInjected = prepareEffectiveNormalizedWeights(injectedWeights, allowMachine);
 
-  const maxEvalCount = pureHistory.length > 1 ? Math.min(15, pureHistory.length - 1) : pureHistory.length;
+  const maxEvalCount = pureHistory.length > 1 ? Math.min(15, pureHistory.length - 1) : 0;
   const evaluatedDraws = pureHistory.slice(0, maxEvalCount);
   const lastDraw = evaluatedDraws[0];
   const winningNumbers = lastDraw?.gagnants || [];
@@ -745,7 +821,8 @@ export const calculateDnaPerformanceDrift = async (
 
   evaluatedDraws.forEach((draw, evalIdx) => {
     const antecedent =
-      evalIdx + 1 < pureHistory.length ? pureHistory.slice(evalIdx + 1) : pureHistory;
+      evalIdx + 1 < pureHistory.length ? pureHistory.slice(evalIdx + 1) : [];
+    if (antecedent.length === 0) return;
     const ctx = createMicroDnaContext(drawName, antecedent);
     const drawWeights = prepareEffectiveNormalizedWeights(
       normalizedInjected,

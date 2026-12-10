@@ -138,6 +138,14 @@ CREATE TABLE IF NOT EXISTS public.prediction_snapshots (
     fft_spectral_metrics JSONB,
     engine_hyperparameters JSONB,
     app_version TEXT DEFAULT 'v12.0',
+    model_version TEXT DEFAULT 'v12.1-unified-cf',
+    gene_keys TEXT[],
+    ball_gene_matrix JSONB,
+    ball_ensemble_scores DOUBLE PRECISION[],
+    ball_calibrated_probs DOUBLE PRECISION[],
+    pre_draw_hash TEXT,
+    is_frozen BOOLEAN NOT NULL DEFAULT TRUE,
+    frozen_at TIMESTAMPTZ DEFAULT NOW(),
     metrics_snapshot JSONB,
     status TEXT DEFAULT 'PENDING',
     actual_numbers INTEGER[],
@@ -168,6 +176,8 @@ CREATE TABLE IF NOT EXISTS public.post_mortem_reviews (
     learning_audit JSONB,
     ai_forensic_critique TEXT,
     draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE CASCADE,
+    draw_result_version INTEGER NOT NULL DEFAULT 1,
+    pre_draw_hash_verified BOOLEAN,
     model_version TEXT NOT NULL DEFAULT 'v12.1-unified-cf',
     created_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -178,12 +188,40 @@ CREATE TABLE IF NOT EXISTS public.forensic_reports (
     user_id UUID REFERENCES auth.users(id) ON DELETE CASCADE,
     prediction_id UUID,
     draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE CASCADE,
+    draw_result_version INTEGER NOT NULL DEFAULT 1,
     draw_name TEXT,
     draw_date DATE,
     model_version TEXT DEFAULT 'v12.1-unified-cf',
     report_data JSONB NOT NULL,
     ai_model_used TEXT,
     created_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+-- J2. GENE AUTOPSY METRICS (Contraste 5 Gagnantes vs 85 Non-Gagnantes)
+CREATE TABLE IF NOT EXISTS public.gene_autopsy_metrics (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    snapshot_id UUID NOT NULL REFERENCES public.prediction_snapshots(id) ON DELETE CASCADE,
+    draw_result_id UUID NOT NULL REFERENCES public.draw_results(id) ON DELETE CASCADE,
+    draw_name TEXT NOT NULL,
+    draw_date DATE NOT NULL,
+    draw_result_version INTEGER NOT NULL DEFAULT 1,
+    model_version TEXT NOT NULL DEFAULT 'v12.1-unified-cf',
+    gene_key TEXT NOT NULL,
+    active_weight NUMERIC NOT NULL DEFAULT 0,
+    mean_winners NUMERIC NOT NULL DEFAULT 0,
+    mean_non_winners NUMERIC NOT NULL DEFAULT 0,
+    cohens_d NUMERIC NOT NULL DEFAULT 0,
+    roc_auc NUMERIC NOT NULL DEFAULT 0.5,
+    mean_winner_rank NUMERIC NOT NULL DEFAULT 45.5,
+    top18_winner_hits INTEGER NOT NULL DEFAULT 0,
+    winner_dominance_count INTEGER NOT NULL DEFAULT 0,
+    attribution_score NUMERIC NOT NULL DEFAULT 0,
+    verdict TEXT NOT NULL DEFAULT 'NEUTRAL',
+    data_source TEXT NOT NULL DEFAULT 'MISSING',
+    pre_draw_hash_verified BOOLEAN,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT unique_gene_autopsy_metric UNIQUE (snapshot_id, draw_result_id, model_version, gene_key)
 );
 
 -- K. LEARNING SESSIONS
@@ -248,7 +286,8 @@ CREATE TABLE IF NOT EXISTS public.model_weights_config (
     last_autopsy_key TEXT,
     last_draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE SET NULL,
     last_draw_date DATE,
-    weight_version INTEGER NOT NULL DEFAULT 1,
+    last_learned_draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE SET NULL,
+    weight_version BIGINT NOT NULL DEFAULT 1,
     sample_size INTEGER DEFAULT 0,
     last_audit JSONB,
     updated_at TIMESTAMPTZ DEFAULT NOW(),
@@ -260,8 +299,10 @@ CREATE TABLE IF NOT EXISTS public.global_draw_learning_ledger (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     draw_name TEXT NOT NULL,
     draw_result_id UUID NOT NULL REFERENCES public.draw_results(id) ON DELETE CASCADE,
+    draw_date DATE,
     model_version TEXT NOT NULL,
     snapshot_id UUID REFERENCES public.prediction_snapshots(id) ON DELETE SET NULL,
+    applied_weight_version BIGINT NOT NULL DEFAULT 1,
     applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT unique_global_draw_learning UNIQUE (draw_name, draw_result_id, model_version)
 );
@@ -283,6 +324,7 @@ CREATE INDEX IF NOT EXISTS idx_snapshots_draw_target_date ON public.prediction_s
 CREATE INDEX IF NOT EXISTS idx_feedback_draw ON public.prediction_feedback(draw_name);
 CREATE INDEX IF NOT EXISTS idx_prediction_snapshots_target_date ON public.prediction_snapshots(target_date);
 CREATE INDEX IF NOT EXISTS idx_draw_regimes_lookup ON public.draw_regimes(draw_name);
+CREATE INDEX IF NOT EXISTS idx_gene_autopsy_draw_date ON public.gene_autopsy_metrics(draw_name, draw_date DESC);
 
 -- 5. SECURITÉ (RLS)
 ALTER TABLE public.draw_results ENABLE ROW LEVEL SECURITY;
@@ -296,6 +338,7 @@ ALTER TABLE public.predictions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.prediction_snapshots ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.post_mortem_reviews ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.forensic_reports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.gene_autopsy_metrics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.learning_sessions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.draw_regimes ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.subscriptions ENABLE ROW LEVEL SECURITY;
@@ -345,7 +388,6 @@ CREATE POLICY "Users can insert their own snapshots" ON public.prediction_snapsh
 DROP POLICY IF EXISTS "Users can view their own snapshots" ON public.prediction_snapshots;
 CREATE POLICY "Users can view their own snapshots" ON public.prediction_snapshots FOR SELECT USING (auth.uid() = user_id);
 DROP POLICY IF EXISTS "Users can update their own snapshots" ON public.prediction_snapshots;
-CREATE POLICY "Users can update their own snapshots" ON public.prediction_snapshots FOR UPDATE USING (auth.uid() = user_id);
 
 DROP POLICY IF EXISTS "Users can view reviews of their own snapshots" ON public.post_mortem_reviews;
 CREATE POLICY "Users can view reviews of their own snapshots"
@@ -410,6 +452,10 @@ DROP POLICY IF EXISTS "Service Full Access Weights Config" ON public.model_weigh
 CREATE POLICY "Service Full Access Weights Config" ON public.model_weights_config FOR ALL TO service_role USING (true) WITH CHECK (true);
 DROP POLICY IF EXISTS "Service Full Access Learning Ledger" ON public.global_draw_learning_ledger;
 CREATE POLICY "Service Full Access Learning Ledger" ON public.global_draw_learning_ledger FOR ALL TO service_role USING (true) WITH CHECK (true);
+DROP POLICY IF EXISTS "Users read own or public gene autopsy metrics" ON public.gene_autopsy_metrics;
+CREATE POLICY "Users read own or public gene autopsy metrics" ON public.gene_autopsy_metrics FOR SELECT USING (EXISTS (SELECT 1 FROM public.prediction_snapshots s WHERE s.id = public.gene_autopsy_metrics.snapshot_id AND (s.user_id = auth.uid() OR s.user_id IS NULL)));
+DROP POLICY IF EXISTS "Service Full Access Gene Autopsy Metrics" ON public.gene_autopsy_metrics;
+CREATE POLICY "Service Full Access Gene Autopsy Metrics" ON public.gene_autopsy_metrics FOR ALL TO service_role USING (true) WITH CHECK (true);
 
 -- 6. REALTIME
 DO $$

@@ -5,7 +5,9 @@ import type {
   ForensicReport,
   DrawResult,
 } from "../../types";
+import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
 import { normalizeWeights } from "../prediction/predictionFacade";
+import { isSyntheticBreakdownKey } from "../prediction/snapshotFreezeService";
 
 // ============================================================================
 // MOTEUR CONTREFACTUEL DÉTERMINISTE (ZÉRO NOMBRE MAGIQUE)
@@ -33,7 +35,10 @@ export const runCounterfactualSimulation = (
   }
 
   const algos = Object.keys(sampleBreakdown).filter(
-    (k) => typeof (sampleBreakdown as Record<string, number>)[k] === "number",
+    (k) =>
+      typeof (sampleBreakdown as Record<string, number>)[k] === "number" &&
+      !isSyntheticBreakdownKey(k) &&
+      !RETIRED_ALGO_WEIGHT_KEYS.has(k as AlgoKey),
   );
   if (algos.length === 0) {
     return { counterfactuals: [], baselineLoss: defaultBaselineLoss, baselineWassersteinLoss: defaultWassersteinLoss };
