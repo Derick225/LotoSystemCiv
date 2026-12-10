@@ -27,6 +27,7 @@ on:
         default: diagnose
         options:
           - diagnose
+          - deduplicate_and_commit
           - fetch_remote_and_commit
           - repair_remote_as_reverted
           - push_dry_run
@@ -70,6 +71,12 @@ jobs:
 
       - name: Installation des dépendances Node.js
         run: npm ci
+
+      - name: Suppression des doublons SQL exacts (workflow_dispatch)
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.mode == 'deduplicate_and_commit' || inputs.mode == 'fetch_remote_and_commit')
+        run: npm run verify:migrations -- --fix-exact-duplicates
 
       - name: Contrôle d'intégrité des migrations locales
         run: npm run verify:migrations
@@ -144,6 +151,12 @@ jobs:
               echo "- **Distantes absentes localement** : \`${remote_only:-aucune}\`"
             } >> "$GITHUB_STEP_SUMMARY"
           }
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MODE" = "deduplicate_and_commit" ]; then
+            inspect_remote
+            write_summary "Supabase Migration Deduplicate"
+            exit 0
+          fi
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MODE" = "fetch_remote_and_commit" ]; then
             echo ">>> Récupération des migrations distantes manquantes via supabase migration fetch..."
@@ -252,24 +265,24 @@ jobs:
           path: supabase/migrations/
           retention-days: 14
 
-      - name: Commit & Push des migrations distantes synchronisées
+      - name: Commit & Push des migrations synchronisées
         if: >-
           success() &&
           github.event.repository.fork == false &&
           startsWith(github.ref, 'refs/heads/') &&
           github.event_name == 'workflow_dispatch' &&
-          inputs.mode == 'fetch_remote_and_commit'
+          (inputs.mode == 'fetch_remote_and_commit' || inputs.mode == 'deduplicate_and_commit')
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          git add supabase/migrations/*.sql
+          git add -A supabase/migrations/
 
           if git diff --cached --quiet; then
-            echo "Aucune nouvelle migration distante à committer."
+            echo "Aucune modification de migration à committer."
           else
-            git commit -m "chore(supabase): sync remote migration history [skip ci]"
+            git commit -m "chore(supabase): sync and deduplicate migration history [skip ci]"
             if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
-              echo "::warning::Impossible de pousser automatiquement sur ${GITHUB_REF_NAME}. Téléchargez l'artefact supabase-migrations-synced."
+              echo "::warning::Impossible de pousser automatiquement sur ${GITHUB_REF_NAME}."
             fi
           fi

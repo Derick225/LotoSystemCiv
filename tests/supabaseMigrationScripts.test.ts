@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { parseMigrationListOutput } from '../scripts/parse-supabase-migration-list';
+import { verifyMigrations } from '../scripts/verify-supabase-migrations';
 
 describe('Supabase migration guard & parser scripts', () => {
   it('parses synced, local-only, and remote-only versions from CLI table output', () => {
@@ -53,5 +56,41 @@ describe('Supabase migration guard & parser scripts', () => {
     expect(parsed.ok).toBe(true);
     expect(parsed.errors).toEqual([]);
     expect(parsed.migrations.length).toBeGreaterThanOrEqual(10);
+  });
+
+  it('detects and optionally removes exact SHA-256 colliding migration duplicates', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loto-mig-test-'));
+    try {
+      fs.writeFileSync(
+        path.join(tmpDir, '20261127000000_hardened_forensic_autopsy.sql'),
+        'SELECT 1;\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, '20261127000000_hardening_forensic_autopsy_atomic.sql'),
+        'SELECT 2;\n'
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, '20261127010000_hardening_forensic_autopsy_atomic.sql'),
+        'SELECT 2;\n'
+      );
+
+      const strictCheck = verifyMigrations(tmpDir);
+      expect(strictCheck.ok).toBe(false);
+      expect(strictCheck.errors.some(e => e.includes('20261127000000'))).toBe(true);
+
+      const repaired = verifyMigrations(tmpDir, { fixExactDuplicates: true });
+      expect(repaired.ok).toBe(true);
+      expect(repaired.removedDuplicates).toEqual([
+        '20261127000000_hardening_forensic_autopsy_atomic.sql',
+      ]);
+      expect(
+        fs.existsSync(path.join(tmpDir, '20261127010000_hardening_forensic_autopsy_atomic.sql'))
+      ).toBe(true);
+      expect(
+        fs.existsSync(path.join(tmpDir, '20261127000000_hardened_forensic_autopsy.sql'))
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 });
