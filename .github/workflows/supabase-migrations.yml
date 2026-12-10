@@ -1,0 +1,275 @@
+name: Supabase Migrations Sync & Guard
+
+on:
+  pull_request:
+    branches:
+      - main
+      - master
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/config.toml'
+      - 'scripts/verify-supabase-migrations.ts'
+      - 'scripts/parse-supabase-migration-list.ts'
+      - '.github/workflows/supabase-migrations.yml'
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - 'supabase/migrations/**'
+      - 'supabase/config.toml'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Action de synchronisation Supabase'
+        required: true
+        type: choice
+        default: diagnose
+        options:
+          - diagnose
+          - fetch_remote_and_commit
+          - repair_remote_as_reverted
+          - push_dry_run
+          - push_apply
+      remote_versions:
+        description: 'Versions distantes à réparer (reverted) séparées par espaces/virgules (vide = auto-détection)'
+        required: false
+        type: string
+        default: ''
+      include_all:
+        description: 'Inclure les migrations locales antérieures à la dernière distante (--include-all)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  migrations:
+    name: Validate & Sync Supabase Migrations
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      !contains(github.event.head_commit.message, '[skip ci]')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout du dépôt
+        uses: actions/checkout@v4
+
+      - name: Configuration de Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Installation des dépendances Node.js
+        run: npm ci
+
+      - name: Contrôle d'intégrité des migrations locales
+        run: npm run verify:migrations
+
+      - name: Configuration de Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Analyse & réconciliation des migrations distantes
+        id: sync
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          MODE: ${{ inputs.mode || 'diagnose' }}
+          REMOTE_VERSIONS_INPUT: ${{ inputs.remote_versions || '' }}
+          INCLUDE_ALL: ${{ inputs.include_all != false && 'true' || 'false' }}
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_ID: ${{ secrets.SUPABASE_PROJECT_ID }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${SUPABASE_ACCESS_TOKEN:-}" ] || [ -z "${SUPABASE_PROJECT_ID:-}" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              echo "::error::Les secrets SUPABASE_ACCESS_TOKEN et SUPABASE_PROJECT_ID sont requis pour exécuter ce workflow."
+              exit 1
+            fi
+            {
+              echo "### Supabase Migrations Guard"
+              echo "- **Contrôle local** : \`PASS\`"
+              echo "- **Contrôle distant** : \`IGNORÉ\` (secrets \`SUPABASE_ACCESS_TOKEN\` / \`SUPABASE_PROJECT_ID\` absents)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::notice::Secrets Supabase non configurés : contrôle distant ignoré."
+            exit 0
+          fi
+
+          PW_ARGS=()
+          if [ -n "${SUPABASE_DB_PASSWORD:-}" ]; then
+            PW_ARGS=(--password "$SUPABASE_DB_PASSWORD")
+          fi
+
+          INCLUDE_ALL_ARGS=()
+          if [ "$INCLUDE_ALL" = "true" ]; then
+            INCLUDE_ALL_ARGS=(--include-all)
+          fi
+
+          inspect_remote() {
+            local out_file="/tmp/supabase-migration-list.txt"
+            supabase migration list --remote="$SUPABASE_PROJECT_ID" "${PW_ARGS[@]}" | tee "$out_file"
+            local diff_json
+            diff_json=$(npx tsx scripts/parse-supabase-migration-list.ts "$out_file")
+            echo "$diff_json" > /tmp/supabase-migration-diff.json
+          }
+
+          read_field() {
+            node -e "
+              const d = JSON.parse(require('fs').readFileSync('/tmp/supabase-migration-diff.json', 'utf8'));
+              console.log((d[process.argv[1]] || []).join(' '));
+            " "$1"
+          }
+
+          write_summary() {
+            local title="$1"
+            local synced local_only remote_only
+            synced=$(read_field synced)
+            local_only=$(read_field localOnly)
+            remote_only=$(read_field remoteOnly)
+            {
+              echo "### $title"
+              echo "- **Synchronisées** : \`${synced:-aucune}\`"
+              echo "- **Locales en attente (à pousser)** : \`${local_only:-aucune}\`"
+              echo "- **Distantes absentes localement** : \`${remote_only:-aucune}\`"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MODE" = "fetch_remote_and_commit" ]; then
+            echo ">>> Récupération des migrations distantes manquantes via supabase migration fetch..."
+            supabase migration fetch --remote="$SUPABASE_PROJECT_ID" "${PW_ARGS[@]}" --yes
+            npm run verify:migrations
+            inspect_remote
+            write_summary "Supabase Migration Fetch"
+            echo "fetched=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          inspect_remote
+          LOCAL_ONLY=$(read_field localOnly)
+          REMOTE_ONLY=$(read_field remoteOnly)
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$MODE" = "repair_remote_as_reverted" ]; then
+            TARGET_VERSIONS="$REMOTE_ONLY"
+            if [ -n "${REMOTE_VERSIONS_INPUT// /}" ]; then
+              TARGET_VERSIONS=$(printf '%s' "$REMOTE_VERSIONS_INPUT" | tr ',' ' ')
+            fi
+
+            if [ -z "${TARGET_VERSIONS// /}" ]; then
+              echo "Aucune version distante orpheline à réparer."
+              write_summary "Supabase Migration Repair (aucune action requise)"
+              exit 0
+            fi
+
+            VALIDATED_VERSIONS=()
+            for v in $TARGET_VERSIONS; do
+              if [[ ! "$v" =~ ^[0-9]+$ ]]; then
+                echo "::error::Version de migration invalide : '$v' (chiffres uniquement attendus)."
+                exit 1
+              fi
+              VALIDATED_VERSIONS+=("$v")
+            done
+
+            echo ">>> Marquage comme reverted des versions distantes : ${VALIDATED_VERSIONS[*]}"
+            supabase migration repair \
+              --status reverted \
+              --remote="$SUPABASE_PROJECT_ID" \
+              "${PW_ARGS[@]}" \
+              --yes \
+              "${VALIDATED_VERSIONS[@]}"
+
+            inspect_remote
+            write_summary "Supabase Migration Repair Terminé"
+            exit 0
+          fi
+
+          if [ -n "${REMOTE_ONLY// /}" ]; then
+            write_summary "Supabase Migration Drift Détecté"
+            {
+              echo ""
+              echo "> **Action requise** : Les versions suivantes existent dans la base distante mais pas dans \`supabase/migrations/\` : \`$REMOTE_ONLY\`."
+              echo "> Lancez manuellement ce workflow (**Actions -> Supabase Migrations Sync & Guard -> Run workflow**) :"
+              echo "> - \`fetch_remote_and_commit\` pour importer ces migrations SQL dans le dépôt ; ou"
+              echo "> - \`repair_remote_as_reverted\` pour marquer ces versions comme annulées si elles venaient d'un brouillon/Dashboard."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::Remote migration versions not found in local migrations directory: $REMOTE_ONLY"
+            exit 1
+          fi
+
+          EFFECTIVE_ACTION="dry_run"
+          if [ "$EVENT_NAME" = "push" ]; then
+            EFFECTIVE_ACTION="apply"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            EFFECTIVE_ACTION="$MODE"
+          fi
+
+          case "$EFFECTIVE_ACTION" in
+            diagnose|push_dry_run|dry_run)
+              if [ -z "${LOCAL_ONLY// /}" ]; then
+                echo "Base distante déjà à jour avec toutes les migrations locales."
+                write_summary "Supabase Migrations (À jour)"
+              else
+                echo ">>> Prévisualisation supabase db push --dry-run..."
+                supabase db push --dry-run --remote="$SUPABASE_PROJECT_ID" "${PW_ARGS[@]}" "${INCLUDE_ALL_ARGS[@]}" --yes
+                write_summary "Supabase Migrations Dry-Run"
+              fi
+              ;;
+            push_apply|apply)
+              if [ -z "${LOCAL_ONLY// /}" ]; then
+                echo "Aucune migration locale en attente d'application."
+                write_summary "Supabase Migrations (Déjà à jour)"
+              else
+                echo ">>> Application des migrations locales sur la base distante..."
+                supabase db push --remote="$SUPABASE_PROJECT_ID" "${PW_ARGS[@]}" "${INCLUDE_ALL_ARGS[@]}" --yes
+                inspect_remote
+                write_summary "Supabase Migrations Appliquées"
+              fi
+              ;;
+            *)
+              echo "::error::Mode inconnu : $EFFECTIVE_ACTION"
+              exit 1
+              ;;
+          esac
+
+      - name: Sauvegarde des migrations récupérées (artefact)
+        if: >-
+          success() &&
+          github.event_name == 'workflow_dispatch' &&
+          inputs.mode == 'fetch_remote_and_commit'
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-migrations-synced-${{ github.sha }}
+          path: supabase/migrations/
+          retention-days: 14
+
+      - name: Commit & Push des migrations distantes synchronisées
+        if: >-
+          success() &&
+          github.event.repository.fork == false &&
+          startsWith(github.ref, 'refs/heads/') &&
+          github.event_name == 'workflow_dispatch' &&
+          inputs.mode == 'fetch_remote_and_commit'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add supabase/migrations/*.sql
+
+          if git diff --cached --quiet; then
+            echo "Aucune nouvelle migration distante à committer."
+          else
+            git commit -m "chore(supabase): sync remote migration history [skip ci]"
+            if ! git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              echo "::warning::Impossible de pousser automatiquement sur ${GITHUB_REF_NAME}. Téléchargez l'artefact supabase-migrations-synced."
+            fi
+          fi
