@@ -183,6 +183,70 @@ export class GapRangeWalkForwardWasmResult {
     top3_h0_chance_rate: number;
 }
 
+export class GeneAutopsy90WasmResult {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    readonly attribution_score: Float64Array;
+    readonly cohens_d: Float64Array;
+    readonly ensemble_90: Float64Array;
+    readonly ensemble_ranks_90: Float64Array;
+    readonly gene_means_90: Float64Array;
+    readonly gene_stds_90: Float64Array;
+    readonly mean_non_winners: Float64Array;
+    readonly mean_winner_rank: Float64Array;
+    readonly mean_winners: Float64Array;
+    readonly roc_auc: Float64Array;
+    readonly sorted_winners: Uint8Array;
+    readonly std_non_winners: Float64Array;
+    readonly std_winners: Float64Array;
+    readonly top18_winner_hits: Uint32Array;
+    readonly verdict_codes: Uint8Array;
+    readonly winner_dominance_count: Uint32Array;
+    readonly winner_z_scores_flat: Float64Array;
+    ensemble_roc_auc: number;
+    evaluated_balls_count: number;
+    gene_count: number;
+    non_winners_count: number;
+    top18_ensemble_hits: number;
+    winner_mean_ensemble_rank: number;
+    winners_count: number;
+    zero_variance_gene_count: number;
+}
+
+export class GeneWalkForwardWasmResult {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    readonly auc_trend_delta: Float64Array;
+    readonly brier_skill_lift: Float64Array;
+    readonly draw_ensemble_brier: Float64Array;
+    readonly draw_ensemble_log_loss: Float64Array;
+    readonly draw_ensemble_roc_auc: Float64Array;
+    readonly draw_ensemble_top18_hits: Uint32Array;
+    readonly mean_active_weight: Float64Array;
+    readonly mean_attribution_score: Float64Array;
+    readonly mean_cohens_d: Float64Array;
+    readonly mean_roc_auc: Float64Array;
+    readonly mean_winner_rank: Float64Array;
+    readonly signal_counts_flat: Uint32Array;
+    readonly std_roc_auc: Float64Array;
+    readonly top18_hit_rate: Float64Array;
+    readonly verdict_codes: Uint8Array;
+    readonly winner_dominance_rate: Float64Array;
+    ensemble_brier_skill_score: number;
+    mean_ensemble_brier: number;
+    mean_ensemble_log_loss: number;
+    mean_ensemble_roc_auc: number;
+    mean_ensemble_winner_rank: number;
+    num_draws: number;
+    num_genes: number;
+    overall_top18_hit_rate: number;
+    uniform_brier_baseline: number;
+    uniform_log_loss_baseline: number;
+    verified_draws_count: number;
+}
+
 export class HawkesOutputHpc {
     private constructor();
     free(): void;
@@ -635,6 +699,22 @@ export function compute_gap_range_analysis_wasm(chrono_draws_flat: Int32Array, n
 export function compute_gap_range_walk_forward_wasm(chrono_draws_flat: Int32Array, num_draws: number, win_cols: number, window_size: number): GapRangeWalkForwardWasmResult;
 
 /**
+ * Exécute l'autopsie complète 90×K sur un tirage unique en mémoire contiguë.
+ *
+ * - `matrix_flat`: matrice [90 * num_genes] normalisée dans [0, 1] (row-major : boule 1..90)
+ * - `ensemble_scores`: vecteur optionnel de longueur 90 (si vide, calculé par combinaison pondérée)
+ * - `weights`: vecteur optionnel de poids par gène [num_genes]
+ * - `actual_winners`: boules gagnantes réelles (1..90)
+ */
+export function compute_gene_autopsy_90_wasm(matrix_flat: Float64Array, ensemble_scores: Float64Array, weights: Float64Array, actual_winners: Uint8Array, num_genes: number): GeneAutopsy90WasmResult;
+
+/**
+ * Évaluation longitudinale et Walk-Forward hors échantillon sur une séquence chronologique
+ * de N tirages isolés d'un même tirage ou réseau fermé (`N × 90 × num_genes`).
+ */
+export function compute_gene_walk_forward_wasm(matrices_flat: Float64Array, winners_flat: Uint8Array, weights_flat: Float64Array, verified_flags: Uint8Array, num_draws: number, num_genes: number): GeneWalkForwardWasmResult;
+
+/**
  * 1. Effet de Cascade : Noyau de Chaleur de Graphe (Graph Heat Kernel exp(-tL))
  * Résout K_t = exp(-t * L) où L = I - D^{-1/2} W D^{-1/2} est le Laplacien normalisé symétrique.
  * Utilise une approximation polynomiale de Taylor avec normalisation stochastique continue.
@@ -799,6 +879,8 @@ export interface InitOutput {
     readonly __wbg_epigenomewalkforwardwasmresult_free: (a: number, b: number) => void;
     readonly __wbg_gaprangeanalysiswasmresult_free: (a: number, b: number) => void;
     readonly __wbg_gaprangewalkforwardwasmresult_free: (a: number, b: number) => void;
+    readonly __wbg_geneautopsy90wasmresult_free: (a: number, b: number) => void;
+    readonly __wbg_genewalkforwardwasmresult_free: (a: number, b: number) => void;
     readonly __wbg_get_acoresulthpc_best_score: (a: number) => number;
     readonly __wbg_get_acoresulthpc_confidence: (a: number) => number;
     readonly __wbg_get_acoresulthpc_generations_run: (a: number) => number;
@@ -847,6 +929,25 @@ export interface InitOutput {
     readonly __wbg_get_gaprangewalkforwardwasmresult_top1_success_rate: (a: number) => number;
     readonly __wbg_get_gaprangewalkforwardwasmresult_top3_ball_coverage_rate: (a: number) => number;
     readonly __wbg_get_gaprangewalkforwardwasmresult_top3_h0_chance_rate: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_ensemble_roc_auc: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_evaluated_balls_count: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_gene_count: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_non_winners_count: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_top18_ensemble_hits: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_winner_mean_ensemble_rank: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_winners_count: (a: number) => number;
+    readonly __wbg_get_geneautopsy90wasmresult_zero_variance_gene_count: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_ensemble_brier_skill_score: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_mean_ensemble_brier: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_mean_ensemble_log_loss: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_mean_ensemble_roc_auc: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_mean_ensemble_winner_rank: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_num_draws: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_num_genes: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_overall_top18_hit_rate: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_uniform_brier_baseline: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_uniform_log_loss_baseline: (a: number) => number;
+    readonly __wbg_get_genewalkforwardwasmresult_verified_draws_count: (a: number) => number;
     readonly __wbg_get_hybridregimeoptimizationhpc_confidence: (a: number) => number;
     readonly __wbg_get_hybridregimeoptimizationhpc_stability_index: (a: number) => number;
     readonly __wbg_get_montecarloballstat_ball: (a: number) => number;
@@ -978,6 +1079,25 @@ export interface InitOutput {
     readonly __wbg_set_gaprangewalkforwardwasmresult_top1_success_rate: (a: number, b: number) => void;
     readonly __wbg_set_gaprangewalkforwardwasmresult_top3_ball_coverage_rate: (a: number, b: number) => void;
     readonly __wbg_set_gaprangewalkforwardwasmresult_top3_h0_chance_rate: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_ensemble_roc_auc: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_evaluated_balls_count: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_gene_count: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_non_winners_count: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_top18_ensemble_hits: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_winner_mean_ensemble_rank: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_winners_count: (a: number, b: number) => void;
+    readonly __wbg_set_geneautopsy90wasmresult_zero_variance_gene_count: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_ensemble_brier_skill_score: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_mean_ensemble_brier: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_mean_ensemble_log_loss: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_mean_ensemble_roc_auc: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_mean_ensemble_winner_rank: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_num_draws: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_num_genes: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_overall_top18_hit_rate: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_uniform_brier_baseline: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_uniform_log_loss_baseline: (a: number, b: number) => void;
+    readonly __wbg_set_genewalkforwardwasmresult_verified_draws_count: (a: number, b: number) => void;
     readonly __wbg_set_hybridregimeoptimizationhpc_confidence: (a: number, b: number) => void;
     readonly __wbg_set_hybridregimeoptimizationhpc_stability_index: (a: number, b: number) => void;
     readonly __wbg_set_montecarloballstat_ball: (a: number, b: number) => void;
@@ -1086,6 +1206,8 @@ export interface InitOutput {
     readonly compute_frequency_counts_wasm: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly compute_gap_range_analysis_wasm: (a: number, b: number, c: number, d: number) => number;
     readonly compute_gap_range_walk_forward_wasm: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly compute_gene_autopsy_90_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
+    readonly compute_gene_walk_forward_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => number;
     readonly compute_graph_heat_kernel_wasm: (a: number, b: number, c: number, d: number) => number;
     readonly compute_hawkes_intensity_hpc: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly compute_hedge_fixed_share_step_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
@@ -1146,6 +1268,39 @@ export interface InitOutput {
     readonly gaprangewalkforwardwasmresult_step_draw_indices: (a: number, b: number) => void;
     readonly gaprangewalkforwardwasmresult_step_optimal_five_hits: (a: number, b: number) => void;
     readonly gaprangewalkforwardwasmresult_step_predicted_top3: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_attribution_score: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_cohens_d: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_ensemble_90: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_ensemble_ranks_90: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_gene_means_90: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_gene_stds_90: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_mean_non_winners: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_mean_winner_rank: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_mean_winners: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_roc_auc: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_sorted_winners: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_std_non_winners: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_std_winners: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_top18_winner_hits: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_verdict_codes: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_winner_dominance_count: (a: number, b: number) => void;
+    readonly geneautopsy90wasmresult_winner_z_scores_flat: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_auc_trend_delta: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_brier_skill_lift: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_draw_ensemble_brier: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_draw_ensemble_log_loss: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_draw_ensemble_roc_auc: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_draw_ensemble_top18_hits: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_mean_active_weight: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_mean_attribution_score: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_mean_cohens_d: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_mean_roc_auc: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_mean_winner_rank: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_signal_counts_flat: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_std_roc_auc: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_top18_hit_rate: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_verdict_codes: (a: number, b: number) => void;
+    readonly genewalkforwardwasmresult_winner_dominance_rate: (a: number, b: number) => void;
     readonly hawkesoutputhpc_intensities: (a: number, b: number) => void;
     readonly hybridregimeoptimizationhpc_optimized_weights: (a: number, b: number) => void;
     readonly init_engine: () => void;
