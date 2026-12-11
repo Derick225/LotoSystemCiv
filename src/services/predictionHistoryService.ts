@@ -16,13 +16,23 @@ import {
   resolveActiveDecisionDna,
   type FrozenBallGeneSnapshot,
 } from './prediction/snapshotFreezeService';
-import { drawHasMachineNumbers } from '../config/networks';
+import {
+  drawHasMachineNumbers,
+  resolveCanonicalOfficialDrawName,
+} from '../config/networks';
+import {
+  CANONICAL_GENE_KEYS,
+  DOMAIN_SIZE,
+  reconstructDeterministicGeneScores,
+} from '../../supabase/functions/_shared/forensic-learning-engine.ts';
 import {
   getDrawException,
   getScheduledWeekdaysForDraw,
   toCanonicalIsoDate,
   type DrawException,
 } from './drawScheduleExceptionService';
+
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const ORCHESTRATION_PREFIX = 'orch_patterns_';
 const LEARNING_SESSION_KEY_PREFIX = 'learning_sess_';
@@ -468,20 +478,59 @@ export const savePredictionSnapshot = async (
   historyContext?: DrawResult[],
   explicitWeights?: Record<string, number>
 ) => {
+    const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
     const weights = explicitWeights && Object.keys(explicitWeights).length > 0
       ? explicitWeights
-      : await getAlgoWeights(drawName);
-    const hasMachine = historyContext && historyContext.length > 0
-      ? drawHasMachineNumbers(drawName, historyContext)
-      : drawHasMachineNumbers(drawName, []);
+      : await getAlgoWeights(canonicalDraw);
+    const scopedHistory = historyContext && historyContext.length > 0
+      ? purifyHistoryForDraw(canonicalDraw, historyContext)
+      : [];
+    const hasMachine = scopedHistory.length > 0
+      ? drawHasMachineNumbers(canonicalDraw, scopedHistory)
+      : drawHasMachineNumbers(canonicalDraw, []);
+
+    const sourceBreakdown = (prediction.breakdown || {}) as Record<number, Record<string, number>>;
+    let originalMissingBallCount = 0;
+    for (let ball = 1; ball <= DOMAIN_SIZE; ball++) {
+      if (!sourceBreakdown[ball] || typeof sourceBreakdown[ball] !== 'object') {
+        originalMissingBallCount++;
+      }
+    }
+
+    let effectivePrediction = prediction;
+    if (originalMissingBallCount > 0 && scopedHistory.length >= 5) {
+      const reconstructed = reconstructDeterministicGeneScores(
+        scopedHistory.map((d) => ({
+          gagnants: d.gagnants || [],
+          machine: Array.isArray(d.machine) ? d.machine : undefined,
+        })),
+        [...CANONICAL_GENE_KEYS]
+      );
+      const completedBreakdown: Record<number, Record<string, number>> = { ...sourceBreakdown };
+      for (let ball = 1; ball <= DOMAIN_SIZE; ball++) {
+        const existingRow = completedBreakdown[ball] ? { ...completedBreakdown[ball] } : {};
+        for (const geneKey of CANONICAL_GENE_KEYS) {
+          if (typeof existingRow[geneKey] !== 'number' || !Number.isFinite(existingRow[geneKey])) {
+            const rawGene = Number(reconstructed[geneKey]?.[ball - 1] ?? 0);
+            existingRow[geneKey] = Number((Math.max(0, Math.min(1, rawGene)) * 100).toFixed(4));
+          }
+        }
+        completedBreakdown[ball] = existingRow;
+      }
+      effectivePrediction = {
+        ...prediction,
+        drawName: canonicalDraw,
+        breakdown: completedBreakdown,
+      };
+    }
 
     const frozen = await buildFrozenBallGeneSnapshot({
       id,
-      drawName,
-      prediction,
+      drawName: canonicalDraw,
+      prediction: effectivePrediction,
       activeWeights: weights as Record<string, number>,
       hasMachineHistory: hasMachine,
-      timestampMs: prediction.timestamp || Date.now(),
+      timestampMs: effectivePrediction.timestamp || Date.now(),
     });
 
     // Enrich metrics_snapshot with full mathematical and model context (sans champs scellés serveur)
@@ -489,7 +538,10 @@ export const savePredictionSnapshot = async (
     delete enrichedMetrics.geneScores;
 
     enrichedMetrics.app_version = "v12.0";
-    enrichedMetrics.confidence = prediction.confidence;
+    enrichedMetrics.confidence = effectivePrediction.confidence;
+    enrichedMetrics.source_module = effectivePrediction.sourceModule || 'unknown';
+    enrichedMetrics.missing_ball_count = frozen.missing_ball_count;
+    enrichedMetrics.original_missing_ball_count = originalMissingBallCount;
 
     // Prior bayésien uniforme si non fourni : entropie normalisée maximale (1.0) et marche brownienne neutre (H = 0.5)
     const currentEntropy = metrics?.statisticalBounds?.shannonEntropy !== undefined
@@ -503,17 +555,17 @@ export const savePredictionSnapshot = async (
 
     enrichedMetrics.fft_spectral_metrics = metrics?.spectral || [];
 
-    enrichedMetrics.hyperparameters = prediction.hyperparameters || {
+    enrichedMetrics.hyperparameters = effectivePrediction.hyperparameters || {
         sigmoid_slope: 1.2 - 0.8 * currentEntropy,
         sigmoid_intercept: -0.5 - 1.5 * currentEntropy,
         boosting_multiplier: 1.0,
         prudence_mode_active: false,
-        confidence: prediction.confidence,
+        confidence: effectivePrediction.confidence,
     };
 
     const snapshotData = {
         id: id,
-        draw_name: drawName,
+        draw_name: canonicalDraw,
         target_date: frozen.target_date,
         predicted_numbers: frozen.predicted_numbers,
         decision_dna: frozen.decision_dna,
@@ -536,7 +588,7 @@ export const savePredictionSnapshot = async (
     }
 
     // Offline-first enqueue with automatic background reconciliation
-    offlineQueueService.enqueue('prediction_snapshot', drawName, snapshotData).catch(e => {
+    offlineQueueService.enqueue('prediction_snapshot', canonicalDraw, snapshotData).catch(e => {
         console.error("Failed to enqueue prediction snapshot for offline sync", e);
     });
 
@@ -550,8 +602,9 @@ export const savePredictionToHistory = async (
   metrics?: EnhancedMetrics,
   historyContext?: DrawResult[]
 ): Promise<PredictionHistoryItem> => {
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
   const nowTs = Date.now();
-  const seed = `${drawName}_${nowTs}_${prediction.suggestedNumbers.join(',')}`;
+  const seed = `${canonicalDraw}_${nowTs}_${prediction.suggestedNumbers.join(',')}`;
   let hashVal = 0;
   for (let i = 0; i < seed.length; i++) {
     hashVal = (hashVal << 5) - hashVal + seed.charCodeAt(i);
@@ -559,19 +612,26 @@ export const savePredictionToHistory = async (
   }
   const deterministicId = getDeterministicUUID(`pred_${Math.abs(hashVal)}_${nowTs}`);
 
+  const validDrawResultId =
+    drawResultId && UUID_PATTERN.test(drawResultId.trim()) ? drawResultId.trim() : null;
+  if (drawResultId && !validDrawResultId) {
+    console.warn(`[savePredictionToHistory] drawResultId non-UUID ignoré ("${drawResultId}").`);
+  }
+
   const resolvedEngineType: "local" | "cloud" =
     prediction.engineType === "cloud" && !prediction.isLocalFallback
       ? "cloud"
       : "local";
 
-  const activeWeights = await getAlgoWeights(drawName).catch(() => undefined);
+  const activeWeights = await getAlgoWeights(canonicalDraw).catch(() => undefined);
   const resolvedHasMachine = historyContext && historyContext.length > 0
-    ? drawHasMachineNumbers(drawName, historyContext)
-    : drawHasMachineNumbers(drawName, []);
+    ? drawHasMachineNumbers(canonicalDraw, historyContext)
+    : drawHasMachineNumbers(canonicalDraw, []);
   const frozenWeights = resolveActiveDecisionDna(prediction, activeWeights, resolvedHasMachine);
 
   const normalizedPrediction: Prediction = {
     ...prediction,
+    drawName: canonicalDraw,
     timestamp: prediction.timestamp || nowTs,
     engineType: resolvedEngineType,
     walkForwardCalibration: prediction.walkForwardCalibration
@@ -594,10 +654,10 @@ export const savePredictionToHistory = async (
   const newItem: PredictionHistoryItem = {
     id: deterministicId,
     timestamp: normalizedPrediction.timestamp,
-    drawName,
+    drawName: canonicalDraw,
     prediction: normalizedPrediction,
     engineType: resolvedEngineType,
-    drawResultId: drawResultId || null
+    drawResultId: validDrawResultId
   };
 
   const key = `${HISTORY_KEY_PREFIX}${newItem.id}`;
@@ -609,31 +669,31 @@ export const savePredictionToHistory = async (
   }
 
   // Enregistrement persistant transparent dans le cache local indexé par drawName (Offline Fallback)
-  saveLatestPredictionForDraw(drawName, normalizedPrediction).catch(e => console.warn("Latest prediction cache failed", e));
+  saveLatestPredictionForDraw(canonicalDraw, normalizedPrediction).catch(e => console.warn("Latest prediction cache failed", e));
 
   // Automate sync in background
-  syncAllHistory(drawName).catch(e => console.error("Auto-sync prediction history failed", e));
+  syncAllHistory(canonicalDraw).catch(e => console.error("Auto-sync prediction history failed", e));
 
   // Save frozen 90-ball forensic snapshot
-  savePredictionSnapshot(newItem.id, drawName, normalizedPrediction, metrics, historyContext, frozenWeights).catch(e => console.error("Snapshot save failed", e));
+  savePredictionSnapshot(newItem.id, canonicalDraw, normalizedPrediction, metrics, historyContext, frozenWeights).catch(e => console.error("Snapshot save failed", e));
 
   // Enregistrement systématique de l'ADN actif complet (toutes les 90 boules + top-5) pour l'audit post-tirage
   Promise.resolve()
     .then(async () => {
       let resolvedHistory = historyContext && historyContext.length > 0
-        ? purifyHistoryForDraw(drawName, historyContext)
+        ? purifyHistoryForDraw(canonicalDraw, historyContext)
         : [];
       if (resolvedHistory.length === 0) {
         try {
           const { lotteryService } = await import('./lotteryService');
-          const fetched = await lotteryService.fetchHistory(drawName);
-          resolvedHistory = purifyHistoryForDraw(drawName, fetched || []);
+          const fetched = await lotteryService.fetchHistory(canonicalDraw);
+          resolvedHistory = purifyHistoryForDraw(canonicalDraw, fetched || []);
         } catch {
           resolvedHistory = [];
         }
       }
       await logActivePredictionDna(
-        drawName,
+        canonicalDraw,
         newItem.id,
         normalizedPrediction.suggestedNumbers,
         frozenWeights as any,
@@ -649,7 +709,7 @@ export const savePredictionToHistory = async (
     .catch(e => console.warn("[DnaAudit] Échec de l'enregistrement automatique de l'ADN actif:", e));
 
   // Purge automatique en tâche de fond des logs de plus de 90 jours
-  autoPurgePredictionLogsIfEnabled(drawName).catch(e => console.warn("Auto-purge background task warning:", e));
+  autoPurgePredictionLogsIfEnabled(canonicalDraw).catch(e => console.warn("Auto-purge background task warning:", e));
 
   return newItem;
 };

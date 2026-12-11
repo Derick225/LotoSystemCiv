@@ -198,6 +198,22 @@ export const useForensicData = (drawName: string) => {
         loadData();
     }, [loadData, refreshKey]);
 
+    useEffect(() => {
+        if (typeof window === 'undefined' || !drawName) return;
+        const handleRealtimeAutopsyUpdate = (event: Event) => {
+            const detail = (event as CustomEvent)?.detail as { drawName?: string } | undefined;
+            if (!detail?.drawName || normalizeDrawStr(detail.drawName) === normalizeDrawStr(drawName)) {
+                setRefreshKey((prev) => prev + 1);
+            }
+        };
+        window.addEventListener('FORENSIC_AUTOPSY_UPDATED', handleRealtimeAutopsyUpdate);
+        window.addEventListener('PREDICTION_SNAPSHOTS_UPDATED', handleRealtimeAutopsyUpdate);
+        return () => {
+            window.removeEventListener('FORENSIC_AUTOPSY_UPDATED', handleRealtimeAutopsyUpdate);
+            window.removeEventListener('PREDICTION_SNAPSHOTS_UPDATED', handleRealtimeAutopsyUpdate);
+        };
+    }, [drawName]);
+
     const refreshData = useCallback(() => {
         setRefreshKey(prev => prev + 1);
     }, []);

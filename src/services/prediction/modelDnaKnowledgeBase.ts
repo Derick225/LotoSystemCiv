@@ -2,6 +2,7 @@ import { AlgoWeights } from '../../types';
 import { AlgoKey } from '../../shared/prediction.types';
 import { getDefaultWeights, normalizeWeights } from './weightsManager';
 import { getDeterministicUUID } from '../../utils/mathUtils';
+import { resolveCanonicalOfficialDrawName } from '../../constants';
 
 export type ModelDnaOrigin =
   | 'INITIAL'
@@ -203,7 +204,8 @@ export const recordModelDnaVersion = async (
     version?: string;
   }
 ): Promise<ModelDnaRecord> => {
-  const drawName = entry.drawName;
+  const canonicalDraw = resolveCanonicalOfficialDrawName(entry.drawName) ?? entry.drawName;
+  const drawName = canonicalDraw;
   const timestamp = entry.timestamp || new Date().toISOString();
   const normalizedWeights = normalizeWeights(entry.weights);
   const fingerprint = computeModelDnaFingerprint(drawName, normalizedWeights);
@@ -218,7 +220,9 @@ export const recordModelDnaVersion = async (
   let existingSnapshot: ModelDnaRecord[] = [];
   if (hasLocalStorage) {
     try {
-      const existingRaw = window.localStorage.getItem(`lotopro_model_dna_${drawName}`);
+      const existingRaw =
+        window.localStorage.getItem(`lotopro_model_dna_${drawName}`) ??
+        (entry.drawName !== drawName ? window.localStorage.getItem(`lotopro_model_dna_${entry.drawName}`) : null);
       existingSnapshot = existingRaw ? JSON.parse(existingRaw) : [];
       if (!Array.isArray(existingSnapshot)) existingSnapshot = [];
     } catch {
@@ -336,19 +340,22 @@ export const recordModelDnaVersion = async (
  * Récupère l'historique complet d'évolution des modèles pour un tirage isolé.
  */
 export const getModelDnaHistory = async (drawName: string, limit = 50): Promise<ModelDnaRecord[]> => {
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
   if (typeof window === 'undefined' || !window.localStorage) {
-    const list = DNA_IN_MEMORY_STORAGE.get(drawName) || [];
+    const list = DNA_IN_MEMORY_STORAGE.get(canonicalDraw) || DNA_IN_MEMORY_STORAGE.get(drawName) || [];
     return list.slice(0, limit);
   }
   try {
-    const storageKey = `lotopro_model_dna_${drawName}`;
-    const raw = window.localStorage.getItem(storageKey);
-    if (!raw) return (DNA_IN_MEMORY_STORAGE.get(drawName) || []).slice(0, limit);
+    const storageKey = `lotopro_model_dna_${canonicalDraw}`;
+    const raw =
+      window.localStorage.getItem(storageKey) ??
+      (canonicalDraw !== drawName ? window.localStorage.getItem(`lotopro_model_dna_${drawName}`) : null);
+    if (!raw) return (DNA_IN_MEMORY_STORAGE.get(canonicalDraw) || DNA_IN_MEMORY_STORAGE.get(drawName) || []).slice(0, limit);
     const list: ModelDnaRecord[] = JSON.parse(raw);
     return Array.isArray(list) ? list.slice(0, limit) : [];
   } catch (e) {
     console.error('[ModelDnaKnowledgeBase] Erreur lors de la lecture:', e);
-    return (DNA_IN_MEMORY_STORAGE.get(drawName) || []).slice(0, limit);
+    return (DNA_IN_MEMORY_STORAGE.get(canonicalDraw) || DNA_IN_MEMORY_STORAGE.get(drawName) || []).slice(0, limit);
   }
 };
 

@@ -2,6 +2,7 @@ import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { audioEngine } from '../utils/audioEngine';
 import type { SavedTicket } from '../types';
 import { get as idbGet, set as idbSet } from 'idb-keyval';
+import { resolveCanonicalOfficialDrawName } from '../constants';
 import {
     FusionConfig,
     FusionConfigSchema,
@@ -426,14 +427,16 @@ export const hydrateUserData = async (userId: string) => {
             // Paramètres d'entraînement : Règles adaptatives
             if (s.adaptive_rules) {
                 Object.entries(s.adaptive_rules).forEach(([draw, rules]) => {
-                    localStorage.setItem(`nexus_rules_${draw}`, JSON.stringify(rules));
+                    const canonicalDraw = resolveCanonicalOfficialDrawName(draw) ?? draw;
+                    localStorage.setItem(`nexus_rules_${canonicalDraw}`, JSON.stringify(rules));
                 });
             }
 
             // Paramètres d'entraînement : Historique de poids
             if (s.weights_history) {
                 Object.entries(s.weights_history).forEach(([draw, history]) => {
-                    localStorage.setItem(`nexus_weights_history_${draw}`, JSON.stringify(history));
+                    const canonicalDraw = resolveCanonicalOfficialDrawName(draw) ?? draw;
+                    localStorage.setItem(`nexus_weights_history_${canonicalDraw}`, JSON.stringify(history));
                 });
             }
 
@@ -441,8 +444,16 @@ export const hydrateUserData = async (userId: string) => {
             if (s.custom_weights) {
                 for (const [draw, dataWeights] of Object.entries(s.custom_weights)) {
                     if (dataWeights && typeof dataWeights === 'object') {
-                        localStorage.setItem(`nexus_config_${draw}`, JSON.stringify(dataWeights));
-                        await idbSet(`nexus_config_${draw}`, dataWeights).catch(() => {});
+                        const canonicalDraw = resolveCanonicalOfficialDrawName(draw) ?? draw;
+                        const idbKey = `nexus_config_${canonicalDraw}`;
+                        const existing = await idbGet<{ updatedAt?: string }>(idbKey).catch(() => null);
+                        const existingMs = existing?.updatedAt ? new Date(existing.updatedAt).getTime() : 0;
+                        const incomingTs = (dataWeights as { updatedAt?: string }).updatedAt;
+                        const incomingMs = incomingTs ? new Date(incomingTs).getTime() : 0;
+                        if (!existing || (Number.isFinite(incomingMs) && incomingMs > existingMs)) {
+                            localStorage.setItem(idbKey, JSON.stringify(dataWeights));
+                            await idbSet(idbKey, dataWeights).catch(() => {});
+                        }
                     }
                 }
             }

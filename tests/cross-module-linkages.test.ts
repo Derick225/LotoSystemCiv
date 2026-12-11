@@ -209,7 +209,11 @@ describe('Cross-Module Linkages & Pipeline Reinforcements', () => {
       expect(found).toBeDefined();
       expect(found?.status).toBe('LOGGED_PRE_DRAW');
       expect(found?.suggestedNumbers).toEqual([7, 19, 31, 48, 72]);
-      expect(Object.keys(found?.numbersMicroDna || {})).toHaveLength(5);
+      expect(Object.keys(found?.numbersMicroDna || {})).toHaveLength(90);
+      expect(found?.allBallsMicroDnaSummary?.evaluatedBallsCount).toBe(90);
+      for (const num of [7, 19, 31, 48, 72]) {
+        expect(found?.numbersMicroDna?.[num]).toBeDefined();
+      }
     }, { timeout: 3000 });
   });
 });

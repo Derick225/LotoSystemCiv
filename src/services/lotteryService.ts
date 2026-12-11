@@ -24,10 +24,10 @@ import {
   getStoreFrequencies,
   getStoreCurrentGaps,
   getStoreDrawCount,
-  runNativePredictionHpc,
+  runNative25GenePredictionHpc,
   analyzeDrawHistoryHpc,
   generateDiversifiedPortfolioHpc,
-  type NativePredictionResultHpc,
+  type Native25GenePredictionResultHpc,
   type PriorAnalysisReportHpc,
   type PredictionPortfolioHpc,
 } from './wasm/lotoEngineBridge';
@@ -779,35 +779,44 @@ export const lotteryService = {
   },
 
   /**
-   * Exécute l'inférence stochastique directement dans le moteur Rust Core (WASM / SIMD).
-   * 0 ms de latence réseau, zéro requête Supabase.
+   * Exécute l'inférence stochastique à 25 gènes canoniques directement dans le moteur Rust Core (WASM / SIMD).
    */
   async predictWithNativeRustWasm(
     drawName: string,
     history?: DrawResult[],
     weights?: AlgoWeights
-  ): Promise<NativePredictionResultHpc> {
+  ): Promise<Native25GenePredictionResultHpc> {
     await initializeLotoEngineWasm();
     const data = history && history.length > 0 ? history : await this.fetchHistory(drawName);
     syncHistoryToRustStore(data, drawName);
 
     const winCols = LOTTERY_CONSTANTS.NUMBERS_PER_DRAW;
-    const flat = new Uint8Array(data.length * winCols);
+    const flatWinners = new Uint8Array(data.length * winCols);
+    const flatMachine = new Uint8Array(data.length * winCols);
+    let hasMachineHistory = false;
+
     for (let d = 0; d < data.length; d++) {
       const g = data[d].gagnants || [];
+      const m = data[d].machine || [];
       const offset = d * winCols;
       for (let c = 0; c < winCols; c++) {
-        flat[offset + c] = g[c] || 0;
+        flatWinners[offset + c] = g[c] || 0;
+        const macVal = m[c] || 0;
+        flatMachine[offset + c] = macVal;
+        if (macVal > 0) hasMachineHistory = true;
       }
     }
 
-    return runNativePredictionHpc({
-      flatWinners: flat,
+    const resolvedWeights =
+      weights ?? (await (await import("./prediction/weightsManager")).getAlgoWeights(drawName));
+
+    return runNative25GenePredictionHpc({
+      drawName,
+      flatWinners,
+      flatMachine: hasMachineHistory ? flatMachine : undefined,
       numDraws: data.length,
-      frequencyWeight: weights?.frequency ?? 1.2,
-      gapWeight: weights?.gap ?? 0.8,
-      markovWeight: weights?.markov ?? 0.5,
-      hurstWeight: weights?.fractal ?? 0.3,
+      weights: resolvedWeights,
+      hasMachineHistory,
     });
   },
 

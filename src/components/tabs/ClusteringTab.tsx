@@ -13,7 +13,8 @@ import {
   saveTicket,
 } from "../../services/userPreferencesService";
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
-import type { AlgoKey } from "../../shared/prediction.types";
+import { AlgoKey } from "../../shared/prediction.types";
+import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import type {
   ClusterPoint,
   ClusterSummary,
@@ -275,11 +276,12 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
         const gapScore = pt ? Math.round((pt.x / maxGap) * 100) : 0;
         scoreSum += (freqScore + gapScore) / 2;
         breakdown[num] = {
-          ["frequency" as AlgoKey]: freqScore,
-          ["gaps" as AlgoKey]: gapScore,
+          [AlgoKey.FREQUENCY]: freqScore,
+          [AlgoKey.GAPS]: gapScore,
         };
       });
 
+      const scopedHistory = purifyHistoryForDraw(drawName, history);
       const sourceLabel = `${PREDICTION_SOURCE_LABELS.clustering} · ${clusterType}`;
       let predictionObj: Prediction = {
         drawName,
@@ -297,11 +299,11 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
         timestamp: Date.now(),
       };
 
-      if (history.length >= 5) {
+      if (scopedHistory.length >= 5) {
         try {
           predictionObj = await refinalizePredictionSelection({
             drawName,
-            history,
+            history: scopedHistory,
             selection: bestTicket,
             weights: globalWeights,
             config: engineConfig,
@@ -315,7 +317,7 @@ export const ClusteringTab: React.FC<ClusteringTabProps> = ({ drawName }) => {
         }
       }
 
-      await savePredictionToHistory(drawName, predictionObj);
+      await savePredictionToHistory(drawName, predictionObj, undefined, undefined, scopedHistory);
       setActivePrediction(predictionObj, {
         sourceModule: "clustering",
         sourceLabel,

@@ -1402,13 +1402,17 @@ export const generateInterDrawReport = async (
       ? 'quotidien'
       : null;
 
-  if (canonicalNet && requestedNet && canonicalNet !== requestedNet) {
+  if (!canonicalNet) {
     return null;
   }
 
-  const networkId: InterDrawNetworkId = canonicalNet || requestedNet || 'quotidien';
+  if (requestedNet && canonicalNet !== requestedNet) {
+    return null;
+  }
 
-  const activeFamily = INTER_DRAW_NETWORKS[networkId] || INTER_DRAW_FAMILIES[networkId];
+  const networkId: InterDrawNetworkId = canonicalNet;
+
+  const activeFamily = INTER_DRAW_NETWORKS[networkId];
   if (!activeFamily) {
     return null;
   }
@@ -2021,16 +2025,25 @@ export const calculateInterDrawVector = (
     return vec;
   }
 
-  const families = getInterDrawFamiliesForDraw(drawName);
-  const activeFamily = forcedFamilyId
-    ? INTER_DRAW_FAMILIES[forcedFamilyId]
-    : (families.length > 0 ? families[0] : getPrimaryInterDrawFamily(drawName));
-
-  if (!activeFamily) {
+  const canonicalNetworkId = getDrawNetworkId(drawName);
+  if (!canonicalNetworkId) {
     vec.fill(THEORETICAL_SINGLE_PROB);
     return vec;
   }
 
+  const requestedNet: InterDrawNetworkId | null =
+    (forcedFamilyId === 'hebdomadaire' || forcedFamilyId === 'FAMILY_19H55')
+      ? 'hebdomadaire'
+      : (forcedFamilyId === 'quotidien' || forcedFamilyId === 'FAMILY_10H_16H_SUN19H55' || forcedFamilyId === 'FAMILY_13H')
+      ? 'quotidien'
+      : null;
+
+  if (requestedNet && requestedNet !== canonicalNetworkId) {
+    vec.fill(THEORETICAL_SINGLE_PROB);
+    return vec;
+  }
+
+  const activeFamily = INTER_DRAW_NETWORKS[canonicalNetworkId];
   const relation = getFamilyPredecessorAndSuccessor(drawName, activeFamily.id);
   if (!relation || !areDrawsInSameNetwork(drawName, relation.predecessor.name)) {
     vec.fill(THEORETICAL_SINGLE_PROB);
@@ -2040,7 +2053,7 @@ export const calculateInterDrawVector = (
   // 1. Vérification du cache L1 synchrone : s'il existe déjà un rapport complet
   if (!predecessorHistory) {
     const cacheKey = globalCache.getInterDrawKey(
-      getDrawNetworkId(drawName) || activeFamily.id,
+      canonicalNetworkId,
       normalizeDrawName(drawName)
     );
     const cachedReport = globalCache.getSync<InterDrawReport>(cacheKey, drawName);

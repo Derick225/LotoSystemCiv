@@ -937,39 +937,49 @@ export const generateMasterPredictionCore = async (
 
 export {
   runNativePredictionHpc,
+  runNative25GenePredictionHpc,
   analyzeDrawHistoryHpc,
   generateDiversifiedPortfolioHpc,
   type NativePredictionResultHpc,
+  type Native25GenePredictionResultHpc,
   type PriorAnalysisReportHpc,
   type PredictionPortfolioHpc,
 } from "../wasm/lotoEngineBridge";
 
 /**
- * Exécute l'inférence ultra-rapide 100% native Rust Core (WASM).
- * 0 ms de latence réseau, zéro allocation superflue.
+ * Exécute l'inférence ultra-rapide 100% native Rust Core (WASM / Miroir 25 gènes).
+ * Respecte strictement la règle zéro-machine (Fortune Thursday) et l'intégralité des 25 poids.
  */
 export const runNativeRustPrediction = async (
   drawName: string,
   history: DrawResult[],
   weights?: AlgoWeights
-): Promise<import("../wasm/lotoEngineBridge").NativePredictionResultHpc> => {
+): Promise<import("../wasm/lotoEngineBridge").Native25GenePredictionResultHpc> => {
   const winCols = 5;
-  const flat = new Uint8Array(history.length * winCols);
+  const flatWinners = new Uint8Array(history.length * winCols);
+  const flatMachine = new Uint8Array(history.length * winCols);
+  let hasMachineHistory = false;
+
   for (let d = 0; d < history.length; d++) {
     const g = history[d].gagnants || [];
+    const m = history[d].machine || [];
     const offset = d * winCols;
     for (let c = 0; c < winCols; c++) {
-      flat[offset + c] = g[c] || 0;
+      flatWinners[offset + c] = g[c] || 0;
+      const macVal = m[c] || 0;
+      flatMachine[offset + c] = macVal;
+      if (macVal > 0) hasMachineHistory = true;
     }
   }
 
-  const { runNativePredictionHpc } = await import("../wasm/lotoEngineBridge");
-  return runNativePredictionHpc({
-    flatWinners: flat,
+  const resolvedWeights = weights || (await getAlgoWeights(drawName));
+  const { runNative25GenePredictionHpc } = await import("../wasm/lotoEngineBridge");
+  return runNative25GenePredictionHpc({
+    drawName,
+    flatWinners,
+    flatMachine: hasMachineHistory ? flatMachine : undefined,
     numDraws: history.length,
-    frequencyWeight: weights?.frequency ?? DEFAULT_ALGO_WEIGHTS[AlgoKey.FREQUENCY],
-    gapWeight: weights?.gap ?? DEFAULT_ALGO_WEIGHTS[AlgoKey.GAPS],
-    markovWeight: weights?.markov ?? DEFAULT_ALGO_WEIGHTS[AlgoKey.MARKOV],
-    hurstWeight: weights?.fractal ?? DEFAULT_ALGO_WEIGHTS[AlgoKey.FRACTAL],
+    weights: resolvedWeights,
+    hasMachineHistory,
   });
 };

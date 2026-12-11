@@ -27,8 +27,8 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
   onRunConformalCalibration,
   onRunNetworkWalkForward,
 }) => {
-  const networkId = getDrawNetworkId(drawName) ?? "hebdomadaire";
-  const networkSize = networkId === "quotidien" ? 22 : 6;
+  const networkId = getDrawNetworkId(drawName);
+  const networkSize = networkId === "quotidien" ? 22 : networkId === "hebdomadaire" ? 6 : 1;
 
   return (
     <div className="bg-slate-950/80 p-5 rounded-xl border border-slate-800 space-y-4">
@@ -39,7 +39,8 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
             Calibration Conforme & Intervalles par Régime (EpiGenome-SQ OOS)
           </h4>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Couverture distribution-free 1 − 1/√(n+1) · calibration monotone PAVA + Hermite LOO · réseau {networkId} ({networkSize} tirages)
+            Couverture distribution-free 1 − 1/√(n+1) · calibration monotone PAVA + Hermite LOO ·{" "}
+            {networkId ? `réseau ${networkId} (${networkSize} tirages)` : "tirage isolé (hors réseau LONACI)"}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -60,13 +61,15 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
           <button
             type="button"
             onClick={onRunNetworkWalkForward}
-            disabled={isRunningNetworkWf || isRunningConformalWf}
+            disabled={!networkId || isRunningNetworkWf || isRunningConformalWf}
             className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-cyan-300 border border-cyan-500/40 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <Activity size={12} className={isRunningNetworkWf ? "animate-spin" : ""} />
             {isRunningNetworkWf
               ? "Réseau..."
-              : `Walk-Forward Réseau (${networkSize})`}
+              : networkId
+              ? `Walk-Forward Réseau (${networkSize})`
+              : "Réseau isolé"}
           </button>
         </div>
       </div>

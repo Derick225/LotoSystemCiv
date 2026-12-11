@@ -16,6 +16,7 @@ import {
   PREDICTION_SOURCE_LABELS,
 } from "../../services/prediction/engineConfig";
 import { normalizeDrawName } from "../../constants";
+import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import type {
   OrchestrationMetrics,
   DrawResult,
@@ -437,11 +438,12 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
         .map((c) => c.number)
         .sort((a, b) => a - b);
 
+      const scopedHistory = purifyHistoryForDraw(drawName, history);
       const { generateMasterPrediction, refinalizePredictionSelection } =
         await import("../../services/prediction/predictionFacade");
       const prediction = await generateMasterPrediction(
         drawName,
-        history,
+        scopedHistory,
         engineConfig.temporalDepth,
         globalWeights,
         undefined,
@@ -460,7 +462,7 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
       try {
         harmonizedPrediction = await refinalizePredictionSelection({
           drawName,
-          history,
+          history: scopedHistory,
           selection: ticketNumbers,
           basePrediction: prediction,
           weights: globalWeights,
@@ -524,13 +526,14 @@ export const OrchestrationTab: React.FC<OrchestrationTabProps> = ({
       drawName,
       strategy: "Orchestration Elite",
     });
+    const scopedHistory = purifyHistoryForDraw(drawName, history);
     await savePredictionToHistory(drawName, {
       ...currentPrediction,
       drawName,
       sourceModule: currentPrediction.sourceModule || "orchestration",
       sourceLabel:
         currentPrediction.sourceLabel || PREDICTION_SOURCE_LABELS.orchestration,
-    });
+    }, undefined, undefined, scopedHistory);
 
     audioEngine.play("success");
     showToast("Ticket sauvegardé et autopsié.", "success");

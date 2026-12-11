@@ -60,3 +60,44 @@ export const matMul = (A: number[][], B: number[][]): number[][] => {
     }
     return C;
 };
+
+// Adaptive R/S Hurst Exponent (shared across Edge Functions)
+export function computeRobustHurst(signal: number[]): number {
+    const N = signal.length;
+    if (N < 20) return 0.5;
+    const windowSizes = [Math.floor(N / 2), Math.floor(N / 4), Math.floor(N / 8)].filter((w) => w > 4);
+    const logRs: number[] = [];
+    const logSizes: number[] = [];
+    for (const wSize of windowSizes) {
+        const chunksCount = Math.floor(N / wSize);
+        if (chunksCount <= 0) continue;
+        let totalRS = 0;
+        for (let i = 0; i < chunksCount; i++) {
+            const chunk = signal.slice(i * wSize, (i + 1) * wSize);
+            const m = mean(chunk);
+            let sum = 0;
+            const z = chunk.map((v) => {
+                sum += v - m;
+                return sum;
+            });
+            const R = Math.max(...z) - Math.min(...z);
+            const S = stdDev(chunk) || 1;
+            totalRS += R / S;
+        }
+        const avgRS = totalRS / chunksCount;
+        if (avgRS > 0) {
+            logRs.push(Math.log(avgRS));
+            logSizes.push(Math.log(wSize));
+        }
+    }
+    if (logRs.length < 2) return 0.5;
+    const mX = mean(logSizes);
+    const mY = mean(logRs);
+    let num = 0;
+    let den = 0;
+    for (let i = 0; i < logRs.length; i++) {
+        num += (logSizes[i] - mX) * (logRs[i] - mY);
+        den += Math.pow(logSizes[i] - mX, 2);
+    }
+    return den !== 0 ? Math.max(0, Math.min(1, num / den)) : 0.5;
+}

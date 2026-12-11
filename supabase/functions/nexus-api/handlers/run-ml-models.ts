@@ -1,7 +1,12 @@
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts";
+import {
+  resolveCanonicalDrawName,
+  getOfficialDrawNetworkId,
+  isOfficialDrawWithoutMachine,
+} from "../../_shared/lotobonheur-parser.ts";
 import { DrawResult } from "../../_shared/types.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { createClient } from "supabase";
 
 const MLRequestSchema = z.object({
   model: z.enum(['aco', 'genetic', 'forest']),
@@ -276,47 +281,89 @@ export async function handleRunMlModels(req: Request, reqBody?: any): Promise<Re
   }
 
   try {
+    const supabaseUrl = Deno.env.get('SUPABASE_URL');
+    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+    if (!supabaseUrl || !supabaseKey) throw new Error("Config Supabase manquante");
+
+    const authHeader = req.headers.get('Authorization');
+    const token = (authHeader || '').replace(/^Bearer\s+/i, '').trim();
+    if (!token) {
+      return new Response(JSON.stringify({ error: "Non autorisé." }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        status: 401,
+      });
+    }
+
+    const supabase = createClient(supabaseUrl, supabaseKey);
+    if (token !== supabaseKey) {
+      const { data: { user }, error: authErr } = await supabase.auth.getUser(token);
+      if (authErr || !user) {
+        return new Response(JSON.stringify({ error: "Non autorisé." }), {
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+          status: 401,
+        });
+      }
+    }
+
     const body = reqBody || await req.json();
     const validation = MLRequestSchema.safeParse(body);
-    
+
     if (!validation.success) {
         return new Response(JSON.stringify({ error: "Payload invalide" }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 });
     }
 
-    const { model, history: reqHistory, config, drawName } = validation.data;
+    const { model, history: reqHistory, config, drawName: rawDrawName } = validation.data;
+    const drawName = rawDrawName ? resolveCanonicalDrawName(rawDrawName) : null;
+    if (rawDrawName && !drawName) {
+      return new Response(JSON.stringify({ error: `Tirage inconnu ou hors réseau officiel : ${rawDrawName}` }), {
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        status: 400,
+      });
+    }
+    const networkId = drawName ? getOfficialDrawNetworkId(drawName) : null;
+    const withoutMachine = drawName ? isOfficialDrawWithoutMachine(drawName) : false;
+
     console.log(`[ML WORKER] Exécution du modèle : ${model} pour ${drawName || 'Unknown'}`);
-    
-    let history = reqHistory as unknown as DrawResult[];
-    
+
+    let history = (reqHistory as unknown as DrawResult[]) || [];
+
     // Si l'historique n'est pas fourni, on tente de le récupérer depuis la base de données
     if (!history || history.length === 0) {
         if (!drawName) {
             throw new Error("L'historique ou le drawName doit être fourni");
         }
-        const supabaseUrl = Deno.env.get('SUPABASE_URL');
-        const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-        if (!supabaseUrl || !supabaseKey) throw new Error("Config Supabase manquante");
-        
-        const supabase = createClient(supabaseUrl, supabaseKey);
+
         const { data, error } = await supabase
             .from('draw_results')
             .select('*')
             .eq('draw_name', drawName)
             .order('date', { ascending: false })
             .limit(100);
-            
+
         if (error || !data) {
             throw new Error("Impossible de charger l'historique depuis la base de données");
         }
         history = data as unknown as DrawResult[];
     }
-    
-    let result;
-    if (model === 'aco') result = runACO(history, config as MLConfig);
-    else if (model === 'genetic') result = runGenetic(history, config as MLConfig);
+
+    if (withoutMachine) {
+      history = history.map((d) => ({ ...d, machine: undefined }));
+    }
+
+    let result: Record<string, unknown>;
+    if (model === 'aco') result = runACO(history, config as MLConfig) as Record<string, unknown>;
+    else if (model === 'genetic') result = runGenetic(history, config as MLConfig) as Record<string, unknown>;
     else result = { error: "Modèle non supporté pour l'instant" };
 
-    return new Response(JSON.stringify(result), { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 });
+    return new Response(
+      JSON.stringify({
+        ...result,
+        drawName: drawName ?? null,
+        networkId,
+        withoutMachine,
+      }),
+      { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }
+    );
   } catch (error) {
     const err = error as Error;
     return new Response(JSON.stringify({ error: err.message || "Unknown Error" }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 400 });

@@ -20,6 +20,7 @@ import {
   calculateHawkesExcitation,
   calculateTopologicalLyapunov
 } from "../advancedMathService";
+import { resolveCanonicalOfficialDrawName } from "../../constants";
 
 /**
  * Hyper-paramètres optimisables pour les algorithmes avancés de prédiction.
@@ -695,16 +696,19 @@ const HYPERPARAMS_CACHE = new Map<string, PredictiveHyperparameters>();
  * Récupère les hyperparamètres calibrés pour un tirage isolé (avec fallback aux valeurs par défaut statistiques).
  */
 export const getTunedHyperparameters = async (drawName: string): Promise<PredictiveHyperparameters> => {
-  if (HYPERPARAMS_CACHE.has(drawName)) {
-    return HYPERPARAMS_CACHE.get(drawName)!;
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+  if (HYPERPARAMS_CACHE.has(canonicalDraw)) {
+    return HYPERPARAMS_CACHE.get(canonicalDraw)!;
   }
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
-      const stored = window.localStorage.getItem(`lotopro_hyperparams_${drawName}`);
+      const stored =
+        window.localStorage.getItem(`lotopro_hyperparams_${canonicalDraw}`) ??
+        (canonicalDraw !== drawName ? window.localStorage.getItem(`lotopro_hyperparams_${drawName}`) : null);
       if (stored) {
         const parsed = JSON.parse(stored);
         if (parsed && typeof parsed.hawkesDecay === 'number') {
-          HYPERPARAMS_CACHE.set(drawName, parsed);
+          HYPERPARAMS_CACHE.set(canonicalDraw, parsed);
           return parsed;
         }
       }
@@ -719,10 +723,11 @@ export const getTunedHyperparameters = async (drawName: string): Promise<Predict
  * Enregistre les hyperparamètres calibrés de façon isolée et persistante par tirage.
  */
 export const saveTunedHyperparameters = async (drawName: string, params: PredictiveHyperparameters): Promise<void> => {
-  HYPERPARAMS_CACHE.set(drawName, params);
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+  HYPERPARAMS_CACHE.set(canonicalDraw, params);
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
-      window.localStorage.setItem(`lotopro_hyperparams_${drawName}`, JSON.stringify(params));
+      window.localStorage.setItem(`lotopro_hyperparams_${canonicalDraw}`, JSON.stringify(params));
     } catch {
       // Ignorer
     }

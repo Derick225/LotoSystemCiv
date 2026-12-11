@@ -18,6 +18,10 @@ import {
   computeFftPowerSpectrumHpc,
   computeRobustHurstHpc,
 } from './spectralStochasticBridge';
+import { AlgoKey, AlgoWeights, DEFAULT_ALGO_WEIGHTS } from '../../shared/prediction.types';
+import { isDrawWithoutMachine } from '../../config/networks';
+
+export const CANONICAL_25_GENE_ORDER: readonly AlgoKey[] = Object.values(AlgoKey) as AlgoKey[];
 
 export interface NativePredictionResultHpc {
   top5: number[];
@@ -26,6 +30,13 @@ export interface NativePredictionResultHpc {
   shannonEntropy: number;
   hurstExponent: number;
   confidenceScore: number;
+}
+
+export interface Native25GenePredictionResultHpc extends NativePredictionResultHpc {
+  geneMatrixFlat: Float64Array;
+  appliedWeights: AlgoWeights;
+  hasMachineSignal: boolean;
+  engineSource: 'RUST_WASM_25G' | 'TS_MIRROR_25G';
 }
 
 export interface PriorAnalysisReportHpc {
@@ -177,6 +188,552 @@ function poissonBinomialGe3(probs: number[]): number {
   return dp[3] + dp[4] + dp[5];
 }
 
+const TOTAL_NUMBERS_25G = 90;
+const DRAW_SIZE_25G = 5;
+const MACHINE_GENE_INDEX_25G = CANONICAL_25_GENE_ORDER.indexOf(AlgoKey.MACHINE_TRANSFER);
+
+function canonicalize25GeneVector(
+  rawWeights?: Partial<Record<AlgoKey, number>> | AlgoWeights | number[] | null,
+  hasMachine: boolean = true
+): { vector: Float64Array; record: AlgoWeights } {
+  const vec = new Float64Array(CANONICAL_25_GENE_ORDER.length);
+  const activeCount = hasMachine ? CANONICAL_25_GENE_ORDER.length : CANONICAL_25_GENE_ORDER.length - 1;
+  const fallback = 1.0 / Math.max(1, activeCount);
+
+  for (let k = 0; k < CANONICAL_25_GENE_ORDER.length; k++) {
+    if (!hasMachine && k === MACHINE_GENE_INDEX_25G) {
+      vec[k] = 0.0;
+      continue;
+    }
+    const rawVal = Array.isArray(rawWeights)
+      ? rawWeights[k]
+      : rawWeights
+      ? (rawWeights as Record<string, unknown>)[CANONICAL_25_GENE_ORDER[k]]
+      : fallback;
+    const numVal = Number(rawVal);
+    vec[k] = Number.isFinite(numVal) && numVal >= 0 ? numVal : fallback;
+  }
+
+  let sum = 0;
+  for (let k = 0; k < vec.length; k++) sum += vec[k];
+  if (sum > 1e-12) {
+    for (let k = 0; k < vec.length; k++) vec[k] /= sum;
+  } else {
+    for (let k = 0; k < vec.length; k++) {
+      vec[k] = !hasMachine && k === MACHINE_GENE_INDEX_25G ? 0.0 : fallback;
+    }
+  }
+
+  const record = {} as AlgoWeights;
+  for (let k = 0; k < CANONICAL_25_GENE_ORDER.length; k++) {
+    record[CANONICAL_25_GENE_ORDER[k]] = vec[k];
+  }
+  return { vector: vec, record };
+}
+
+function projectCoherentMarginals25G(rawLogits: Float64Array, tau: number): Float64Array {
+  const n = rawLogits.length;
+  const out = new Float64Array(n + 1);
+  if (n === 0) return out;
+
+  const safeTau = Number.isFinite(tau) && tau > 1e-4 ? tau : 1.0;
+  let mean = 0;
+  for (let i = 0; i < n; i++) mean += Number.isFinite(rawLogits[i]) ? rawLogits[i] : 0;
+  mean /= n;
+
+  let varSum = 0;
+  for (let i = 0; i < n; i++) {
+    const v = (Number.isFinite(rawLogits[i]) ? rawLogits[i] : 0) - mean;
+    varSum += v * v;
+  }
+  const std = Math.sqrt(varSum / n);
+  if (std <= 1e-12) {
+    const u = DRAW_SIZE_25G / n;
+    for (let b = 1; b <= n; b++) out[b] = u;
+    return out;
+  }
+
+  let maxZ = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const z = ((rawLogits[i] - mean) / std) / safeTau;
+    if (z > maxZ) maxZ = z;
+  }
+
+  const exps = new Float64Array(n);
+  let sumExp = 0;
+  for (let i = 0; i < n; i++) {
+    const z = ((rawLogits[i] - mean) / std) / safeTau;
+    const e = Math.exp(Math.max(-60, Math.min(0, z - maxZ)));
+    exps[i] = e;
+    sumExp += e;
+  }
+
+  const base = new Float64Array(n);
+  for (let i = 0; i < n; i++) base[i] = sumExp > 0 ? exps[i] / sumExp : 1 / n;
+
+  const PROB_EPS = 1e-6;
+  const targetSum = Math.max(n * PROB_EPS, Math.min(n * (1 - PROB_EPS), DRAW_SIZE_25G));
+  let minB = Infinity;
+  let maxB = -Infinity;
+  for (let i = 0; i < n; i++) {
+    if (base[i] < minB) minB = base[i];
+    if (base[i] > maxB) maxB = base[i];
+  }
+  let lo = PROB_EPS - targetSum * maxB - 1.0;
+  let hi = 1.0 - PROB_EPS - targetSum * minB + 1.0;
+  for (let iter = 0; iter < 48; iter++) {
+    const mid = 0.5 * (lo + hi);
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+      s += Math.max(PROB_EPS, Math.min(1.0 - PROB_EPS, targetSum * base[i] + mid));
+    }
+    if (s < targetSum) lo = mid;
+    else hi = mid;
+  }
+  const shift = 0.5 * (lo + hi);
+  for (let i = 0; i < n; i++) {
+    out[i + 1] = Math.max(PROB_EPS, Math.min(1.0 - PROB_EPS, targetSum * base[i] + shift));
+  }
+  return out;
+}
+
+/**
+ * Pipeline d'Inférence Stochastique Natif 25 Gènes Canoniques (Rust WASM + Miroir TS 1:1 C^∞).
+ * Exclut strictement `machine_transfer` lorsque le tirage ne possède pas de plateau machine
+ * (ex: Fortune Thursday) ou lorsque `flatMachine` est vide.
+ */
+export function runNative25GenePredictionHpc(params: {
+  drawName?: string;
+  flatWinners: Uint8Array | number[];
+  flatMachine?: Uint8Array | number[];
+  numDraws: number;
+  weights?: Partial<Record<AlgoKey, number>> | AlgoWeights | number[];
+  hasMachineHistory?: boolean;
+}): Native25GenePredictionResultHpc {
+  const flatW = params.flatWinners instanceof Uint8Array ? params.flatWinners : new Uint8Array(params.flatWinners);
+  const flatM = params.flatMachine
+    ? params.flatMachine instanceof Uint8Array
+      ? params.flatMachine
+      : new Uint8Array(params.flatMachine)
+    : new Uint8Array(0);
+  const actualDraws = Math.min(params.numDraws, Math.floor(flatW.length / DRAW_SIZE_25G));
+  const machineDraws = Math.min(actualDraws, Math.floor(flatM.length / DRAW_SIZE_25G));
+  const withoutMachine = params.drawName ? isDrawWithoutMachine(params.drawName) : false;
+  const effectiveHasMachine =
+    !withoutMachine && (params.hasMachineHistory ?? machineDraws > 0) && machineDraws > 0;
+
+  const { vector: weightVec, record: appliedWeights } = canonicalize25GeneVector(
+    params.weights ?? DEFAULT_ALGO_WEIGHTS,
+    effectiveHasMachine
+  );
+
+  const wasm = getWasmModuleInstance();
+  if (
+    isLotoEngineWasmReady() &&
+    wasm &&
+    typeof wasm.run_native_25_gene_prediction_pipeline === 'function'
+  ) {
+    try {
+      const res = wasm.run_native_25_gene_prediction_pipeline(
+        flatW,
+        flatM,
+        params.numDraws,
+        Array.from(weightVec),
+        effectiveHasMachine
+      );
+      if (res) {
+        const top5Raw = readWasmField<number[]>(res, 'top_5', []);
+        const top10Raw = readWasmField<number[]>(res, 'top_10', []);
+        const scoresRaw = readWasmField<Float64Array>(res, 'scores', new Float64Array(91));
+        const matrixRaw = readWasmField<Float64Array>(
+          res,
+          'gene_matrix_flat',
+          new Float64Array(90 * CANONICAL_25_GENE_ORDER.length)
+        );
+        const appliedVec = readWasmField<Float64Array>(
+          res,
+          'applied_weights',
+          weightVec
+        );
+        const appliedFromWasm = {} as AlgoWeights;
+        for (let k = 0; k < CANONICAL_25_GENE_ORDER.length; k++) {
+          appliedFromWasm[CANONICAL_25_GENE_ORDER[k]] = appliedVec[k] ?? weightVec[k];
+        }
+        return {
+          top5: Array.from(top5Raw),
+          top10: Array.from(top10Raw),
+          scores: new Float64Array(scoresRaw),
+          geneMatrixFlat: new Float64Array(matrixRaw),
+          appliedWeights: appliedFromWasm,
+          shannonEntropy: readWasmField<number>(res, 'shannon_entropy', 1.0),
+          hurstExponent: readWasmField<number>(res, 'hurst_exponent', 0.5),
+          confidenceScore: readWasmField<number>(res, 'confidence_score', 0.0),
+          hasMachineSignal: readWasmField<boolean>(res, 'has_machine_signal', effectiveHasMachine),
+          engineSource: 'RUST_WASM_25G',
+        };
+      }
+    } catch (e) {
+      recordWasmFallback('run_native_25_gene_prediction_pipeline', e);
+    }
+  }
+
+  // Miroir TypeScript déterministe 1:1 du noyau Rust `run_native_25_gene_prediction_pipeline`
+  const numGenes = CANONICAL_25_GENE_ORDER.length;
+  const geneMatrixFlat = new Float64Array(TOTAL_NUMBERS_25G * numGenes);
+  if (actualDraws === 0) {
+    return {
+      top5: [],
+      top10: [],
+      scores: new Float64Array(TOTAL_NUMBERS_25G + 1),
+      geneMatrixFlat,
+      appliedWeights,
+      shannonEntropy: 0.0,
+      hurstExponent: 0.5,
+      confidenceScore: 0.0,
+      hasMachineSignal: effectiveHasMachine,
+      engineSource: 'TS_MIRROR_25G',
+    };
+  }
+
+  const t0 = TOTAL_NUMBERS_25G / DRAW_SIZE_25G; // 18
+  const recentHorizon = Math.max(1, Math.min(actualDraws, Math.round(t0)));
+  const totalBallsDrawn = actualDraws * DRAW_SIZE_25G;
+
+  const freqs = new Int32Array(91);
+  const recentFreqs = new Int32Array(91);
+  const currentGaps = new Int32Array(91).fill(actualDraws);
+  const lastSeen = new Uint8Array(91);
+  const drawMasks: Uint8Array[] = Array.from({ length: actualDraws }, () => new Uint8Array(91));
+  const appearIndices: number[][] = Array.from({ length: 91 }, () => []);
+
+  for (let d = 0; d < actualDraws; d++) {
+    const offset = d * DRAW_SIZE_25G;
+    for (let c = 0; c < DRAW_SIZE_25G; c++) {
+      const n = flatW[offset + c];
+      if (n >= 1 && n <= TOTAL_NUMBERS_25G) {
+        if (!drawMasks[d][n]) {
+          drawMasks[d][n] = 1;
+          appearIndices[n].push(d);
+        }
+        freqs[n]++;
+        if (d < recentHorizon) recentFreqs[n]++;
+        if (!lastSeen[n]) {
+          currentGaps[n] = d;
+          lastSeen[n] = 1;
+        }
+      }
+    }
+  }
+
+  const sampleEnergyLen = Math.min(actualDraws, 256);
+  const energySignal = new Float64Array(sampleEnergyLen);
+  for (let i = 0; i < sampleEnergyLen; i++) {
+    const d = actualDraws - 1 - i;
+    const offset = d * DRAW_SIZE_25G;
+    let sumW = 0;
+    for (let c = 0; c < DRAW_SIZE_25G; c++) sumW += flatW[offset + c];
+    energySignal[i] = sumW;
+  }
+  const hurst = computeRobustHurstHpc(energySignal);
+
+  const cooc = new Float64Array(91 * 91);
+  const markovCounts = new Float64Array(91 * 91);
+  const markovRowTotals = new Float64Array(91);
+
+  for (let d = 0; d < actualDraws; d++) {
+    const offset = d * DRAW_SIZE_25G;
+    for (let c1 = 0; c1 < DRAW_SIZE_25G; c1++) {
+      const a = flatW[offset + c1];
+      if (a < 1 || a > TOTAL_NUMBERS_25G) continue;
+      for (let c2 = 0; c2 < DRAW_SIZE_25G; c2++) {
+        if (c1 === c2) continue;
+        const b = flatW[offset + c2];
+        if (b >= 1 && b <= TOTAL_NUMBERS_25G) cooc[a * 91 + b] += 1;
+      }
+      if (d + 1 < actualDraws) {
+        const prevOff = (d + 1) * DRAW_SIZE_25G;
+        for (let cp = 0; cp < DRAW_SIZE_25G; cp++) {
+          const prevN = flatW[prevOff + cp];
+          if (prevN >= 1 && prevN <= TOTAL_NUMBERS_25G) {
+            markovCounts[prevN * 91 + a] += 1;
+            markovRowTotals[prevN] += 1;
+          }
+        }
+      }
+    }
+  }
+
+  const latestWinners: number[] = [];
+  for (let c = 0; c < DRAW_SIZE_25G; c++) {
+    const n = flatW[c];
+    if (n >= 1 && n <= TOTAL_NUMBERS_25G && !latestWinners.includes(n)) latestWinners.push(n);
+  }
+
+  const machineFreqs = new Float64Array(91);
+  const latestMachine: number[] = [];
+  if (effectiveHasMachine) {
+    for (let d = 0; d < machineDraws; d++) {
+      const decay = Math.exp(-d / t0);
+      const offset = d * DRAW_SIZE_25G;
+      for (let c = 0; c < DRAW_SIZE_25G; c++) {
+        const m = flatM[offset + c];
+        if (m >= 1 && m <= TOTAL_NUMBERS_25G) {
+          machineFreqs[m] += decay;
+          if (d === 0 && !latestMachine.includes(m)) latestMachine.push(m);
+        }
+      }
+    }
+  }
+
+  const jaccardWeights = new Float64Array(91);
+  if (latestWinners.length > 0 && actualDraws > 2) {
+    for (let d = 1; d < actualDraws - 1; d++) {
+      let inter = 0;
+      for (const lw of latestWinners) {
+        if (drawMasks[d][lw]) inter++;
+      }
+      if (inter > 0) {
+        const union = Math.max(1, latestWinners.length + DRAW_SIZE_25G - inter);
+        const sim = inter / union;
+        const nextOff = (d - 1) * DRAW_SIZE_25G;
+        for (let c = 0; c < DRAW_SIZE_25G; c++) {
+          const nextN = flatW[nextOff + c];
+          if (nextN >= 1 && nextN <= TOTAL_NUMBERS_25G) jaccardWeights[nextN] += sim;
+        }
+      }
+    }
+  }
+
+  const spectral2Pi = (2 * Math.PI) / t0;
+  const maxSpectralLen = Math.min(actualDraws, 64);
+  const rickerSigma = Math.max(1.0, t0 / 4.0);
+  const gapBandIndex = (g: number) => (g <= 5 ? 0 : g <= 14 ? 1 : g <= 24 ? 2 : g <= 39 ? 3 : 4);
+  const circularDist = (a: number, b: number) => {
+    const diff = Math.abs(a - b);
+    return Math.min(diff, TOTAL_NUMBERS_25G - diff);
+  };
+  const gridDist = (a: number, b: number) => {
+    const dr = Math.floor((a - 1) / 10) - Math.floor((b - 1) / 10);
+    const dc = ((a - 1) % 10) - ((b - 1) % 10);
+    return Math.hypot(dr, dc);
+  };
+
+  for (let n = 1; n <= TOTAL_NUMBERS_25G; n++) {
+    const row = (n - 1) * numGenes;
+    const fN = freqs[n];
+    const gN = currentGaps[n];
+
+    const freqLaplace = (fN + 1.0) / (totalBallsDrawn + TOTAL_NUMBERS_25G);
+    geneMatrixFlat[row] = freqLaplace;
+    const gapRatio = gN / t0;
+    geneMatrixFlat[row + 1] = Math.tanh(Math.min(3.0, gapRatio) / 3.0);
+
+    let cosS = 0;
+    let sinS = 0;
+    for (let d = 0; d < maxSpectralLen; d++) {
+      const x = drawMasks[d][n] ? 1.0 : 0.0;
+      const angle = spectral2Pi * d;
+      cosS += x * Math.cos(angle);
+      sinS += x * Math.sin(angle);
+    }
+    geneMatrixFlat[row + 2] = Math.hypot(cosS, sinS) / maxSpectralLen;
+
+    let markovScore = 0;
+    for (const lw of latestWinners) {
+      markovScore += (markovCounts[lw * 91 + n] + 1.0) / (markovRowTotals[lw] + TOTAL_NUMBERS_25G);
+    }
+    geneMatrixFlat[row + 3] = markovScore / Math.max(1, latestWinners.length);
+
+    const alphaPost = 1.0 + fN;
+    const betaPost = (t0 - 1.0) + Math.max(0, actualDraws - fN);
+    geneMatrixFlat[row + 4] = alphaPost / (alphaPost + betaPost);
+
+    const recentRate = recentFreqs[n] / recentHorizon;
+    const baseRate = fN / actualDraws;
+    geneMatrixFlat[row + 5] = (recentRate - baseRate + 1.0) * 0.5;
+
+    let affSum = 0;
+    for (const lw of latestWinners) {
+      if (lw !== n) affSum += cooc[lw * 91 + n];
+    }
+    geneMatrixFlat[row + 6] = affSum / actualDraws;
+
+    let spatialSum = 0;
+    for (const lw of latestWinners) {
+      spatialSum += Math.exp(-gridDist(n, lw) / 4.0);
+    }
+    geneMatrixFlat[row + 7] = spatialSum / Math.max(1, latestWinners.length);
+
+    let hawkes = freqLaplace;
+    for (const occD of appearIndices[n]) hawkes += Math.exp(-occD / t0) / t0;
+    geneMatrixFlat[row + 8] = hawkes;
+
+    const persBias = (hurst - 0.5) * 2.0;
+    geneMatrixFlat[row + 9] =
+      0.5 + 0.5 * Math.tanh(persBias * (recentRate - baseRate) * t0 - (1.0 - Math.abs(persBias)) * (gapRatio - 1.0) * 0.25);
+
+    let shadowSum = 0;
+    for (const lw of latestWinners) {
+      const cd = circularDist(n, lw);
+      shadowSum += Math.exp(-(cd * cd) / (2.0 * DRAW_SIZE_25G));
+    }
+    geneMatrixFlat[row + 10] = shadowSum / Math.max(1, latestWinners.length);
+
+    let netDeg = 0;
+    for (let o = 1; o <= TOTAL_NUMBERS_25G; o++) {
+      if (o !== n) netDeg += cooc[n * 91 + o];
+    }
+    geneMatrixFlat[row + 11] = netDeg / (TOTAL_NUMBERS_25G * actualDraws);
+
+    let reservoir = 0;
+    const esnLen = Math.min(actualDraws, 24);
+    for (let d = esnLen - 1; d >= 0; d--) {
+      const input = drawMasks[d][n] ? 1.0 : -0.05;
+      const phase = Math.sin((n + d) * 0.61803398875);
+      reservoir = Math.tanh(0.75 * reservoir + 0.35 * input + 0.1 * phase);
+    }
+    geneMatrixFlat[row + 12] = 0.5 * (reservoir + 1.0);
+
+    const left = n > 1 ? n - 1 : TOTAL_NUMBERS_25G;
+    const right = n < TOTAL_NUMBERS_25G ? n + 1 : 1;
+    const neighborGapField = (currentGaps[left] + currentGaps[right] + 2 * gN) / (4.0 * t0);
+    geneMatrixFlat[row + 13] = Math.tanh(Math.min(3.0, neighborGapField) / 3.0);
+
+    const comp = TOTAL_NUMBERS_25G + 1 - n;
+    const mirror = Math.max(1, Math.min(TOTAL_NUMBERS_25G, (n % 10) * 10 + Math.floor(n / 10)));
+    let derivScore = 0;
+    for (const lw of latestWinners) {
+      if (lw === comp || lw === mirror || lw === left || lw === right) derivScore += 1.0;
+    }
+    geneMatrixFlat[row + 14] = Math.tanh(derivScore / 2.0);
+
+    const interGaps: number[] = [];
+    for (let wIdx = 1; wIdx < appearIndices[n].length; wIdx++) {
+      interGaps.push(Math.max(0, appearIndices[n][wIdx] - appearIndices[n][wIdx - 1]));
+    }
+    const patternHits = interGaps.filter((ig) => Math.abs(ig - gN) <= 2).length;
+    geneMatrixFlat[row + 15] = interGaps.length === 0 ? 0.5 : patternHits / interGaps.length;
+
+    if (interGaps.length >= 2) {
+      const mIg = interGaps.reduce((a, b) => a + b, 0) / interGaps.length;
+      const varIg = interGaps.reduce((a, b) => a + (b - mIg) * (b - mIg), 0) / interGaps.length;
+      const cv = Math.sqrt(varIg) / Math.max(1.0, mIg);
+      geneMatrixFlat[row + 16] = Math.exp(-cv * 0.5);
+    } else {
+      geneMatrixFlat[row + 16] = 0.5;
+    }
+
+    const empCadence = interGaps.length === 0 ? t0 : interGaps.reduce((a, b) => a + b, 0) / interGaps.length;
+    geneMatrixFlat[row + 17] = Math.exp(-Math.abs(gN - empCadence) / Math.max(1.0, empCadence));
+
+    const trend =
+      interGaps.length >= 2 ? Math.tanh((interGaps[interGaps.length - 1] - interGaps[0]) / t0) : 0;
+    geneMatrixFlat[row + 18] = 0.5 * (trend + 1.0);
+
+    let rickerResp = 0;
+    for (const occD of appearIndices[n]) {
+      const u = (occD - t0) / rickerSigma;
+      rickerResp += (1.0 - u * u) * Math.exp(-0.5 * u * u);
+    }
+    geneMatrixFlat[row + 19] = 0.5 * (Math.tanh(rickerResp / 2.0) + 1.0);
+
+    const zFreq = (freqLaplace - 1.0 / TOTAL_NUMBERS_25G) * TOTAL_NUMBERS_25G;
+    geneMatrixFlat[row + 20] = Math.tanh(Math.abs((gapRatio - 1.0) - zFreq) / 3.0);
+
+    const curBand = gapBandIndex(gN);
+    const sameBand = interGaps.filter((ig) => gapBandIndex(ig) === curBand).length;
+    geneMatrixFlat[row + 21] = interGaps.length === 0 ? 0.2 : (sameBand + 0.5) / (interGaps.length + 2.5);
+
+    if (effectiveHasMachine) {
+      let macCarry = machineFreqs[n];
+      for (const lm of latestMachine) {
+        const dMac = circularDist(n, lm);
+        macCarry += Math.exp(-(dMac * dMac) / (2.0 * DRAW_SIZE_25G));
+      }
+      geneMatrixFlat[row + MACHINE_GENE_INDEX_25G] = macCarry;
+    } else {
+      geneMatrixFlat[row + MACHINE_GENE_INDEX_25G] = 0.0;
+    }
+
+    let lagEcho = 0;
+    const echoLimit = Math.min(actualDraws, 18);
+    for (let d = 1; d < echoLimit; d++) {
+      if (drawMasks[d][n]) lagEcho += Math.exp(-(d - 1) / 6.0);
+    }
+    geneMatrixFlat[row + 23] = Math.tanh(lagEcho / 2.0);
+    geneMatrixFlat[row + 24] = jaccardWeights[n];
+  }
+
+  for (let k = 0; k < numGenes; k++) {
+    if (!effectiveHasMachine && k === MACHINE_GENE_INDEX_25G) {
+      for (let b = 0; b < TOTAL_NUMBERS_25G; b++) geneMatrixFlat[b * numGenes + k] = 0.0;
+      continue;
+    }
+    let sumCol = 0;
+    for (let b = 0; b < TOTAL_NUMBERS_25G; b++) sumCol += geneMatrixFlat[b * numGenes + k];
+    const meanCol = sumCol / TOTAL_NUMBERS_25G;
+    let varSum = 0;
+    for (let b = 0; b < TOTAL_NUMBERS_25G; b++) {
+      const d = geneMatrixFlat[b * numGenes + k] - meanCol;
+      varSum += d * d;
+    }
+    const stdCol = Math.sqrt(varSum / TOTAL_NUMBERS_25G);
+    for (let b = 0; b < TOTAL_NUMBERS_25G; b++) {
+      const idx = b * numGenes + k;
+      if (stdCol <= 1e-12) geneMatrixFlat[idx] = 0.5;
+      else {
+        const z = Math.max(-30, Math.min(30, (geneMatrixFlat[idx] - meanCol) / stdCol));
+        geneMatrixFlat[idx] = 1.0 / (1.0 + Math.exp(-z));
+      }
+    }
+  }
+
+  const rawLogits = new Float64Array(TOTAL_NUMBERS_25G);
+  for (let b = 0; b < TOTAL_NUMBERS_25G; b++) {
+    let s = 0;
+    const row = b * numGenes;
+    for (let k = 0; k < numGenes; k++) s += weightVec[k] * geneMatrixFlat[row + k];
+    rawLogits[b] = s;
+  }
+
+  const tau = Math.max(0.5, 1.0 + Math.min(2.0, t0 / actualDraws));
+  const scores = projectCoherentMarginals25G(rawLogits, tau);
+
+  let entropy = 0;
+  const maxEntropy = Math.log(TOTAL_NUMBERS_25G);
+  for (let n = 1; n <= TOTAL_NUMBERS_25G; n++) {
+    const p = scores[n] / DRAW_SIZE_25G;
+    if (p > 1e-9) entropy -= p * Math.log(p);
+  }
+  const normalizedEntropy = Math.max(0.0, Math.min(1.0, entropy / maxEntropy));
+
+  const indexed: { n: number; s: number }[] = [];
+  for (let n = 1; n <= TOTAL_NUMBERS_25G; n++) indexed.push({ n, s: scores[n] });
+  indexed.sort((a, b) => b.s - a.s || a.n - b.n);
+
+  const pHitBase = hypergeometricTail(1, 5, 5, 90) * 100.0;
+  const sampleSaturation = 1.0 - Math.exp(-actualDraws / TOTAL_NUMBERS_25G);
+  const infoDivergence = 1.0 - normalizedEntropy;
+  const hurstDivergence = Math.abs(hurst - 0.5) * 2.0;
+  const confidence = Math.max(
+    10.0,
+    Math.min(95.0, pHitBase + (95.0 - pHitBase) * sampleSaturation * (0.7 * infoDivergence + 0.3 * hurstDivergence))
+  );
+
+  return {
+    top5: indexed.slice(0, 5).map((x) => x.n),
+    top10: indexed.slice(0, 10).map((x) => x.n),
+    scores,
+    geneMatrixFlat,
+    appliedWeights,
+    shannonEntropy: normalizedEntropy,
+    hurstExponent: hurst,
+    confidenceScore: confidence,
+    hasMachineSignal: effectiveHasMachine,
+    engineSource: 'TS_MIRROR_25G',
+  };
+}
+
 /**
  * Pipeline d'Inférence Stochastique 100% Natif Local (Rust WASM / Fallback C^∞)
  */
@@ -187,7 +744,20 @@ export function runNativePredictionHpc(params: {
   gapWeight?: number;
   markovWeight?: number;
   hurstWeight?: number;
+  drawName?: string;
+  flatMachine?: Uint8Array | number[];
+  weights?: Partial<Record<AlgoKey, number>> | AlgoWeights;
 }): NativePredictionResultHpc {
+  if (params.weights) {
+    return runNative25GenePredictionHpc({
+      drawName: params.drawName,
+      flatWinners: params.flatWinners,
+      flatMachine: params.flatMachine,
+      numDraws: params.numDraws,
+      weights: params.weights,
+    });
+  }
+
   const flat = params.flatWinners instanceof Uint8Array ? params.flatWinners : new Uint8Array(params.flatWinners);
   const fw = params.frequencyWeight ?? 1.0;
   const gw = params.gapWeight ?? 1.0;
@@ -228,7 +798,7 @@ export function runNativePredictionHpc(params: {
     }
   }
 
-  // Fallback déterministe vectorisé pur
+  // Fallback déterministe vectorisé pur (aligné sur 4 poids + simplexe)
   const scores = new Float64Array(91);
   const actualDraws = Math.min(params.numDraws, Math.floor(flat.length / 5));
   if (actualDraws === 0) {

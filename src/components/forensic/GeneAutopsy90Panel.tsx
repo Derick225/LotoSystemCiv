@@ -102,6 +102,14 @@ export const GeneAutopsy90Panel: React.FC<GeneAutopsy90PanelProps> = ({
   const [leaderboard, setLeaderboard] = useState<GeneLeaderboardSummary | null>(null);
   const [walkForwardSummary, setWalkForwardSummary] = useState<GeneWalkForwardSummary | null>(null);
   const [isLoadingLeaderboard, setIsLoadingLeaderboard] = useState<boolean>(false);
+  const [realtimeVersion, setRealtimeVersion] = useState<number>(0);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onAutopsyUpdated = () => setRealtimeVersion((v) => v + 1);
+    window.addEventListener('FORENSIC_AUTOPSY_UPDATED', onAutopsyUpdated);
+    return () => window.removeEventListener('FORENSIC_AUTOPSY_UPDATED', onAutopsyUpdated);
+  }, []);
 
   const localLeaderboard = useMemo(
     () =>
@@ -135,7 +143,7 @@ export const GeneAutopsy90Panel: React.FC<GeneAutopsy90PanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [compact, viewTab, drawName, reports, leaderboardScope, localLeaderboard]);
+  }, [compact, viewTab, drawName, reports, leaderboardScope, localLeaderboard, realtimeVersion]);
 
   const effectiveLeaderboard = leaderboard || localLeaderboard;
   const wfByGene = useMemo(() => {

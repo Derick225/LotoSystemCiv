@@ -8,6 +8,7 @@ import { audioEngine } from '../utils/audioEngine';
 import { logger } from '../utils/logger';
 import { lotteryKeys } from './useLottery';
 import { syncDrawCancellationsFromDb } from '../services/drawScheduleExceptionService';
+import { resolveCanonicalOfficialDrawName } from '../config/networks';
 
 export interface SnapshotRealtimeTransition {
     kind: 'completed' | 'cancelled' | 'ignored';
@@ -153,6 +154,75 @@ export const useRealtimeSync = () => {
                         });
                 }
             )
+            .on('postgres_changes',
+                { event: '*', schema: 'public', table: 'model_weights_config' },
+                (payload) => {
+                    const eventType = payload.eventType;
+                    if (eventType !== 'INSERT' && eventType !== 'UPDATE') return;
+                    const newRecord = (payload.new || {}) as Record<string, unknown>;
+                    const changedDraw = String(newRecord.draw_name || '').trim();
+                    const rawWeights = newRecord.weights as Record<string, unknown> | undefined;
+                    const updatedAt = typeof newRecord.updated_at === 'string' ? newRecord.updated_at : undefined;
+                    if (!changedDraw || !rawWeights || typeof rawWeights !== 'object') return;
+
+                    import('../services/prediction/weightsManager')
+                        .then(({ applyRemoteModelWeightsSnapshot }) =>
+                            applyRemoteModelWeightsSnapshot(changedDraw, rawWeights, updatedAt)
+                        )
+                        .then((applied) => {
+                            if (applied) {
+                                queryClient.invalidateQueries({ queryKey: lotteryKeys.all });
+                                logger.debug({ changedDraw }, '[Realtime] Poids model_weights_config synchronisés depuis le cloud.');
+                            }
+                        })
+                        .catch((err) => {
+                            logger.warn({ err, changedDraw }, '[Realtime] Échec synchronisation model_weights_config');
+                        });
+                }
+            )
+            .on('postgres_changes',
+                { event: '*', schema: 'public', table: 'draw_regimes' },
+                (payload) => {
+                    const newRecord = (payload.new || {}) as Record<string, unknown>;
+                    const oldRecord = (payload.old || {}) as Record<string, unknown>;
+                    const rawDraw = String(newRecord.draw_name || oldRecord.draw_name || '').trim();
+                    const canonicalDraw = resolveCanonicalOfficialDrawName(rawDraw) ?? rawDraw;
+                    const regimeType = String(newRecord.regime_type || '');
+                    queryClient.invalidateQueries({ queryKey: lotteryKeys.all });
+                    if (typeof window !== 'undefined') {
+                        window.dispatchEvent(
+                            new CustomEvent('DRAW_REGIMES_UPDATED', {
+                                detail: { drawName: canonicalDraw, regimeType, eventType: payload.eventType },
+                            })
+                        );
+                    }
+                    const canonicalActive = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+                    if (canonicalDraw && canonicalActive && canonicalDraw === canonicalActive) {
+                        refreshData(drawName, true);
+                    }
+                }
+            )
+            .on('postgres_changes',
+                { event: '*', schema: 'public', table: 'gene_autopsy_metrics' },
+                (payload) => {
+                    const newRecord = (payload.new || {}) as Record<string, unknown>;
+                    const oldRecord = (payload.old || {}) as Record<string, unknown>;
+                    const rawDraw = String(newRecord.draw_name || oldRecord.draw_name || '').trim();
+                    const canonicalDraw = resolveCanonicalOfficialDrawName(rawDraw) ?? rawDraw;
+                    queryClient.invalidateQueries({ queryKey: lotteryKeys.all });
+                    if (typeof window !== 'undefined') {
+                        window.dispatchEvent(
+                            new CustomEvent('FORENSIC_AUTOPSY_UPDATED', {
+                                detail: {
+                                    table: 'gene_autopsy_metrics',
+                                    drawName: canonicalDraw,
+                                    eventType: payload.eventType,
+                                },
+                            })
+                        );
+                    }
+                }
+            )
             .subscribe((status, _err) => {
                 if (status === 'SUBSCRIBED') {
                     logger.info("📡 Synchro Temps-Réel ACTIF [Public].");
@@ -224,6 +294,27 @@ export const useRealtimeSync = () => {
                 filter: `user_id=eq.${session.user.id}`
             }, (payload) => {
                 logger.debug({ record: payload.new }, "Nouvelle prédiction détectée (Multi-Device).");
+            })
+            .on('postgres_changes', {
+                event: '*',
+                schema: 'public',
+                table: 'post_mortem_reviews',
+            }, (payload) => {
+                const newRecord = (payload.new || {}) as Record<string, unknown>;
+                const oldRecord = (payload.old || {}) as Record<string, unknown>;
+                queryClient.invalidateQueries({ queryKey: lotteryKeys.all });
+                if (typeof window !== 'undefined') {
+                    window.dispatchEvent(
+                        new CustomEvent('FORENSIC_AUTOPSY_UPDATED', {
+                            detail: {
+                                table: 'post_mortem_reviews',
+                                snapshotId: newRecord.snapshot_id || oldRecord.snapshot_id,
+                                modelVersion: newRecord.model_version || oldRecord.model_version,
+                                eventType: payload.eventType,
+                            },
+                        })
+                    );
+                }
             })
             .subscribe((status) => {
                 if (status === 'SUBSCRIBED') {

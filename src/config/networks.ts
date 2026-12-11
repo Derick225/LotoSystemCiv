@@ -327,6 +327,20 @@ export const normalizeDrawName = (drawName?: string | null): string => {
     .trim();
 };
 
+export const OFFICIAL_DRAW_CANONICAL_MAP: ReadonlyMap<string, string> = new Map(
+  ALL_DRAWS.map((d) => [normalizeDrawName(d.name), d.name])
+);
+
+/**
+ * Résout un nom de tirage brut vers son intitulé canonique officiel (ex: "tirage réveil" -> "Reveil"),
+ * ou null si le tirage n'appartient pas au calendrier officiel des 28 tirages.
+ */
+export const resolveCanonicalOfficialDrawName = (drawName?: string | null): string | null => {
+  const norm = normalizeDrawName(drawName);
+  if (!norm) return null;
+  return OFFICIAL_DRAW_CANONICAL_MAP.get(norm) ?? null;
+};
+
 /**
  * Calcul déterministe du miroir décimal d'un numéro 1-90
  */
@@ -353,19 +367,19 @@ export const getComplement90 = (n: number): number => {
 };
 
 /**
- * Retourne la liste des familles inter-tirages auxquelles appartient un tirage donné.
- * Exemple : 'Espoir' appartient à la fois à FAMILY_10H_16H_SUN19H55 et FAMILY_19H55.
+ * Retourne la liste des réseaux inter-tirages fermés auxquels appartient un tirage donné.
+ * Exemple : 'Espoir' appartient exclusivement au réseau 'quotidien'.
  */
 export const getInterDrawFamiliesForDraw = (drawName?: string | null): InterDrawFamilyConfig[] => {
   if (!drawName) return [];
   const norm = normalizeDrawName(drawName);
-  return Object.values(INTER_DRAW_FAMILIES).filter(fam =>
+  return Object.values(INTER_DRAW_NETWORKS).filter(fam =>
     fam.drawNames.some(d => normalizeDrawName(d) === norm)
   );
 };
 
 /**
- * Retourne la famille prioritaire d'un tirage.
+ * Retourne le réseau prioritaire d'un tirage officiel (strictement un seul réseau ou null).
  */
 export const getPrimaryInterDrawFamily = (drawName?: string | null): InterDrawFamilyConfig | null => {
   const families = getInterDrawFamiliesForDraw(drawName);
@@ -383,12 +397,20 @@ export const isDrawInInterDrawFamily = (drawName: string, familyId: InterDrawFam
 };
 
 /**
- * Retourne l'identifiant du réseau fermé auquel appartient un tirage ('hebdomadaire' | 'quotidien')
+ * Retourne l'identifiant du réseau fermé auquel appartient un tirage ('hebdomadaire' | 'quotidien') ou null si inconnu.
  */
 export const getDrawNetworkId = (drawName?: string | null): InterDrawNetworkId | null => {
   if (!drawName) return null;
   const fam = getPrimaryInterDrawFamily(drawName);
   return (fam?.id === 'hebdomadaire' || fam?.id === 'quotidien') ? fam.id : null;
+};
+
+/**
+ * Résout strictement l'identifiant réseau pour les clés de cache/isolation ('hebdomadaire' | 'quotidien' | 'isolated'),
+ * sans jamais rabattre silencieusement un tirage inconnu sur l'un des deux réseaux LONACI.
+ */
+export const resolveInterDrawNetworkKey = (drawName?: string | null): InterDrawNetworkId | 'isolated' => {
+  return getDrawNetworkId(drawName) ?? 'isolated';
 };
 
 /**

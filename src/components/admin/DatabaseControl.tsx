@@ -153,8 +153,8 @@ export const DatabaseControl: React.FC = () => {
       setConnectionStatus("success");
       setLastError(null);
 
-      // Probe each table independently to identify partial migrations
-      const tables = ["draw_results", "draw_analytics", "algo_weights", "prediction_feedback", "subscriptions"];
+      // Probe each canonical table independently to identify partial migrations
+      const tables = ["draw_results", "draw_analytics", "model_weights_config", "prediction_feedback", "subscriptions"];
       const statuses: Record<string, "ok" | "missing" | "error"> = {};
       // Un compte reste null si la table est absente ou en erreur : on ne
       // présente jamais « 0 » comme une mesure réelle.
@@ -184,7 +184,7 @@ export const DatabaseControl: React.FC = () => {
       setMetrics({
         draws: counts["draw_results"] ?? null,
         analytics: counts["draw_analytics"] ?? null,
-        weights: counts["algo_weights"] ?? null,
+        weights: counts["model_weights_config"] ?? null,
         feedback: counts["prediction_feedback"] ?? null,
         subscriptions: counts["subscriptions"] ?? null,
         localStorageSize: Math.round(localTotal / 1024),
@@ -524,7 +524,7 @@ export const DatabaseControl: React.FC = () => {
             val: metrics.weights,
             icon: <Save size={18} />,
             color: "text-amber-400",
-            status: tableStatus["algo_weights"],
+            status: tableStatus["model_weights_config"],
           },
           {
             label: "Stockage IDB + Local",

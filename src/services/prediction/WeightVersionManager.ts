@@ -1,5 +1,6 @@
 import { AlgoWeights } from '../../types';
 import { recordModelDnaVersion, getModelDnaHistory, getModelEvolutionLineage, rollbackToModelDnaVersion, ModelDnaOrigin } from './modelDnaKnowledgeBase';
+import { resolveCanonicalOfficialDrawName } from '../../constants';
 
 export const WeightVersionManager = {
   saveVersion: async (
@@ -14,13 +15,17 @@ export const WeightVersionManager = {
     }
     
     try {
-      const historyData = localStorage.getItem(`nexus_weights_history_${drawName}`);
+      const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+      const primaryKey = `nexus_weights_history_${canonicalDraw}`;
+      const historyData =
+        localStorage.getItem(primaryKey) ??
+        (canonicalDraw !== drawName ? localStorage.getItem(`nexus_weights_history_${drawName}`) : null);
       let history: any[] = historyData ? JSON.parse(historyData) : [];
       
       const version = {
           id: `v_${Date.now()}`,
           timestamp: new Date().toISOString(),
-          drawName,
+          drawName: canonicalDraw,
           weights,
           score,
           relativeGain,
@@ -29,7 +34,7 @@ export const WeightVersionManager = {
 
       history.unshift(version);
       if (history.length > 50) history = history.slice(0, 50); 
-      localStorage.setItem(`nexus_weights_history_${drawName}`, JSON.stringify(history));
+      localStorage.setItem(primaryKey, JSON.stringify(history));
 
       // Synchronisation avec la Base de Connaissances ADN du Modèle
       let origin: ModelDnaOrigin = 'SGD_CYBERNETIC';
@@ -42,7 +47,7 @@ export const WeightVersionManager = {
       }
 
       await recordModelDnaVersion({
-        drawName,
+        drawName: canonicalDraw,
         version: version.id,
         origin,
         weights,

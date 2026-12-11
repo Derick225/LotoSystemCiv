@@ -75,11 +75,10 @@ export const purifyHistoryForDraw = <T extends { drawName?: string; draw_name?: 
 };
 
 /**
- * Filtre hermétiquement un historique pour n'inclure QUE les tirages d'une Famille Inter-Tirages étanche.
- * ZÉRO POLLUTION INTER-FAMILLES (AGENTS.md) :
- * - FAMILY_10H_16H_SUN19H55 : 10H, 16H et Dimanche 19H55 (Espoir)
- * - FAMILY_13H : 13H exclusivement
- * - FAMILY_19H55 : 19H55 exclusivement
+ * Filtre hermétiquement un historique pour n'inclure QUE les tirages d'un Réseau Inter-Tirages étanche.
+ * ZÉRO POLLUTION INTER-RÉSEAUX (AGENTS.md) :
+ * - hebdomadaire : 6 tirages de 19H55 (Lun-Sam)
+ * - quotidien : 22 tirages (10H, 13H, 16H Lun-Dim + Espoir Dimanche 19H55)
  */
 export const purifyHistoryForInterDrawFamily = <T extends { drawName?: string; draw_name?: string }>(
     familyId: InterDrawFamilyId,

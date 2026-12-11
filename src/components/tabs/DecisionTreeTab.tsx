@@ -271,7 +271,7 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({ drawName }) =>
         analysisOverride: `Forêt Décisionnelle Floue (${modeMeta.label}, ${activeFeatureLabels.length} signaux actifs, ${diagnostics?.treesBuiltCount ?? 0} arbres OOB)`,
       });
 
-      await savePredictionToHistory(drawName, finalized);
+      await savePredictionToHistory(drawName, finalized, undefined, undefined, purifiedHistory);
       setActivePrediction(finalized, {
         sourceModule: "decision_forest",
         sourceLabel,

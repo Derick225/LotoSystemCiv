@@ -1,11 +1,13 @@
 import type { AlgoWeights, Prediction } from '../../types';
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
 import { getScheduledWeekdaysForDraw, toCanonicalIsoDate } from '../drawScheduleExceptionService';
+import { resolveCanonicalOfficialDrawName } from '../../config/networks';
 import { getDefaultWeights, normalizeWeights } from './weightsManager';
 import {
   DOMAIN_SIZE,
   DRAW_PICK_SIZE,
   FORENSIC_MODEL_VERSION,
+  LEGACY_GENE_KEY_ALIASES,
   projectScoresToCoherentMarginals,
 } from '../../../supabase/functions/_shared/forensic-learning-engine.ts';
 
@@ -23,6 +25,38 @@ export const SYNTHETIC_BREAKDOWN_KEYS = new Set<string>([
 
 export const isSyntheticBreakdownKey = (key: string): boolean =>
   SYNTHETIC_BREAKDOWN_KEYS.has(String(key || '').trim().toLowerCase());
+
+export const resolveCanonicalGeneBreakdownKey = (key: string): string => {
+  const trimmed = String(key || '').trim();
+  const alias = LEGACY_GENE_KEY_ALIASES[trimmed] ?? LEGACY_GENE_KEY_ALIASES[trimmed.toLowerCase()];
+  return alias ?? trimmed;
+};
+
+const REVERSE_GENE_ALIASES: Record<string, string[]> = Object.entries(LEGACY_GENE_KEY_ALIASES).reduce(
+  (acc, [legacyKey, canonicalKey]) => {
+    if (!acc[canonicalKey]) acc[canonicalKey] = [];
+    acc[canonicalKey].push(legacyKey);
+    return acc;
+  },
+  {} as Record<string, string[]>
+);
+
+const readBreakdownGeneValue = (
+  row: Record<string, number> | undefined,
+  canonicalKey: string
+): number => {
+  if (!row || typeof row !== 'object') return 0;
+  const direct = Number(row[canonicalKey]);
+  if (Number.isFinite(direct)) return direct;
+  const aliases = REVERSE_GENE_ALIASES[canonicalKey];
+  if (aliases) {
+    for (const aliasKey of aliases) {
+      const aliasVal = Number(row[aliasKey]);
+      if (Number.isFinite(aliasVal)) return aliasVal;
+    }
+  }
+  return 0;
+};
 
 export interface FrozenBallGeneSnapshot {
   id?: string;
@@ -242,7 +276,8 @@ export const resolveActiveDecisionDna = (
     cleaned[key] = Number.isFinite(val) && val > 0 ? val : 0;
   }
 
-  for (const [k, rawVal] of Object.entries(source)) {
+  for (const [rawKey, rawVal] of Object.entries(source)) {
+    const k = resolveCanonicalGeneBreakdownKey(rawKey);
     if (k in cleaned || isSyntheticBreakdownKey(k)) continue;
     if (!hasMachineHistory && k.toLowerCase().includes('machine')) continue;
     const val = Number(rawVal);
@@ -267,7 +302,8 @@ export const extractCanonicalGeneKeys = (
     for (let ball = 1; ball <= DOMAIN_SIZE; ball++) {
       const row = breakdown[ball];
       if (!row || typeof row !== 'object') continue;
-      for (const k of Object.keys(row)) {
+      for (const rawKey of Object.keys(row)) {
+        const k = resolveCanonicalGeneBreakdownKey(rawKey);
         if (isSyntheticBreakdownKey(k)) continue;
         if (RETIRED_ALGO_WEIGHT_KEYS.has(k as AlgoKey)) continue;
         if (!hasMachineHistory && k.toLowerCase().includes('machine')) continue;
@@ -275,7 +311,8 @@ export const extractCanonicalGeneKeys = (
       }
     }
   }
-  for (const k of Object.keys(decisionDna)) {
+  for (const rawKey of Object.keys(decisionDna)) {
+    const k = resolveCanonicalGeneBreakdownKey(rawKey);
     if (isSyntheticBreakdownKey(k)) continue;
     if (RETIRED_ALGO_WEIGHT_KEYS.has(k as AlgoKey)) continue;
     if (!hasMachineHistory && k.toLowerCase().includes('machine')) continue;
@@ -320,7 +357,8 @@ export const buildFrozenBallGeneSnapshot = async (params: {
     modelVersion = FORENSIC_MODEL_VERSION,
   } = params;
 
-  const resolvedTargetDate = targetDateIso || resolveTargetDrawDateIso(drawName, timestampMs);
+  const canonicalDrawName = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+  const resolvedTargetDate = targetDateIso || resolveTargetDrawDateIso(canonicalDrawName, timestampMs);
   const predictedNumbers = Array.from(
     new Set((prediction.suggestedNumbers || []).filter((n) => Number.isInteger(n) && n >= 1 && n <= DOMAIN_SIZE))
   ).slice(0, DRAW_PICK_SIZE);
@@ -335,7 +373,7 @@ export const buildFrozenBallGeneSnapshot = async (params: {
     const row = breakdown[ball];
     if (!row) continue;
     for (let g = 0; g < geneKeys.length; g++) {
-      const val = Number(row[geneKeys[g]]);
+      const val = readBreakdownGeneValue(row, geneKeys[g]);
       if (Number.isFinite(val) && val > geneMaxRaw[g]) {
         geneMaxRaw[g] = val;
       }
@@ -359,7 +397,7 @@ export const buildFrozenBallGeneSnapshot = async (params: {
 
     for (let g = 0; g < geneKeys.length; g++) {
       const key = geneKeys[g];
-      const raw = row ? Number(row[key]) : 0;
+      const raw = readBreakdownGeneValue(row, key);
       const scale = geneMaxRaw[g] > 1.0001 ? 100.0 : 1.0;
       const normalizedVal = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw / scale)) : 0;
       const quantized = round6(normalizedVal);
@@ -409,7 +447,7 @@ export const buildFrozenBallGeneSnapshot = async (params: {
 
   const frozenAt = new Date(timestampMs).toISOString();
   const preDrawHash = await computeCanonicalPreDrawHash({
-    draw_name: drawName,
+    draw_name: canonicalDrawName,
     target_date: resolvedTargetDate,
     predicted_numbers: predictedNumbers,
     decision_dna: decisionDna,
@@ -422,7 +460,7 @@ export const buildFrozenBallGeneSnapshot = async (params: {
 
   return {
     ...(id ? { id } : {}),
-    draw_name: drawName,
+    draw_name: canonicalDrawName,
     target_date: resolvedTargetDate,
     predicted_numbers: predictedNumbers,
     decision_dna: decisionDna,

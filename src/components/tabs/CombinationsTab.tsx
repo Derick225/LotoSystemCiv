@@ -8,7 +8,7 @@ import {
 import { calculateACValue } from "../../services/mathService";
 import { runAntColonyOptimization } from "../../services/acoService";
 import { filterDiverseCombinations } from "../../services/prediction/diversityService";
-import { getUniqueSortedNumbers } from "../../utils/arrayUtils";
+import { getUniqueSortedNumbers, purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { saveTicket } from "../../services/userPreferencesService";
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
 import type { Prediction, AntColonyPath } from "../../types";
@@ -16,6 +16,7 @@ import { useToast } from "../ui/Toast";
 import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
 import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
 import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
+import { AlgoKey } from "../../shared/prediction.types";
 import { normalizeDrawName } from "../../constants";
 import {
   buildPoolPairCoverageMatrix,
@@ -446,11 +447,12 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
     t: GeneratedTicket,
   ): Promise<Prediction> => {
     const sourceLabel = `${PREDICTION_SOURCE_LABELS.combinations} · AC ${t.ac}`;
-    if (history.length >= 5) {
+    const scopedHistory = purifyHistoryForDraw(drawName, history);
+    if (scopedHistory.length >= 5) {
       try {
         return await refinalizePredictionSelection({
           drawName,
-          history,
+          history: scopedHistory,
           selection: t.numbers,
           basePrediction: lastPrediction,
           weights: globalWeights,
@@ -467,9 +469,9 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
     const breakdown: Record<number, Record<string, number>> = {};
     (t?.numbers || []).forEach((num) => {
       breakdown[num] = {
-        orchestration: t.nexusScore,
-        fractal: t.ac * 10,
-        spectral: t.sum / 5,
+        [AlgoKey.NETWORK_CORRELATION]: t.nexusScore,
+        [AlgoKey.FRACTAL]: t.ac * 10,
+        [AlgoKey.SPECTRAL]: t.sum / 5,
       };
     });
 
@@ -516,7 +518,8 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
     });
 
     const predictionObj = await buildCombinationPrediction(t);
-    await savePredictionToHistory(drawName, predictionObj);
+    const scopedHistory = purifyHistoryForDraw(drawName, history);
+    await savePredictionToHistory(drawName, predictionObj, undefined, undefined, scopedHistory);
 
     audioEngine.play("success");
     showToast("Ticket sauvegardé et autopsié.", "success");

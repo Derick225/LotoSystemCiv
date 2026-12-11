@@ -231,11 +231,18 @@ export const DnaGeneSequencerPanel: React.FC<{
   }, [drawName, history, globalWeights, reports]);
 
   const handleRunNetworkWalkForward = async () => {
+    const resolvedNetworkId = getDrawNetworkId(drawName);
+    if (!resolvedNetworkId) {
+      showToast(
+        `Tirage "${drawName}" hors réseau officiel LONACI : walk-forward réseau désactivé.`,
+        "info"
+      );
+      return;
+    }
     try {
       setNetworkWfLoading(true);
       audioEngine.play("scan");
-      const networkId = getDrawNetworkId(drawName) ?? "hebdomadaire";
-      const drawNames = INTER_DRAW_NETWORKS[networkId].drawNames;
+      const drawNames = INTER_DRAW_NETWORKS[resolvedNetworkId].drawNames;
       const entries = await Promise.all(
         drawNames.map(async (name): Promise<[string, DrawResult[]]> => {
           try {
@@ -249,7 +256,7 @@ export const DnaGeneSequencerPanel: React.FC<{
       );
       const historyByDraw = Object.fromEntries(entries);
       const netRes = await evaluateNetworkWalkForward({
-        networkId,
+        networkId: resolvedNetworkId,
         history,
         historyByDraw,
         forensicReports: reports,
@@ -257,7 +264,7 @@ export const DnaGeneSequencerPanel: React.FC<{
       setNetworkWf(netRes);
       audioEngine.play("success");
       showToast(
-        `Évaluation réseau ${networkId} : N=${netRes.totalOosDrawsCount} pas OOS sur ${netRes.drawsEvaluated.length} tirage(s), p=${netRes.permutationTest.pValueTwoSided.toFixed(3)}.`,
+        `Évaluation réseau ${resolvedNetworkId} : N=${netRes.totalOosDrawsCount} pas OOS sur ${netRes.drawsEvaluated.length} tirage(s), p=${netRes.permutationTest.pValueTwoSided.toFixed(3)}.`,
         netRes.totalOosDrawsCount > 0 ? "success" : "info"
       );
     } catch (err: unknown) {
@@ -1360,13 +1367,17 @@ export const DnaGeneSequencerPanel: React.FC<{
 
             <button
               onClick={handleRunNetworkWalkForward}
-              disabled={networkWfLoading || wfLoading || loading}
+              disabled={!networkId || networkWfLoading || wfLoading || loading}
               className="px-4 py-2.5 bg-slate-950 hover:bg-slate-800 text-cyan-300 border border-cyan-500/40 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <Activity size={14} className={networkWfLoading ? "animate-spin" : ""} />
               {networkWfLoading
                 ? "Agrégation Réseau..."
-                : `Walk-Forward Réseau (${getDrawNetworkId(drawName) === "quotidien" ? "Quotidien · 22" : "Hebdo · 6"})`}
+                : networkId === "quotidien"
+                ? "Walk-Forward Réseau (Quotidien · 22)"
+                : networkId === "hebdomadaire"
+                ? "Walk-Forward Réseau (Hebdo · 6)"
+                : "Walk-Forward Réseau (Isolé)"}
             </button>
           </div>
         </div>

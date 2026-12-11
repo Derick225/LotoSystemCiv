@@ -1,7 +1,12 @@
 import { createClient } from 'supabase'
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts"
-import { mean, stdDev, computeDFT, matMul } from "../../_shared/math-utils.ts"
+import { mean, stdDev, computeDFT, matMul, computeRobustHurst } from "../../_shared/math-utils.ts"
+import {
+    resolveCanonicalDrawName,
+    getOfficialDrawNetworkId,
+    isOfficialDrawWithoutMachine,
+} from "../../_shared/lotobonheur-parser.ts";
 import { DrawResult } from "../../_shared/types.ts";
 
 // --- VALIDATION SCHEMAS ---
@@ -23,42 +28,6 @@ export function computeHaarWaveletEnergy(signal: number[]): number {
         energy += Math.pow(detail, 2);
     }
     return energy;
-}
-
-export function computeRobustHurst(signal: number[]): number {
-    const N = signal.length;
-    if (N < 20) return 0.5;
-    const windowSizes = [Math.floor(N/2), Math.floor(N/4), Math.floor(N/8)].filter(w => w > 4);
-    const logRs: number[] = [];
-    const logSizes: number[] = [];
-    for (const wSize of windowSizes) {
-        const chunksCount = Math.floor(N / wSize);
-        let totalRS = 0;
-        for (let i = 0; i < chunksCount; i++) {
-            const chunk = signal.slice(i * wSize, (i + 1) * wSize);
-            const m = mean(chunk);
-            const y = chunk.map(v => v - m);
-            let sum = 0;
-            const z = y.map(v => { sum += v; return sum; });
-            const R = Math.max(...z) - Math.min(...z);
-            const S = stdDev(chunk) || 1;
-            totalRS += R / S;
-        }
-        const avgRS = totalRS / chunksCount;
-        if (avgRS > 0) {
-            logRs.push(Math.log(avgRS));
-            logSizes.push(Math.log(wSize));
-        }
-    }
-    if (logRs.length < 2) return 0.5;
-    const mX = mean(logSizes);
-    const mY = mean(logRs);
-    let num = 0, den = 0;
-    for(let i=0; i<logRs.length; i++) {
-        num += (logSizes[i] - mX) * (logRs[i] - mY);
-        den += Math.pow(logSizes[i] - mX, 2);
-    }
-    return den !== 0 ? Math.max(0, Math.min(1, num / den)) : 0.5;
 }
 
 // Matrix Operations (Specific ones not in shared)
@@ -317,7 +286,16 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
         });
     }
 
-    const { task, payload, history, drawName } = validation.data;
+    const { task, payload, history, drawName: rawDrawName } = validation.data;
+    const drawName = rawDrawName ? resolveCanonicalDrawName(rawDrawName) : null;
+    if (rawDrawName && !drawName) {
+        return new Response(JSON.stringify({ error: `Tirage inconnu ou hors réseau officiel : ${rawDrawName}` }), {
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            status: 400
+        });
+    }
+    const networkId = drawName ? getOfficialDrawNetworkId(drawName) : null;
+    const withoutMachine = drawName ? isOfficialDrawWithoutMachine(drawName) : false;
 
     // --- LOGIQUE DE CACHE ---
     // Le cache est basé sur drawName + task + ID du dernier tirage
@@ -344,6 +322,9 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
                 console.log(`[CACHE HIT] ${drawName} - ${task}`);
                 return new Response(JSON.stringify({ 
                     success: true, 
+                    drawName,
+                    networkId,
+                    withoutMachine,
                     result: cached.result,
                     cached: true
                 }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
@@ -361,7 +342,7 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
 
         if (fetchError) throw fetchError;
         if (!results || results.length === 0) {
-            return new Response(JSON.stringify({ success: true, message: "Pas de données pour l'analyse." }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+            return new Response(JSON.stringify({ success: true, drawName, networkId, withoutMachine, message: "Pas de données pour l'analyse." }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
         }
 
         const frequencies: Record<number, number> = {};
@@ -382,6 +363,8 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
             success: true, 
             analytics: {
                 drawName,
+                networkId,
+                withoutMachine,
                 analyzedDraws: results.length,
                 hotNumbers,
                 coldNumbers,

@@ -379,7 +379,7 @@ export const PatternDiscoveryTab: React.FC<PatternDiscoveryTabProps> = ({ drawNa
         analysisOverride: `Synthèse Stouffer Motifs Répétitifs (${modeDesc}${hasOosCalibratedWeights ? ', poids OOS calibrés' : ''}) : Z_ticket=${displayedTicketZ !== undefined ? `${displayedTicketZ >= 0 ? '+' : ''}${displayedTicketZ.toFixed(2)}σ` : 'n/d'}, confiance EB ${displayedConfidence}%.`,
       });
 
-      await savePredictionToHistory(drawName, refinalized, scopedHistory[0]?.date);
+      await savePredictionToHistory(drawName, refinalized, undefined, undefined, scopedHistory);
       setActivePrediction(refinalized, {
         sourceModule: 'pattern_discovery',
         sourceLabel: refinalized.sourceLabel,

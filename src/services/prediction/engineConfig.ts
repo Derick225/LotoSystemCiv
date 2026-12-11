@@ -38,6 +38,7 @@ export const PREDICTION_SOURCE_LABELS: Record<PredictionSourceModule, string> = 
   clustering: "Profils & Clustering",
   decision_forest: "Arbres de Décision & Forêts",
   pattern_discovery: "Motifs Répétitifs (Multi-Cycles)",
+  neural: "Architecture Neuronale",
   what_if: "Simulateur What-If",
   scenario_adopted: "Scénario Adopté",
   manual: "Saisie Manuelle",

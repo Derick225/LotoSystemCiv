@@ -758,8 +758,9 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
   const handleSaveToForensicLog = async (pred: InferencePrediction) => {
     audioEngine.play("click");
     const predictionObj = toStorePrediction(pred);
+    const cleanHistory = purifyHistoryForDraw(drawName, history);
 
-    await savePredictionToHistory(drawName, predictionObj);
+    await savePredictionToHistory(drawName, predictionObj, undefined, undefined, cleanHistory);
     loadHistoryData();
     showToast(
       "Prédiction enregistrée dans le Journal d'Audit / Forensic Log.",

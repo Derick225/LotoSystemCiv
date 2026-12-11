@@ -106,6 +106,7 @@ export type PredictionSourceModule =
   | "clustering"
   | "decision_forest"
   | "pattern_discovery"
+  | "neural"
   | "what_if"
   | "scenario_adopted"
   | "manual";

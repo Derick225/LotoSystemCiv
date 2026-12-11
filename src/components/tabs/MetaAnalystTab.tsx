@@ -24,6 +24,7 @@ import {
 } from "../../services/prediction/engineConfig";
 import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
 import { normalizeDrawName } from "../../constants";
+import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import type {
   PlatinumResult,
   PlatinumScenario,
@@ -210,11 +211,12 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
       const sourceLabel = `${PREDICTION_SOURCE_LABELS.meta_platinum} · ${scenario.name}`;
       const scenarioTitle = `Platinum ${scenario.name}`;
 
-      if (history.length >= 5) {
+      const scopedHistory = purifyHistoryForDraw(drawName, history);
+      if (scopedHistory.length >= 5) {
         try {
           return await refinalizePredictionSelection({
             drawName,
-            history,
+            history: scopedHistory,
             selection: scenario.numbers,
             weights: globalWeights,
             config: engineConfig,
@@ -559,12 +561,13 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
 
     if (result) {
       const predictionObj = await buildScenarioPrediction(scenario);
+      const scopedHistory = purifyHistoryForDraw(drawName, history);
       await savePredictionToHistory(drawName, predictionObj, undefined, {
         spectral,
         fractal,
         volatility: volatility ?? undefined,
         regularity,
-      });
+      }, scopedHistory);
     }
 
     audioEngine.play("success");

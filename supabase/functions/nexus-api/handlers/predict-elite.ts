@@ -1,7 +1,19 @@
 import { z } from "zod";
 import { createClient } from 'supabase';
 import { corsHeaders } from "../../_shared/cors.ts";
-import { isOfficialDrawWithoutMachine } from "../../_shared/lotobonheur-parser.ts";
+import { resolveCanonicalDrawName } from "../../_shared/lotobonheur-parser.ts";
+import {
+  CANONICAL_GENE_KEYS,
+  DOMAIN_SIZE,
+  DRAW_PICK_SIZE,
+  FORENSIC_MODEL_VERSION,
+  SAMPLE_CYCLE_SCALE,
+  UNIFORM_EXPECTED_HITS_TOP5,
+  canonicalizeGeneWeights,
+  isDrawWithoutMachineCanonical,
+  projectScoresToCoherentMarginals,
+  reconstructDeterministicGeneScores,
+} from "../../_shared/forensic-learning-engine.ts";
 
 // --- STRUCTURES & SCHÉMAS STRICTS DE SÉCURITÉ ---
 const DrawResultSchema = z.object({
@@ -602,7 +614,8 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       });
     }
 
-    const { history, weights, drawName, symbioticContext } = validation.data;
+    const { history, weights: requestWeights, drawName: rawDrawName, symbioticContext } = validation.data;
+    const drawName = resolveCanonicalDrawName(rawDrawName) ?? rawDrawName;
 
     // --- ÉTAPE 1 : ENTREE & NETTOYAGE ---
     let cleanedHistory = history.filter(d => d && d.gagnants && d.gagnants.length === 5);
@@ -645,23 +658,52 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
 
     // Évaluation de la couverture machine & détection automatique des tirages sans machine
     const drawsWithMachine = cleanedHistory.filter(d => parseMachineWinners(d.machine).length > 0).length;
-    const hasMachine = !isOfficialDrawWithoutMachine(drawName) && drawsWithMachine > 0;
+    const hasMachine = !isDrawWithoutMachineCanonical(drawName) && drawsWithMachine > 0;
     const machineCoverage = hasMachine ? (drawsWithMachine / cleanedHistory.length) : 0;
 
-    // --- BASE DE DONNÉES / FEEDBACK COGNITIF ---
-    const supabaseUrl = Deno.env.get('SUPABASE_URL');
-    const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') || Deno.env.get('SUPABASE_ANON_KEY');
-    let perfStats = null;
+    // --- BASE DE DONNÉES / FEEDBACK COGNITIF & POIDS CANONIQUES ---
+    const readEnv = (key: string): string | undefined => {
+      const denoRuntime = (globalThis as { Deno?: { env?: { get?: (k: string) => string | undefined } } }).Deno;
+      return typeof denoRuntime?.env?.get === 'function' ? denoRuntime.env.get(key) : undefined;
+    };
+    const supabaseUrl = readEnv('SUPABASE_URL');
+    const supabaseKey = readEnv('SUPABASE_SERVICE_ROLE_KEY') || readEnv('SUPABASE_ANON_KEY');
+    let perfStats: Record<string, { hits: number; count: number }> | null = null;
+    let storedDbWeights: Record<string, unknown> | null = null;
     if (supabaseUrl && supabaseKey) {
       try {
         const supabase = createClient(supabaseUrl, supabaseKey);
-        perfStats = await getPerformanceMemoryByRegime(supabase, drawName);
+        const [perfRes, weightConfigRes] = await Promise.all([
+          getPerformanceMemoryByRegime(supabase, drawName),
+          supabase
+            .from('model_weights_config')
+            .select('weights')
+            .eq('draw_name', drawName)
+            .maybeSingle(),
+        ]);
+        perfStats = perfRes;
+        if (!weightConfigRes.error && weightConfigRes.data?.weights) {
+          storedDbWeights = weightConfigRes.data.weights as Record<string, unknown>;
+        }
       } catch (err) {
-        console.warn("[EDGE] Échec d'accès à la table de performance, continuation en mode autonome:", err);
+        console.warn("[EDGE] Échec d'accès à la table de performance/poids, continuation en mode autonome:", err);
       }
     }
 
-    // --- ÉTAPE 3 : SCORING ENGINE ---
+    const historyForGenes = cleanedHistory.map((d) => ({
+      gagnants: d.gagnants,
+      machine: hasMachine ? parseMachineWinners(d.machine) : [],
+    }));
+    const rawWeightsSource =
+      requestWeights && Object.keys(requestWeights).length > 0
+        ? requestWeights
+        : storedDbWeights;
+    const canonicalWeights = canonicalizeGeneWeights(rawWeightsSource, {
+      drawName,
+      history: historyForGenes,
+    });
+
+    // --- ÉTAPE 3 : SCORING ENGINE (8 SIGNAUX THERMO-ADAPTATIFS + 25 GÈNES CANONIQUES) ---
     const rawSignals = extractSignals(cleanedHistory, adaptiveHalfLife, lookBack, timeDecay, hasMachine);
     const normalizedSignals = normalizeSignals(rawSignals);
     if (!hasMachine) {
@@ -670,71 +712,81 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       }
     }
 
-    // Pondérations initiales adaptées
-    const baseW = 1.0;
-    const rawW_repeat = baseW * (1.0 + (weights?.temporal || 0.0));
-    const rawW_machine = hasMachine ? baseW * (machineCoverage > 0.5 ? 1.2 : 0.8) : 0.0;
-    const rawW_neighbor = baseW;
-    const rawW_mirror = baseW;
-    const rawW_markov = baseW + (weights?.markov || 0.0);
-    const rawW_trend = baseW + (((weights?.gap || 0.0) + (weights?.frequency || 0.0)) / 2.0);
-    const rawW_seasonal = baseW + (weights?.temporal || 0.0);
-    const rawW_structuralCoherence = baseW + (weights?.derived_neighbor || 0.0);
+    const canonicalGeneScores = reconstructDeterministicGeneScores(historyForGenes, [...CANONICAL_GENE_KEYS]);
+    if (!hasMachine && canonicalGeneScores.machine_transfer) {
+      canonicalGeneScores.machine_transfer.fill(0);
+    }
 
-    // Modulation selon le régime détecté
+    const canonical25Ensemble: Record<number, number> = {};
+    for (let num = 1; num <= DOMAIN_SIZE; num++) {
+      let s = 0;
+      for (const gKey of CANONICAL_GENE_KEYS) {
+        const wGene = canonicalWeights[gKey] ?? 0;
+        if (wGene > 0) {
+          s += wGene * Number(canonicalGeneScores[gKey]?.[num - 1] ?? 0);
+        }
+      }
+      canonical25Ensemble[num] = s;
+    }
+
+    // Pondérations familiales dérivées continûment des 25 poids canoniques (zéro constantes arbitraires)
+    const cw = (k: string) => Number(canonicalWeights[k] ?? 0);
+    const rawW_repeat = (1.0 / 8.0) + cw('frequency') + cw('momentum');
+    const rawW_machine = hasMachine ? ((1.0 / 8.0) * (0.5 + machineCoverage) + cw('machine_transfer')) : 0.0;
+    const rawW_neighbor = (1.0 / 8.0) + cw('spatial') + cw('derived_neighbor') + cw('gap_band_sequence');
+    const rawW_mirror = (1.0 / 8.0) + cw('shadow') + cw('affinity') + cw('jaccard');
+    const rawW_markov = (1.0 / 8.0) + cw('markov') + cw('inter_draw_resonance') + cw('network');
+    const rawW_trend = (1.0 / 8.0) + cw('gap') + cw('gap_trend') + cw('gap_cadence') + cw('gap_pattern') + cw('gap_sequence') + cw('bayes');
+    const rawW_seasonal = (1.0 / 8.0) + cw('spectral') + cw('temporal') + cw('inter_monthly_resonance') + cw('echo_state') + cw('sequence_pattern');
+    const rawW_structuralCoherence = (1.0 / 8.0) + cw('fractal') + cw('isolation_anomaly');
+
+    // Modulation continue selon le régime thermodynamique détecté
     const cryoMod = thermoState.cryo;
     const volatileMod = thermoState.volatile;
     const chaoticMod = thermoState.chaotic;
 
-    let modW_repeat = rawW_repeat * (1.0 + 0.5 * cryoMod - 0.5 * volatileMod);
-    let modW_machine = hasMachine ? rawW_machine * (1.0 - 0.4 * cryoMod) : 0.0;
-    let modW_neighbor = rawW_neighbor * (1.0 - 0.4 * cryoMod + 0.5 * volatileMod);
-    let modW_mirror = rawW_mirror * (1.0 + 0.4 * volatileMod);
-    let modW_markov = rawW_markov * (1.0 + 0.4 * cryoMod);
-    let modW_trend = rawW_trend * (1.0 + 0.4 * cryoMod);
+    let modW_repeat = rawW_repeat * Math.exp(0.35 * cryoMod - 0.35 * volatileMod);
+    let modW_machine = hasMachine ? rawW_machine * Math.exp(-0.35 * cryoMod) : 0.0;
+    let modW_neighbor = rawW_neighbor * Math.exp(-0.3 * cryoMod + 0.35 * volatileMod);
+    let modW_mirror = rawW_mirror * Math.exp(0.3 * volatileMod);
+    let modW_markov = rawW_markov * Math.exp(0.3 * cryoMod);
+    let modW_trend = rawW_trend * Math.exp(0.3 * cryoMod);
     let modW_seasonal = rawW_seasonal;
-    let modW_structuralCoherence = rawW_structuralCoherence * (1.0 - 0.3 * volatileMod);
+    let modW_structuralCoherence = rawW_structuralCoherence * Math.exp(-0.25 * volatileMod);
 
-    // Harmonisation en cas de chaos
-    if (chaoticMod > 0.01) {
-      const denom = hasMachine ? 8.0 : 7.0;
-      const avgW = (modW_repeat + (hasMachine ? modW_machine : 0.0) + modW_neighbor + modW_mirror + modW_markov + modW_trend + modW_seasonal + modW_structuralCoherence) / denom;
-      modW_repeat = modW_repeat * (1.0 - chaoticMod) + avgW * chaoticMod;
-      if (hasMachine) {
-        modW_machine = modW_machine * (1.0 - chaoticMod) + avgW * chaoticMod;
-      }
-      modW_neighbor = modW_neighbor * (1.0 - chaoticMod) + avgW * chaoticMod;
-      modW_mirror = modW_mirror * (1.0 - chaoticMod) + avgW * chaoticMod;
-      modW_markov = modW_markov * (1.0 - chaoticMod) + avgW * chaoticMod;
-      modW_trend = modW_trend * (1.0 - chaoticMod) + avgW * chaoticMod;
-      modW_seasonal = modW_seasonal * (1.0 - chaoticMod) + avgW * chaoticMod;
-      modW_structuralCoherence = modW_structuralCoherence * (1.0 - chaoticMod) + avgW * chaoticMod;
+    // Harmonisation différentiable continue proportionnelle à chaoticMod ∈ [0, 1]
+    const denom = hasMachine ? 8.0 : 7.0;
+    const avgW = (modW_repeat + (hasMachine ? modW_machine : 0.0) + modW_neighbor + modW_mirror + modW_markov + modW_trend + modW_seasonal + modW_structuralCoherence) / denom;
+    modW_repeat = modW_repeat * (1.0 - chaoticMod) + avgW * chaoticMod;
+    if (hasMachine) {
+      modW_machine = modW_machine * (1.0 - chaoticMod) + avgW * chaoticMod;
+    }
+    modW_neighbor = modW_neighbor * (1.0 - chaoticMod) + avgW * chaoticMod;
+    modW_mirror = modW_mirror * (1.0 - chaoticMod) + avgW * chaoticMod;
+    modW_markov = modW_markov * (1.0 - chaoticMod) + avgW * chaoticMod;
+    modW_trend = modW_trend * (1.0 - chaoticMod) + avgW * chaoticMod;
+    modW_seasonal = modW_seasonal * (1.0 - chaoticMod) + avgW * chaoticMod;
+    modW_structuralCoherence = modW_structuralCoherence * (1.0 - chaoticMod) + avgW * chaoticMod;
+
+    // Intégration continue de la mémoire de performance (atténuée par tanh(count / 18))
+    if (perfStats && perfStats[regime] && perfStats[regime].count > 0) {
+      const regStat = perfStats[regime];
+      const avgHits = regStat.hits / regStat.count;
+      const memoryStrength = Math.tanh(regStat.count / SAMPLE_CYCLE_SCALE);
+      const hitDelta = Math.tanh((avgHits - UNIFORM_EXPECTED_HITS_TOP5) / Math.max(0.1, UNIFORM_EXPECTED_HITS_TOP5));
+      const trendGain = Math.exp(0.18 * memoryStrength * hitDelta * (thermoState.cryo + thermoState.stable));
+      const structGain = Math.exp(0.18 * memoryStrength * hitDelta * (thermoState.volatile + thermoState.chaotic));
+      modW_trend *= trendGain;
+      modW_repeat *= trendGain;
+      modW_neighbor *= structGain;
+      modW_mirror *= structGain;
     }
 
-    // Intégration de la mémoire de performance
-    if (perfStats && perfStats[regime] && perfStats[regime].count >= 2) {
-      const avgHits = perfStats[regime].hits / perfStats[regime].count;
-      if (avgHits > 0.4) {
-        // Boost des signaux principaux de ce régime
-        if (regime === "cryo" || regime === "stable") {
-          modW_trend *= 1.15;
-          modW_repeat *= 1.15;
-        } else {
-          modW_neighbor *= 1.15;
-          modW_mirror *= 1.15;
-        }
-      } else if (avgHits < 0.2) {
-        // Amortissement de confiance dû à une dérive
-        modW_trend *= 0.85;
-        modW_repeat *= 0.85;
-      }
-    }
-
-    const sumW = modW_repeat + modW_machine + modW_neighbor + modW_mirror + modW_markov + modW_trend + modW_seasonal + modW_structuralCoherence;
+    const sumW = Math.max(1e-9, modW_repeat + modW_machine + modW_neighbor + modW_mirror + modW_markov + modW_trend + modW_seasonal + modW_structuralCoherence);
 
     const w = {
       repeatShort: modW_repeat / sumW,
-      machineTransfer: hasMachine && sumW > 0 ? modW_machine / sumW : 0.0,
+      machineTransfer: hasMachine ? modW_machine / sumW : 0.0,
       neighbor: modW_neighbor / sumW,
       mirror: modW_mirror / sumW,
       markov: modW_markov / sumW,
@@ -750,29 +802,30 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
 
     for (let num = 1; num <= 90; num++) {
       const f = normalizedSignals[num];
-      
+
       const act_inertia = (f.repeatShort + f.trend) / 2.0;
       const act_structure = (f.mirror + f.neighbor + f.structuralCoherence) / 3.0;
       const act_transition = hasMachine ? (f.markov + f.machineTransfer) / 2.0 : f.markov;
       const act_seasonal = f.seasonal;
 
       const families = [act_inertia, act_structure, act_transition, act_seasonal];
-      const activeFamiliesCount = families.filter(v => v > 0.4).length;
+      const activeFamiliesSmooth = families.reduce(
+        (acc, v) => acc + 1.0 / (1.0 + Math.exp(-6.0 * (v - 0.5))),
+        0
+      );
 
-      const hasInertiaRedundancy = Math.max(0, Math.min(f.repeatShort, f.trend) - 0.4);
-      const hasStructureRedundancy = Math.max(0, Math.min(f.mirror, f.neighbor) - 0.4) + 
-                                     Math.max(0, Math.min(f.neighbor, f.structuralCoherence) - 0.4) +
-                                     Math.max(0, Math.min(f.mirror, f.structuralCoherence) - 0.4);
-      const hasTransitionRedundancy = hasMachine ? Math.max(0, Math.min(f.markov, f.machineTransfer) - 0.4) : 0;
+      const inertiaOverlap = Math.max(0, Math.min(f.repeatShort, f.trend) - 0.5);
+      const structureOverlap =
+        (Math.max(0, Math.min(f.mirror, f.neighbor) - 0.5) +
+          Math.max(0, Math.min(f.neighbor, f.structuralCoherence) - 0.5) +
+          Math.max(0, Math.min(f.mirror, f.structuralCoherence) - 0.5)) /
+        3.0;
+      const transitionOverlap = hasMachine ? Math.max(0, Math.min(f.markov, f.machineTransfer) - 0.5) : 0;
 
-      const correlatedSignalsCount = (hasInertiaRedundancy ? 1 : 0) + 
-                                     (hasStructureRedundancy > 0.2 ? 1 : 0) + 
-                                     (hasTransitionRedundancy ? 1 : 0);
+      const overlapPenalty = Math.min(0.25, 0.25 * (inertiaOverlap + structureOverlap + transitionOverlap));
+      const diversityBonus = 0.85 + 0.15 * (activeFamiliesSmooth / 4.0);
 
-      const overlapPenalty = Math.min(0.25, correlatedSignalsCount * 0.08);
-      const diversityBonus = 0.85 + 0.15 * (activeFamiliesCount / 4.0);
-
-      const baseLinearScore =
+      const legacyFeatureScore =
         w.repeatShort * f.repeatShort +
         w.machineTransfer * f.machineTransfer +
         w.neighbor * f.neighbor +
@@ -782,6 +835,8 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
         w.seasonal * f.seasonal +
         w.structuralCoherence * f.structuralCoherence;
 
+      // Combinaison convexe continue : 50% architecture thermo-adaptative 8 axes + 50% ensemble canonique 25 gènes
+      const baseLinearScore = 0.5 * legacyFeatureScore + 0.5 * (canonical25Ensemble[num] ?? legacyFeatureScore);
       const score = baseLinearScore * (1.0 - overlapPenalty) * diversityBonus;
       weightedScores[num] = score;
       totalScoreSum += score;
@@ -791,14 +846,16 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       }
     }
 
-    // --- GARDE-FOU ANTI-SUR-REACTION AU DERNIER TIRAGE (T-1 OVERFIT PENALTY) ---
+    // --- GARDE-FOU CONTINU ANTI-SUR-REACTION AU DERNIER TIRAGE (T-1) ---
     const recentDominanceRatio = t1ScoreSum / (totalScoreSum || 1.0);
     const warnings: string[] = [];
+    const t1Sigmoid = 1.0 / (1.0 + Math.exp(-12.0 * (recentDominanceRatio - 0.45)));
+    const t1Attenuation = 1.0 - 0.35 * t1Sigmoid;
+    t1Winners.forEach((num: number) => {
+      weightedScores[num] *= t1Attenuation;
+    });
     if (recentDominanceRatio > 0.45) {
-      warnings.push("Avertissement : Forte dépendance détectée par rapport au tirage T-1. Application d'une pénalité de sur-ajustement.");
-      t1Winners.forEach((num: number) => {
-        weightedScores[num] *= 0.65; // Réduction sélective pour forcer la diversité hors T-1
-      });
+      warnings.push("Avertissement : Forte dépendance détectée par rapport au tirage T-1. Atténuation continue appliquée.");
     }
 
     // SymbioticContext boost
@@ -862,11 +919,19 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       const signalVarianceMultiplier = Math.exp(-alpha * numVariance);
       const weightedScore = weightedScores[num];
       const rawCalibrated = globalMean + signalVarianceMultiplier * (weightedScore - globalMean);
-      
+
       calibratedScores[num] = rawCalibrated * shrinkage;
     }
 
-    // --- ÉTAPE 5 : SÉLECTION DIVERSIFIÉE (CONSTRAINTS GATES) ---
+    // Projection sur le polytope des marginales cohérentes (Σ_{i=1..90} q_i = 5.0)
+    const scoreArray90 = Array.from({ length: DOMAIN_SIZE }, (_, idx) => calibratedScores[idx + 1] ?? 0);
+    const coherentMarginals = projectScoresToCoherentMarginals(scoreArray90, DRAW_PICK_SIZE);
+    const numberProbabilities: Record<number, number> = {};
+    for (let num = 1; num <= DOMAIN_SIZE; num++) {
+      numberProbabilities[num] = Number(coherentMarginals[num - 1].toFixed(6));
+    }
+
+    // --- ÉTAPE 5 : SÉLECTION DIVERSIFIÉE CONTINUE (ZÉRO PORTES BINAIRES) ---
     const selected: number[] = [];
     const familyCounts: Record<string, number> = {
       inertia: 0,
@@ -880,7 +945,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       let bestSelectionScore = -Infinity;
 
       const t1Count = selected.filter(sel => t1Winners.includes(sel)).length;
-      const neighborsCount = selected.filter(sel => 
+      const neighborsCount = selected.filter(sel =>
         selected.some(other => other !== sel && Math.abs(sel - other) === 1)
       ).length / 2;
 
@@ -889,7 +954,6 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
 
         const score = calibratedScores[num];
 
-        // Détermination continue de la famille dominante du candidat
         const f = normalizedSignals[num];
         const famInertia = (f.repeatShort + f.trend) / 2.0;
         const famStructure = (f.mirror + f.neighbor + f.structuralCoherence) / 3.0;
@@ -900,12 +964,10 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
         const maxIdx = famVals.indexOf(Math.max(...famVals));
         const dominantFamily = ["inertia", "structure", "transition", "seasonal"][maxIdx];
 
-        let familyPenalty = 1.0;
-        if (familyCounts[dominantFamily] >= 2) {
-          familyPenalty = 0.35; // Éviter la concentration excessive dans une seule famille
-        }
+        // Pénalisation gaussienne continue de sur-concentration par famille
+        const curFamCount = familyCounts[dominantFamily] || 0;
+        const familyPenalty = Math.exp(-0.25 * curFamCount * curFamCount);
 
-        // Pénalités spatiales et géométriques
         let decadePenalty = 1.0;
         let lastDigitPenalty = 1.0;
         let consecutivePenalty = 1.0;
@@ -925,7 +987,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
             lastDigitPenalty -= 0.15;
           }
           if (Math.abs(num - sel) === 1) {
-            consecutivePenalty *= (neighborsCount > 0 ? 0.2 : 0.4);
+            consecutivePenalty *= Math.exp(-0.8 - 0.6 * neighborsCount);
           }
           if (num === 91 - sel) {
             mirrorPenalty *= 0.6;
@@ -935,12 +997,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
         decadePenalty = Math.max(0.2, decadePenalty);
         lastDigitPenalty = Math.max(0.2, lastDigitPenalty);
 
-        let t1Penalty = 1.0;
-        if (t1Winners.includes(num)) {
-          if (t1Count >= 2) {
-            t1Penalty = 0.4; // Éviter la construction du ticket entièrement sur T-1
-          }
-        }
+        const t1Penalty = t1Winners.includes(num) ? Math.exp(-0.35 * t1Count) : 1.0;
 
         const totalPenalty = familyPenalty * decadePenalty * lastDigitPenalty * consecutivePenalty * mirrorPenalty * t1Penalty;
         const selectionScore = score * totalPenalty;
@@ -953,7 +1010,6 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
 
       selected.push(bestNum);
 
-      // Mettre à jour les comptes des familles dominantes
       const f = normalizedSignals[bestNum];
       const famInertia = (f.repeatShort + f.trend) / 2.0;
       const famStructure = (f.mirror + f.neighbor + f.structuralCoherence) / 3.0;
@@ -967,16 +1023,15 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
 
     selected.sort((a, b) => a - b);
 
-    // Sélection des 10 candidats complémentaires de réserve
     const candidatesList = Object.entries(calibratedScores)
       .map(e => ({ num: Number(e[0]), score: e[1] }))
       .filter(item => !selected.includes(item.num))
-      .sort((a, b) => b.score - a.score)
+      .sort((a, b) => b.score - a.score || a.num - b.num)
       .map(item => item.num);
 
     const candidates = candidatesList.slice(0, 10);
 
-    // --- CALIBRATION DE CONFIANCE (Robustesse de l'Inférence Continue) ---
+    // --- CALIBRATION DE CONFIANCE ---
     const allScoresList = Object.values(calibratedScores);
     const globalMeanScore = allScoresList.reduce((a, b) => a + b, 0) / (allScoresList.length || 1);
     const globalVar = allScoresList.reduce((sum, s) => sum + Math.pow(s - globalMeanScore, 2), 0) / (allScoresList.length || 1);
@@ -985,17 +1040,11 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
     const topScoresList = selected.map(num => calibratedScores[num] || 0);
     const topMeanScore = topScoresList.reduce((a, b) => a + b, 0) / (topScoresList.length || 1);
 
-    // Signal-to-Noise Ratio (SNR) continu
     const snrVal = (topMeanScore - globalMeanScore) / globalStd;
     const snrStability = 1.0 / (1.0 + Math.exp(-snrVal));
-
-    // Atténuation par le facteur de contradiction
     const contradictionFactor = 1.0 / (1.0 + Math.exp(contradictionPenalty));
-
     const stabilityScore = Math.max(0.1, Math.min(1.0, snrStability * contradictionFactor));
 
-    // Détermination de la tranche de confiance
-    // expected value de hits de random = 0.27. Si stabilityScore est élevé, la prédiction est structurée/élevée.
     const confidenceScore = Math.round(stabilityScore * 100);
     let confidenceBand: "faible" | "moderee" | "structuree" | "elevee" = "moderee";
     if (confidenceScore >= 80) confidenceBand = "elevee";
@@ -1003,20 +1052,30 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
     else if (confidenceScore >= 40) confidenceBand = "moderee";
     else confidenceBand = "faible";
 
-    // Élaboration de l'explication et de la description narrative structurée
     const dominantFamilies = Object.entries(familyCounts)
       .filter(e => e[1] > 0)
       .sort((a, b) => b[1] - a[1])
       .map(e => e[0]);
 
     const activeRegimeProb = Math.round(maxProb * 100);
-    const analysisMessage = `Prédiction calculée via l'architecture Deno Edge predict-elite-v2. Régime détecté : ${regime.toUpperCase()} (${activeRegimeProb}% de confiance). Cohérence structurelle optimisée avec diversification par familles : ${dominantFamilies.join(', ')}.`;
+    const analysisMessage = `Prédiction calculée via l'architecture Deno Edge predict-elite-v2 (25 gènes canoniques). Régime détecté : ${regime.toUpperCase()} (${activeRegimeProb}% de confiance). Cohérence structurelle optimisée avec diversification par familles : ${dominantFamilies.join(', ')}.`;
 
-    // Transformation du breakdown pour l'affichage UI
+    // Breakdown hybride complet 90 boules : 25 gènes canoniques [0..100] + 8 clés résumé + score
     const finalBreakdown: Record<number, Record<string, number>> = {};
     for (let num = 1; num <= 90; num++) {
       const f = normalizedSignals[num];
+      const geneEntries: Record<string, number> = {};
+      for (const gKey of CANONICAL_GENE_KEYS) {
+        if (!hasMachine && gKey === 'machine_transfer') {
+          geneEntries[gKey] = 0;
+        } else {
+          geneEntries[gKey] = Math.round(
+            clamp(0, 1, Number(canonicalGeneScores[gKey]?.[num - 1] ?? 0)) * 100
+          );
+        }
+      }
       finalBreakdown[num] = {
+        ...geneEntries,
         repeatShort: Math.round(f.repeatShort * 100),
         machineTransfer: hasMachine ? Math.round(f.machineTransfer * 100) : 0,
         neighbor: Math.round(f.neighbor * 100),
@@ -1025,14 +1084,14 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
         trend: Math.round(f.trend * 100),
         seasonal: Math.round(f.seasonal * 100),
         structuralCoherence: Math.round(f.structuralCoherence * 100),
-        score: Math.round(calibratedScores[num] * 100)
+        score: Math.round(calibratedScores[num] * 100),
       };
     }
 
-    const selectedMoments = computeEmpiricalStructuralMoments(validatedData.history);
+    const selectedMoments = computeEmpiricalStructuralMoments(cleanedHistory);
 
     const predictionResponse = {
-      drawName: validatedData.drawName,
+      drawName,
       suggestedNumbers: selected,
       candidates: candidates,
       confidenceBand,
@@ -1041,6 +1100,9 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       dominantFamilies,
       warnings,
       breakdown: finalBreakdown,
+      numberProbabilities,
+      decisionDna: canonicalWeights,
+      modelVersion: FORENSIC_MODEL_VERSION,
       engineVersion: "predict-elite-v2" as const,
       analysis: analysisMessage,
       timestamp: Date.now(),

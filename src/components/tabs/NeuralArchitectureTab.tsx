@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useMemo } from "react";
-import { useNexusStore } from "../../store/useNexusStore";
+import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
 import {
   Network,
   Activity,
@@ -14,6 +14,10 @@ import {
 import { NumberBall } from "../NumberBall";
 import { saveTicket } from "../../services/userPreferencesService";
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
+import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
+import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
+import { AlgoKey } from "../../shared/prediction.types";
+import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import type { Prediction } from "../../types";
 import { useToast } from "../ui/Toast";
 import { motion, AnimatePresence } from "framer-motion";
@@ -52,6 +56,9 @@ export const NeuralArchitectureTab: React.FC = () => {
   const correlationMatrix = useNexusStore((state) => state.correlationMatrix);
   const drawName = useNexusStore((state) => state.drawName);
   const spectral = useNexusStore((state) => state.spectral);
+  const history = useNexusStore((state) => state.history);
+  const globalWeights = useNexusStore((state) => state.globalWeights);
+  const engineConfig = useUnifiedEngineConfig();
   const { showToast } = useToast();
 
   // State
@@ -190,35 +197,67 @@ export const NeuralArchitectureTab: React.FC = () => {
       strategy: `Architecture (Source #${selectedNodeId})`,
     });
 
-    const breakdown: Record<number, Record<string, number>> = {};
-    sortedPath.forEach((num) => {
-      const node = nodes.find((n) => n.id === num);
-      breakdown[num] = {
-        spatial: node ? Math.min(100, node.centrality * 10) : 50,
-        markov: node ? node.community * 15 : 50,
-        network: node ? node.links.length * 5 : 20,
-      };
-    });
-
+    const scopedHistory = purifyHistoryForDraw(drawName, history);
     const pathCentrality =
       sortedPath.reduce((acc, num) => {
         const node = nodes.find((n) => n.id === num);
         return acc + (node ? node.centrality / maxCentrality : 0.5);
       }, 0) / sortedPath.length;
-    const computedConfidence = Math.max(
-      40,
-      Math.min(98, Math.round(50 + pathCentrality * 45)),
-    );
+    const sourceLabel = `${PREDICTION_SOURCE_LABELS.neural} · Source #${selectedNodeId}`;
 
-    const predictionObj: Prediction = {
-      suggestedNumbers: sortedPath,
-      candidates: sortedPath,
-      confidence: computedConfidence,
-      analysis: `Architecture Neural Path (Source #${selectedNodeId}, Centralité: ${(pathCentrality * 100).toFixed(1)}%)`,
-      breakdown: breakdown,
-      timestamp: Date.now(),
-    };
-    await savePredictionToHistory(drawName, predictionObj);
+    let predictionObj: Prediction | null = null;
+    if (scopedHistory.length >= 5) {
+      try {
+        predictionObj = await refinalizePredictionSelection({
+          drawName,
+          history: scopedHistory,
+          selection: sortedPath,
+          weights: globalWeights,
+          config: engineConfig,
+          sourceModule: "neural",
+          sourceLabel,
+          candidates: sortedPath,
+          analysisOverride: `Architecture Neural Path (Source #${selectedNodeId}, Centralité: ${(pathCentrality * 100).toFixed(1)}%)`,
+        });
+      } catch (err) {
+        console.warn("Re-finalisation NeuralArchitecture ignorée, repli local:", err);
+      }
+    }
+
+    let finalPrediction: Prediction;
+    if (predictionObj) {
+      finalPrediction = predictionObj;
+    } else {
+      const breakdown: Record<number, Record<string, number>> = {};
+      sortedPath.forEach((num) => {
+        const node = nodes.find((n) => n.id === num);
+        breakdown[num] = {
+          [AlgoKey.SPATIAL]: node ? Math.min(100, node.centrality * 10) : 50,
+          [AlgoKey.MARKOV]: node ? node.community * 15 : 50,
+          [AlgoKey.NETWORK_CORRELATION]: node ? node.links.length * 5 : 20,
+        };
+      });
+
+      const computedConfidence = Math.max(
+        40,
+        Math.min(98, Math.round(50 + pathCentrality * 45)),
+      );
+
+      finalPrediction = {
+        drawName,
+        suggestedNumbers: sortedPath,
+        candidates: sortedPath,
+        confidence: computedConfidence,
+        analysis: `Architecture Neural Path (Source #${selectedNodeId}, Centralité: ${(pathCentrality * 100).toFixed(1)}%)`,
+        breakdown,
+        sourceModule: "neural",
+        sourceLabel,
+        appliedInferenceConfig: { ...engineConfig },
+        timestamp: Date.now(),
+      };
+    }
+
+    await savePredictionToHistory(drawName, finalPrediction, undefined, undefined, scopedHistory);
 
     audioEngine.play("success");
     showToast("Chemin sauvegardé et autopsié.", "success");

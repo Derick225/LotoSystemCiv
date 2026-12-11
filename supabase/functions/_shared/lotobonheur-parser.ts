@@ -139,6 +139,32 @@ export const isOfficialDrawWithoutMachine = (canonicalName: string): boolean => 
   return normalizeOfficialDrawKey(canonicalName) === 'FORTUNE THURSDAY';
 };
 
+export type OfficialInterDrawNetworkId = 'hebdomadaire' | 'quotidien';
+
+export const HEBDOMADAIRE_DRAW_NAMES: readonly string[] = [
+  'Monday Special',
+  'Lucky Tuesday',
+  'Midweek',
+  'Fortune Thursday',
+  'Friday Bonanza',
+  'National',
+];
+
+export const QUOTIDIEN_DRAW_NAMES: readonly string[] = ALL_OFFICIAL_DRAW_NAMES.filter(
+  (name) => !HEBDOMADAIRE_DRAW_NAMES.includes(name)
+);
+
+const HEBDOMADAIRE_KEY_SET = new Set(HEBDOMADAIRE_DRAW_NAMES.map(normalizeOfficialDrawKey));
+
+export const getOfficialDrawNetworkId = (rawName?: string | null): OfficialInterDrawNetworkId | null => {
+  if (!rawName) return null;
+  const canonical = resolveCanonicalDrawName(rawName);
+  if (!canonical) return null;
+  return HEBDOMADAIRE_KEY_SET.has(normalizeOfficialDrawKey(canonical))
+    ? 'hebdomadaire'
+    : 'quotidien';
+};
+
 export const isValidLotoNumbers = (nums: number[]): boolean => {
   if (!Array.isArray(nums) || nums.length !== 5) return false;
   const seen = new Set<number>();

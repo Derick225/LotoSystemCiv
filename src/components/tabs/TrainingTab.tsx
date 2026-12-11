@@ -227,7 +227,7 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
     [drawName, cleanHistory]
   );
 
-  const networkId = getDrawNetworkId(drawName) ?? "hebdomadaire";
+  const networkId = getDrawNetworkId(drawName);
 
   useEffect(() => {
     abortControllerRef.current?.abort();
@@ -408,7 +408,7 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       `Évolution lancée (${optimizerType.toUpperCase()} · ${generations} gén. · ${Math.min(sampleSize, effectiveHistory.length)} tir. · prof=${engineConfig.temporalDepth})`
     );
     addLog(
-      `Isolement strict : ${drawName} (réseau ${networkId}) | Hawkes=${engineConfig.useSpatioTemporalHawkes ? "ON" : "OFF"} | Forensique=${engineConfig.isForensicOptimized ? "ON" : "OFF"}`
+      `Isolement strict : ${drawName} (réseau ${networkId ?? "isolé"}) | Hawkes=${engineConfig.useSpatioTemporalHawkes ? "ON" : "OFF"} | Forensique=${engineConfig.isForensicOptimized ? "ON" : "OFF"}`
     );
     audioEngine.play("scan");
 
@@ -853,6 +853,13 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
   };
 
   const handleRunNetworkWalkForward = async () => {
+    if (!networkId) {
+      showToast(
+        `Tirage "${drawName}" hors réseau officiel LONACI : walk-forward réseau désactivé (isolation stricte).`,
+        "info"
+      );
+      return;
+    }
     setIsRunningNetworkWf(true);
     audioEngine.play("scan");
     try {
@@ -1044,8 +1051,10 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-slate-400 tabular-nums">
               <span>
                 Réseau{" "}
-                <strong className="text-slate-200 uppercase">{networkId}</strong> (
-                {INTER_DRAW_NETWORKS[networkId].drawNames.length})
+                <strong className="text-slate-200 uppercase">
+                  {networkId ?? "ISOLÉ"}
+                </strong>{" "}
+                ({networkId ? INTER_DRAW_NETWORKS[networkId].drawNames.length : 1})
               </span>
               <span className="text-slate-700">·</span>
               <span className={cleanHistory.length >= 15 ? "text-slate-200" : "text-amber-400"}>

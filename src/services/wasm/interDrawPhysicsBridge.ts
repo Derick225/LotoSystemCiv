@@ -596,31 +596,11 @@ export function computeDifferentiable4PhenomenaFusionHpc(
 
 /**
  * Identification du Réseau Hermétique (AGENTS.md)
- * Associe chaque tirage à son réseau ('hebdomadaire' vs 'quotidien').
+ * Associe chaque tirage officiel à son réseau ('hebdomadaire' vs 'quotidien') via le registre canonique,
+ * ou 'isolated' pour tout tirage hors nomenclature (sans jamais polluer 'quotidien').
  */
-const WEEKLY_DRAWS_CANONICAL = new Set([
-  'MONDAY SPECIAL', 'MONDAY_SPECIAL',
-  'LUCKY TUESDAY', 'LUCKY_TUESDAY',
-  'MIDWEEK',
-  'FORTUNE THURSDAY', 'FORTUNE_THURSDAY',
-  'FRIDAY BONANZA', 'FRIDAY_BONANZA',
-  'NATIONAL'
-]);
-
-export function getStoreNetworkId(drawName: string): 'hebdomadaire' | 'quotidien' {
-  const canonical = getDrawNetworkId(drawName);
-  if (canonical) {
-    return canonical;
-  }
-  const normName = drawName
-    .trim()
-    .toUpperCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[\s-]+/g, '_');
-  return WEEKLY_DRAWS_CANONICAL.has(normName) || WEEKLY_DRAWS_CANONICAL.has(normName.replace(/_/g, ' '))
-    ? 'hebdomadaire'
-    : 'quotidien';
+export function getStoreNetworkId(drawName: string): 'hebdomadaire' | 'quotidien' | 'isolated' {
+  return getDrawNetworkId(drawName) ?? 'isolated';
 }
 
 /**
@@ -635,10 +615,12 @@ export function getInterDrawCacheKey(drawName: string, subKey?: string): string 
 
 /**
  * Couplage Continu d'Interconnexion Inter-Tirages (Rust Core HPC)
- * Étanchéité stricte AGENTS.md : retourne 0 entre réseaux différents (hebdomadaire vs quotidien).
+ * Étanchéité stricte AGENTS.md : retourne 0 entre réseaux différents ou tirages isolés.
  */
 export function computeInterDrawCouplingHpc(drawA: string, drawB: string): number {
-  if (getStoreNetworkId(drawA) !== getStoreNetworkId(drawB)) {
+  const netA = getStoreNetworkId(drawA);
+  const netB = getStoreNetworkId(drawB);
+  if (netA === 'isolated' || netB === 'isolated' || netA !== netB) {
     return 0;
   }
 

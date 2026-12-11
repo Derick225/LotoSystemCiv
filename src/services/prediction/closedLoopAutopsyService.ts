@@ -1,7 +1,7 @@
 import { DrawResult, AlgoWeights } from '../../types';
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
-import { drawHasMachineNumbers } from '../../constants';
+import { drawHasMachineNumbers, resolveCanonicalOfficialDrawName } from '../../constants';
 import { logger } from '../../utils/logger';
 import { extractFeatures, extractDrawNumbers } from './featureExtractor';
 import { computeAdvancedMetrics } from './predictionOrchestrator';
@@ -835,14 +835,16 @@ function buildAutopsyIdempotencyKey(
   targetDraw: DrawResult,
   isRetroactive: boolean
 ): string {
-  const normalizedDraw = drawName.trim().toUpperCase();
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName.trim();
+  const normalizedDraw = canonicalDraw.toUpperCase();
   const drawId = targetDraw.id ? String(targetDraw.id).trim() : '';
   const drawDate = String(targetDraw.date || '').trim();
   return `${normalizedDraw}::${drawId}::${drawDate}::${isRetroactive ? 'retro' : 'live'}`;
 }
 
 function getAutopsyIdempotencyStorageKey(drawName: string): string {
-  return `lotopro_autopsy_idempotency_${drawName.trim().toUpperCase()}`;
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName.trim();
+  return `lotopro_autopsy_idempotency_${canonicalDraw.toUpperCase()}`;
 }
 
 function getProcessedAutopsyEntry(
@@ -854,7 +856,11 @@ function getProcessedAutopsyEntry(
 
   if (typeof localStorage !== 'undefined') {
     try {
-      const raw = localStorage.getItem(getAutopsyIdempotencyStorageKey(drawName));
+      const primaryKey = getAutopsyIdempotencyStorageKey(drawName);
+      const legacyKey = `lotopro_autopsy_idempotency_${drawName.trim().toUpperCase()}`;
+      const raw =
+        localStorage.getItem(primaryKey) ??
+        (legacyKey !== primaryKey ? localStorage.getItem(legacyKey) : null);
       if (raw) {
         const parsed = JSON.parse(raw) as Record<string, ProcessedAutopsyEntry>;
         const found = parsed?.[idempotencyKey];

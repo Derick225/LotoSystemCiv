@@ -4,12 +4,14 @@ import { packHistory } from '../workers/zeroCopy';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { get, set } from 'idb-keyval';
 import { logger } from '../../utils/logger';
-import { drawHasMachineNumbers, getMirrorNumber, getComplement90, getDrawNetworkId, getDrawFullTimestamp, normalizeDrawName } from '../../constants';
+import { drawHasMachineNumbers, getMirrorNumber, getComplement90, getDrawNetworkId, getDrawFullTimestamp, normalizeDrawName, resolveCanonicalOfficialDrawName } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { algorithmRegistry, type AlgorithmContext } from './algorithmRegistry';
 import { calculateStatisticalBounds } from '../mathService';
 import { LCG } from '../../utils/mathUtils';
 import { deriveSeedFromHistory } from '../../utils/deterministicSeed';
+import { notifyWeightSyncHandlers } from './weightSyncBridge';
+import { globalCache } from '../cache/CacheService';
 
 export const getDefaultWeights = (): AlgoWeights => ({ ...DEFAULT_ALGO_WEIGHTS });
 
@@ -1400,11 +1402,84 @@ export const getApplicableAlgoKeys = (
   return Object.values(AlgoKey).filter(k => k !== AlgoKey.MACHINE_TRANSFER || hasMachine);
 };
 
-export const getAlgoWeights = async (drawName: string): Promise<AlgoWeights> => {
+export const resolveCanonicalWeightsDrawKey = (drawName: string): string => {
+  const trimmed = (drawName || '').trim();
+  if (!trimmed) return '';
+  return resolveCanonicalOfficialDrawName(trimmed) ?? trimmed;
+};
+
+const readLocalStoredWeightsConfig = async (
+  canonicalDraw: string,
+  rawDraw: string
+): Promise<{ weights: Partial<AlgoWeights>; updatedAt?: string } | null> => {
+  if (typeof indexedDB === 'undefined') return null;
+  try {
+    const primary = await get<{ weights: Partial<AlgoWeights>; updatedAt?: string }>(`nexus_config_${canonicalDraw}`);
+    if (primary?.weights && Object.keys(primary.weights).length > 0) {
+      return primary;
+    }
+    if (rawDraw && rawDraw !== canonicalDraw) {
+      const legacy = await get<{ weights: Partial<AlgoWeights>; updatedAt?: string }>(`nexus_config_${rawDraw}`);
+      if (legacy?.weights && Object.keys(legacy.weights).length > 0) {
+        return legacy;
+      }
+    }
+  } catch {
+    // Silenced IDB read failure
+  }
+  return null;
+};
+
+const fetchRemoteModelWeightsConfig = async (
+  canonicalDraw: string,
+  rawDraw: string
+): Promise<{ weights: Partial<AlgoWeights>; updatedAt: Date | null } | null> => {
+  if (!isSupabaseConfigured() || typeof navigator === 'undefined' || !navigator.onLine) {
+    return null;
+  }
+  try {
+    const queryNames = rawDraw && rawDraw !== canonicalDraw ? [canonicalDraw, rawDraw] : [canonicalDraw];
+    const fetchPromise =
+      queryNames.length > 1
+        ? supabase
+            .from('model_weights_config')
+            .select('draw_name, weights, updated_at')
+            .in('draw_name', queryNames)
+            .order('updated_at', { ascending: false })
+            .limit(1)
+            .maybeSingle()
+        : supabase
+            .from('model_weights_config')
+            .select('draw_name, weights, updated_at')
+            .eq('draw_name', canonicalDraw)
+            .maybeSingle();
+
+    const timeoutPromise = new Promise<{ data: any }>((resolve) => setTimeout(() => resolve({ data: null }), 2000));
+    const { data: adaptiveConfig } = await Promise.race([fetchPromise, timeoutPromise]);
+
+    if (adaptiveConfig?.weights) {
+      return {
+        weights: adaptiveConfig.weights as Partial<AlgoWeights>,
+        updatedAt: adaptiveConfig.updated_at ? new Date(adaptiveConfig.updated_at) : null,
+      };
+    }
+  } catch {
+    // Silenced network error
+  }
+  return null;
+};
+
+export const getAlgoWeights = async (
+  drawName: string,
+  options?: { forceRefresh?: boolean }
+): Promise<AlgoWeights> => {
+  const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName);
   const now = Date.now();
-  const cached = weightsCache.get(drawName);
-  const hasMachine = drawHasMachineNumbers(drawName);
-  if (cached && now - cached.timestamp < CACHE_TTL_MS) {
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const cached = weightsCache.get(canonicalDraw);
+  const hasMachine = drawHasMachineNumbers(canonicalDraw);
+
+  if (!forceRefresh && cached && now - cached.timestamp < CACHE_TTL_MS) {
     if (!hasMachine && cached.weights[AlgoKey.MACHINE_TRANSFER] !== 0) {
       cached.weights = normalizeWeights({ ...cached.weights, [AlgoKey.MACHINE_TRANSFER]: 0 });
     }
@@ -1416,16 +1491,26 @@ export const getAlgoWeights = async (drawName: string): Promise<AlgoWeights> => 
   let localUpdatedAt: Date | null = null;
 
   // 1. Lire les poids locaux depuis IndexedDB (Source de Vérité Locale)
-  if (typeof indexedDB !== 'undefined') {
-    try {
-      const parsed = await get<{ weights: Partial<AlgoWeights>; updatedAt?: string }>(`nexus_config_${drawName}`);
-      if (parsed?.weights && Object.keys(parsed.weights).length > 0) {
-        localWeights = parsed.weights as Partial<AlgoWeights>;
-        if (parsed.updatedAt) {
-          localUpdatedAt = new Date(parsed.updatedAt);
-        }
-      }
-    } catch (e) { /* Silenced */ }
+  const localStored = await readLocalStoredWeightsConfig(canonicalDraw, drawName);
+  if (localStored) {
+    localWeights = localStored.weights;
+    if (localStored.updatedAt) {
+      localUpdatedAt = new Date(localStored.updatedAt);
+    }
+  }
+
+  // Si forceRefresh est demandé, interroger Supabase avant d'utiliser un cache local potentiellement obsolète
+  if (forceRefresh && !pendingWeightsRemoteTimers.has(canonicalDraw)) {
+    const remote = await fetchRemoteModelWeightsConfig(canonicalDraw, drawName);
+    if (remote?.weights) {
+      const freshWeights = sanitizeWeightsForDraw(canonicalDraw, remote.weights);
+      const remoteTs = remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString();
+      try {
+        await set(`nexus_config_${canonicalDraw}`, { weights: freshWeights, updatedAt: remoteTs });
+      } catch { /* Silenced */ }
+      weightsCache.set(canonicalDraw, { weights: freshWeights, timestamp: Date.now() });
+      return freshWeights;
+    }
   }
 
   // Si on a des poids locaux, on les renvoie instantanément (SWR) et on revalide en arrière-plan
@@ -1435,58 +1520,51 @@ export const getAlgoWeights = async (drawName: string): Promise<AlgoWeights> => 
       localMergedInput[AlgoKey.MACHINE_TRANSFER] = 0;
     }
     const localMergedWeights = normalizeWeights(localMergedInput);
-    weightsCache.set(drawName, { weights: localMergedWeights, timestamp: now });
+    weightsCache.set(canonicalDraw, { weights: localMergedWeights, timestamp: now });
 
     // Revalidation asynchrone en arrière-plan pour ne pas bloquer le thread principal ni les transitions d'UI
-    if (typeof window !== 'undefined' && isSupabaseConfigured() && navigator.onLine) {
+    if (
+      typeof window !== 'undefined' &&
+      isSupabaseConfigured() &&
+      navigator.onLine &&
+      !pendingWeightsRemoteTimers.has(canonicalDraw)
+    ) {
       (async () => {
         try {
-          let remoteWeights: Partial<AlgoWeights> | null = null;
-          let remoteUpdatedAt: Date | null = null;
+          const remote = await fetchRemoteModelWeightsConfig(canonicalDraw, drawName);
+          if (!remote?.weights) return;
 
-          const fetchPromise = supabase
-            .from('model_weights_config')
-            .select('weights, updated_at')
-            .eq('draw_name', drawName)
-            .maybeSingle();
+          const freshWeights = sanitizeWeightsForDraw(canonicalDraw, remote.weights);
+          const remoteIsNewer = Boolean(
+            remote.updatedAt &&
+            (!localUpdatedAt || remote.updatedAt.getTime() > localUpdatedAt.getTime() + 1000)
+          );
+          const divergesAndRemoteValid =
+            !remote.updatedAt && !areWeightsEquivalent(localMergedWeights, freshWeights);
 
-          const timeoutPromise = new Promise<{ data: any }>((resolve) => setTimeout(() => resolve({ data: null }), 2000));
-          const { data: adaptiveConfig } = await Promise.race([fetchPromise, timeoutPromise]);
+          if ((remoteIsNewer || divergesAndRemoteValid) && !pendingWeightsRemoteTimers.has(canonicalDraw)) {
+            await set(`nexus_config_${canonicalDraw}`, {
+              weights: freshWeights,
+              updatedAt: remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString(),
+            });
+            weightsCache.set(canonicalDraw, { weights: freshWeights, timestamp: Date.now() });
+            await globalCache.invalidateDrawWeightCaches(canonicalDraw).catch(() => {});
 
-          if (adaptiveConfig?.weights) {
-            remoteWeights = adaptiveConfig.weights as Partial<AlgoWeights>;
-            if (adaptiveConfig.updated_at) {
-              remoteUpdatedAt = new Date(adaptiveConfig.updated_at);
-            }
-          }
-
-          if (remoteWeights && remoteUpdatedAt && localUpdatedAt) {
-            // Si les poids distants sont strictement plus récents (+ de 5 min d'avance), on met à jour le local
-            if (remoteUpdatedAt.getTime() > localUpdatedAt.getTime() + 300000) {
-              const freshInput: AlgoWeights = { ...getDefaultWeights(), ...remoteWeights };
-              if (!hasMachine) {
-                freshInput[AlgoKey.MACHINE_TRANSFER] = 0;
-              }
-              const freshWeights = normalizeWeights(freshInput);
-              // Mettre à jour IndexedDB
-              await set(`nexus_config_${drawName}`, {
-                weights: freshWeights,
-                updatedAt: remoteUpdatedAt.toISOString()
+            if (!areWeightsEquivalent(localMergedWeights, freshWeights)) {
+              notifyWeightSyncHandlers({
+                drawName: canonicalDraw,
+                appliedWeights: freshWeights,
+                isRetroactive: false,
+                origin: 'CLOUD_REVALIDATE',
               });
-              // Mettre à jour le cache mémoire
-              weightsCache.set(drawName, { weights: freshWeights, timestamp: Date.now() });
-
-              // Notifier de manière découplée les abonnés UI/Store sans couplage circulaire
-              if (typeof window !== 'undefined') {
-                window.dispatchEvent(
-                  new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
-                    detail: { drawName, weights: freshWeights },
-                  })
-                );
-              }
+              window.dispatchEvent(
+                new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
+                  detail: { drawName: canonicalDraw, weights: freshWeights, source: 'cloud-revalidate' },
+                })
+              );
             }
           }
-        } catch (e) {
+        } catch {
           // Silenced background error
         }
       })();
@@ -1495,38 +1573,16 @@ export const getAlgoWeights = async (drawName: string): Promise<AlgoWeights> => 
     return localMergedWeights;
   }
 
-  // Si aucun poids local n'est présent (premier démarrage ou cache vidé), on fait le fetch synchrone complet avec timeout strict
-  let remoteWeights: Partial<AlgoWeights> | null = null;
-  let remoteUpdatedAt: Date | null = null;
-
-  if (isSupabaseConfigured() && typeof navigator !== 'undefined' && navigator.onLine) {
+  // Si aucun poids local n'est présent (premier démarrage ou cache vidé), fetch synchrone avec timeout strict
+  const remote = await fetchRemoteModelWeightsConfig(canonicalDraw, drawName);
+  if (remote?.weights) {
+    weights = sanitizeWeightsForDraw(canonicalDraw, remote.weights);
     try {
-      const fetchAdaptive = supabase
-        .from('model_weights_config')
-        .select('weights, updated_at')
-        .eq('draw_name', drawName)
-        .maybeSingle();
-      const timeoutPromise = new Promise<{ data: any }>((resolve) => setTimeout(() => resolve({ data: null }), 2000));
-      const { data: adaptiveConfig } = await Promise.race([fetchAdaptive, timeoutPromise]);
-
-      if (adaptiveConfig?.weights) {
-        remoteWeights = adaptiveConfig.weights as Partial<AlgoWeights>;
-        if (adaptiveConfig.updated_at) {
-          remoteUpdatedAt = new Date(adaptiveConfig.updated_at);
-        }
-      }
-    } catch (e) { /* Silenced */ }
-  }
-
-  if (remoteWeights) {
-    weights = { ...weights, ...remoteWeights };
-    // Sauvegarder localement pour les futurs chargements instantanés
-    try {
-      await set(`nexus_config_${drawName}`, {
-        weights: remoteWeights,
-        updatedAt: remoteUpdatedAt ? remoteUpdatedAt.toISOString() : new Date().toISOString()
+      await set(`nexus_config_${canonicalDraw}`, {
+        weights,
+        updatedAt: remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString(),
       });
-    } catch (e) { /* Silenced */ }
+    } catch { /* Silenced */ }
   }
 
   if (!hasMachine) {
@@ -1534,11 +1590,82 @@ export const getAlgoWeights = async (drawName: string): Promise<AlgoWeights> => 
   }
 
   const finalWeights = normalizeWeights(weights);
-  weightsCache.set(drawName, { weights: finalWeights, timestamp: now });
+  weightsCache.set(canonicalDraw, { weights: finalWeights, timestamp: now });
   return finalWeights;
 };
 
 const pendingWeightsRemoteTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * Applique un snapshot de poids reçu en Realtime depuis `public.model_weights_config`
+ * dans la mémoire, IndexedDB, les caches dépendants et le store Zustand SANS déclencher
+ * de ré-écriture Supabase (zéro boucle d'écho).
+ */
+export const applyRemoteModelWeightsSnapshot = async (
+  drawName: string,
+  rawWeights: Partial<AlgoWeights> | Record<string, unknown>,
+  updatedAt?: string
+): Promise<AlgoWeights | null> => {
+  const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName);
+  if (!canonicalDraw || !rawWeights || typeof rawWeights !== 'object') {
+    return null;
+  }
+
+  // Ne pas écraser une écriture locale en attente de flush si le snapshot distant est plus ancien
+  if (pendingWeightsRemoteTimers.has(canonicalDraw)) {
+    return null;
+  }
+
+  const sanitized = sanitizeWeightsForDraw(canonicalDraw, rawWeights as Partial<AlgoWeights>);
+  const prevCached = weightsCache.get(canonicalDraw)?.weights;
+  const localStored = await readLocalStoredWeightsConfig(canonicalDraw, drawName);
+
+  if (localStored?.updatedAt && updatedAt) {
+    const localMs = new Date(localStored.updatedAt).getTime();
+    const remoteMs = new Date(updatedAt).getTime();
+    if (Number.isFinite(localMs) && Number.isFinite(remoteMs) && remoteMs < localMs) {
+      return null;
+    }
+  }
+
+  const tsIso = updatedAt || new Date().toISOString();
+  weightsCache.set(canonicalDraw, { weights: sanitized, timestamp: Date.now() });
+
+  try {
+    if (typeof indexedDB !== 'undefined') {
+      await set(`nexus_config_${canonicalDraw}`, {
+        weights: sanitized,
+        updatedAt: tsIso,
+      });
+    }
+  } catch {
+    // Silenced IDB error
+  }
+
+  const prevCompare = prevCached ?? (localStored?.weights ? sanitizeWeightsForDraw(canonicalDraw, localStored.weights) : null);
+  if (prevCompare && areWeightsEquivalent(prevCompare, sanitized)) {
+    return null;
+  }
+
+  await globalCache.invalidateDrawWeightCaches(canonicalDraw).catch(() => {});
+
+  notifyWeightSyncHandlers({
+    drawName: canonicalDraw,
+    appliedWeights: sanitized,
+    isRetroactive: false,
+    origin: 'REALTIME_SYNC',
+  });
+
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
+        detail: { drawName: canonicalDraw, weights: sanitized, source: 'realtime' },
+      })
+    );
+  }
+
+  return sanitized;
+};
 
 /**
  * Sanitise et normalise canoniquement les poids d'un tirage :
@@ -1587,7 +1714,8 @@ export const saveAlgoWeights = async (
   weights: AlgoWeights,
   options?: { skipEvent?: boolean }
 ): Promise<AlgoWeights> => {
-  const hasMachine = drawHasMachineNumbers(drawName);
+  const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName);
+  const hasMachine = drawHasMachineNumbers(canonicalDraw);
   const weightsToSave = { ...getDefaultWeights(), ...weights };
   RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
     weightsToSave[rk] = 0;
@@ -1597,18 +1725,18 @@ export const saveAlgoWeights = async (
   }
   const normalized = normalizeWeights(weightsToSave);
   // Update memory cache immediately
-  weightsCache.set(drawName, { weights: normalized, timestamp: Date.now() });
+  weightsCache.set(canonicalDraw, { weights: normalized, timestamp: Date.now() });
 
   try {
     if (typeof window !== 'undefined') {
       const payload = { weights: normalized, updatedAt: new Date().toISOString() };
-      await set(`nexus_config_${drawName}`, payload);
+      await set(`nexus_config_${canonicalDraw}`, payload);
 
       if (!options?.skipEvent) {
         // Diffuse l'événement pour notifier tous les composants, le store et les onglets en temps réel
         window.dispatchEvent(
           new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
-            detail: { drawName, weights: normalized },
+            detail: { drawName: canonicalDraw, weights: normalized },
           })
         );
       }
@@ -1616,16 +1744,16 @@ export const saveAlgoWeights = async (
     // Debounce de 2.5 secondes sur l'écriture Supabase (table unique model_weights_config)
     // Réservé strictement aux comptes administrateurs vérifiés (B.6 : éviter les conflits d'écrivains et les erreurs RLS)
     if (isSupabaseConfigured()) {
-      const existingTimer = pendingWeightsRemoteTimers.get(drawName);
+      const existingTimer = pendingWeightsRemoteTimers.get(canonicalDraw);
       if (existingTimer) clearTimeout(existingTimer);
       const timer = setTimeout(async () => {
-        pendingWeightsRemoteTimers.delete(drawName);
+        pendingWeightsRemoteTimers.delete(canonicalDraw);
         try {
           const { data: authData } = await supabase.auth.getUser();
           const role = (authData?.user?.app_metadata as Record<string, unknown> | undefined)?.role;
           if (role !== 'admin') {
             logger.debug(
-              { drawName },
+              { drawName: canonicalDraw },
               '[weightsManager] Synchronisation distante model_weights_config ignorée (utilisateur non admin : poids conservés en local).'
             );
             return;
@@ -1633,16 +1761,16 @@ export const saveAlgoWeights = async (
 
           const { error } = await supabase
             .from('model_weights_config')
-            .upsert({ draw_name: drawName, weights: normalized, updated_at: new Date().toISOString() });
+            .upsert({ draw_name: canonicalDraw, weights: normalized, updated_at: new Date().toISOString() });
           if (error) {
-            logger.warn({ drawName, code: error.code, message: error.message },
+            logger.warn({ drawName: canonicalDraw, code: error.code, message: error.message },
               '[weightsManager] Poids non synchronisés vers Supabase (conservés en local)');
           }
         } catch (err) {
-          logger.warn({ drawName, err }, '[weightsManager] Échec réseau de la synchronisation des poids');
+          logger.warn({ drawName: canonicalDraw, err }, '[weightsManager] Échec réseau de la synchronisation des poids');
         }
       }, 2500);
-      pendingWeightsRemoteTimers.set(drawName, timer);
+      pendingWeightsRemoteTimers.set(canonicalDraw, timer);
     }
   } catch (e) { /* Silenced */ }
   return normalized;

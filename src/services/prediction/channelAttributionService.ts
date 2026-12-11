@@ -95,10 +95,19 @@ const FLOAT_GUARD = 1e-12;
  * Lit de façon sûre le score d'une boule `n` (1..90) qu'un vecteur soit 1-based (len >= 91)
  * ou 0-based (len === 90). Évite le décalage d'index silencieux `scores[n]`.
  */
-export const readBallScore = (scores: ArrayLike<number> | undefined, ball: number): number => {
+export const readBallScore = (
+  scores: ArrayLike<number> | Record<number, number> | undefined,
+  ball: number
+): number => {
   if (!scores || ball < 1 || ball > TOTAL_NUMBERS) return 0;
-  const idx = scores.length >= TOTAL_NUMBERS + 1 ? ball : ball - 1;
-  const val = scores[idx];
+  const len =
+    typeof (scores as ArrayLike<number>).length === 'number'
+      ? (scores as ArrayLike<number>).length
+      : TOTAL_NUMBERS in (scores as Record<number, number>)
+        ? TOTAL_NUMBERS + 1
+        : Object.keys(scores).length;
+  const idx = len >= TOTAL_NUMBERS + 1 ? ball : ball - 1;
+  const val = (scores as ArrayLike<number>)[idx];
   return typeof val === 'number' && Number.isFinite(val) ? val : 0;
 };
 /**

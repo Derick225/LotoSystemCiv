@@ -8,12 +8,11 @@ export const authService = {
    */
   login: async (email: string, password: string) => {
     if (!isSupabaseConfigured()) {
-        const role = email === 'dieudonnekeric@gmail.com' || email === 'admin@admin.com' ? 'admin' : 'user';
         const mockUser = {
             id: "local-mock-user-id",
             email,
-            app_metadata: { role },
-            user_metadata: { role }
+            app_metadata: { role: 'user' },
+            user_metadata: { role: 'user' }
         };
         const mockSession = {
             access_token: "mock-access-token",
@@ -37,12 +36,11 @@ export const authService = {
    */
   signUp: async (email: string, password: string) => {
     if (!isSupabaseConfigured()) {
-        const role = email === 'dieudonnekeric@gmail.com' || email === 'admin@admin.com' ? 'admin' : 'user';
         const mockUser = {
             id: "local-mock-user-id",
             email,
-            app_metadata: { role },
-            user_metadata: { role }
+            app_metadata: { role: 'user' },
+            user_metadata: { role: 'user' }
         };
         const mockSession = {
             access_token: "mock-access-token",
@@ -150,14 +148,13 @@ export const authService = {
    * Basé sur les métadonnées de l'utilisateur (app_metadata) ou user_metadata.
    */
   isAdminUser: (user: { app_metadata?: Record<string, unknown>; user_metadata?: Record<string, unknown>; email?: string } | null): boolean => {
-    if (!user) return false;
-    
-    // Vérification via rôle Supabase (app_metadata) - Méthode sécurisée recommandée
-    // Les app_metadata ne peuvent être modifiées que par un admin ou un trigger côté serveur
+    if (!user || !isSupabaseConfigured()) return false;
+
+    // Vérification stricte via rôle Supabase (app_metadata signé côté serveur)
     if (user.app_metadata?.role === 'admin') {
         return true;
     }
-    
+
     return false;
   }
 };

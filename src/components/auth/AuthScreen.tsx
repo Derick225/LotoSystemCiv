@@ -69,10 +69,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
     setLoading(true);
     audioEngine.play("click");
     try {
-      const { error } = await authService.login("dieudonnekeric@gmail.com", "offline-master-key");
+      const { error } = await authService.login("local-offline@lotopro.app", "offline-session");
       if (error) throw error;
       audioEngine.play("success");
-      showToast("Connexion réussie en mode autonome sécurisé (Admin)", "success");
+      showToast("Connexion réussie en mode autonome local", "success");
       onSuccess();
     } catch (error: unknown) {
       showToast("Erreur lors de l'accès autonome", "error");
@@ -83,8 +83,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onSuccess }) => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const effectiveEmail = email.trim() || "dieudonnekeric@gmail.com";
-    const effectivePassword = password || "offline-master";
+    const effectiveEmail = email.trim() || "local-offline@lotopro.app";
+    const effectivePassword = password || "offline-session";
 
     setLoading(true);
     audioEngine.play("click");

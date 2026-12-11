@@ -9,6 +9,7 @@ import {
 import { calculateACValue } from '../mathCore';
 import { calculateGeneticDiversityIndex } from './diversityService';
 import { normalizeWeights } from './weightsManager';
+import { resolveCanonicalOfficialDrawName } from '../../constants';
 
 // ============================================================================
 // 1. CALIBRATION EMPIRIQUE TEMPORELLE CONTINUE (ZÉRO NOMBRE MAGIQUE)
@@ -317,7 +318,10 @@ export const getDefaultRules = (): AdaptiveRules => ({
 export const getAdaptiveRules = (drawName: string): AdaptiveRules => {
   try {
     if (typeof window === 'undefined') return getDefaultRules();
-    const raw = window.localStorage.getItem(`nexus_rules_${drawName}`);
+    const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+    const raw =
+      window.localStorage.getItem(`nexus_rules_${canonicalDraw}`) ??
+      (canonicalDraw !== drawName ? window.localStorage.getItem(`nexus_rules_${drawName}`) : null);
     return raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : getDefaultRules();
   } catch { 
     return getDefaultRules(); 
@@ -327,7 +331,8 @@ export const getAdaptiveRules = (drawName: string): AdaptiveRules => {
 export const saveAdaptiveRules = (drawName: string, rules: AdaptiveRules) => {
   try {
     if (typeof window !== 'undefined') {
-      window.localStorage.setItem(`nexus_rules_${drawName}`, JSON.stringify(rules));
+      const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+      window.localStorage.setItem(`nexus_rules_${canonicalDraw}`, JSON.stringify(rules));
       window.dispatchEvent(new CustomEvent('PREFERENCES_TRIGGER_SYNC'));
     }
   } catch {}

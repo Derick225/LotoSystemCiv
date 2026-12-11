@@ -12,7 +12,7 @@ import {
   computeEmpiricalBayesProofCredibility,
 } from './weightsManager';
 import { LABELS_MAP, ALGO_CATEGORIES } from '../../hooks/useAlgorithmSync';
-import { drawHasMachineNumbers } from '../../constants';
+import { drawHasMachineNumbers, normalizeDrawName } from '../../constants';
 
 export const getAlgoCategoryName = (algoKey: AlgoKey): string => {
   const cat = ALGO_CATEGORIES.find((c) => c.keys.includes(algoKey));
@@ -47,7 +47,12 @@ export interface AlgoUnderperformanceMetric {
 const STORAGE_PREFIX = 'nexus_expert_bias_v2_';
 const BASE_WEIGHTS_STORAGE_PREFIX = 'nexus_expert_base_weights_v2_';
 
-const normalizeDrawStorageSuffix = (drawName: string): string =>
+const normalizeDrawStorageSuffix = (drawName: string): string => {
+  const norm = normalizeDrawName(drawName);
+  return (norm || (drawName || 'default').trim().toLowerCase()).replace(/\s+/g, '_');
+};
+
+const legacyDrawStorageSuffix = (drawName: string): string =>
   (drawName || 'default').trim().toLowerCase().replace(/\s+/g, '_');
 
 /**
@@ -59,8 +64,15 @@ export const loadExpertBiases = (drawName: string): Record<AlgoKey, ExpertBiasCo
   }
 
   try {
-    const key = `${STORAGE_PREFIX}${normalizeDrawStorageSuffix(drawName)}`;
-    const raw = window.localStorage.getItem(key);
+    const canonicalSuffix = normalizeDrawStorageSuffix(drawName);
+    const key = `${STORAGE_PREFIX}${canonicalSuffix}`;
+    let raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const legacySuffix = legacyDrawStorageSuffix(drawName);
+      if (legacySuffix !== canonicalSuffix) {
+        raw = window.localStorage.getItem(`${STORAGE_PREFIX}${legacySuffix}`);
+      }
+    }
     if (!raw) return {} as Record<AlgoKey, ExpertBiasConfig>;
     return JSON.parse(raw);
   } catch (err) {
@@ -96,8 +108,15 @@ export const loadExpertBaseWeights = (drawName: string): AlgoWeights | null => {
   }
 
   try {
-    const key = `${BASE_WEIGHTS_STORAGE_PREFIX}${normalizeDrawStorageSuffix(drawName)}`;
-    const raw = window.localStorage.getItem(key);
+    const canonicalSuffix = normalizeDrawStorageSuffix(drawName);
+    const key = `${BASE_WEIGHTS_STORAGE_PREFIX}${canonicalSuffix}`;
+    let raw = window.localStorage.getItem(key);
+    if (!raw) {
+      const legacySuffix = legacyDrawStorageSuffix(drawName);
+      if (legacySuffix !== canonicalSuffix) {
+        raw = window.localStorage.getItem(`${BASE_WEIGHTS_STORAGE_PREFIX}${legacySuffix}`);
+      }
+    }
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' ? normalizeWeights(parsed as AlgoWeights) : null;

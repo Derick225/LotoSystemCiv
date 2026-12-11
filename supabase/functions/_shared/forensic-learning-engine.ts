@@ -36,6 +36,137 @@ export const Z_95_ONE_SIDED = 1.644854; // Quantile normal unilatéral alpha=0.0
 export const Z_95_TWO_SIDED = 1.959964; // Quantile normal bilatéral alpha=0.05
 export const LOGIT_UNIFORM_PRIOR = Math.log(UNIFORM_MARGINAL_PROB / (1.0 - UNIFORM_MARGINAL_PROB)); // ln(5/85) ≈ -2.833213
 
+/**
+ * Registre canonique unique des 25 gènes algorithmiques (aligné 1:1 avec `AlgoKey` dans `src/shared/prediction.types.ts`).
+ * Source partagée entre le client TypeScript, l'autopsie Edge et les moteurs d'optimisation.
+ */
+export const CANONICAL_GENE_KEYS = [
+  'frequency',
+  'gap',
+  'spectral',
+  'markov',
+  'bayes',
+  'momentum',
+  'affinity',
+  'spatial',
+  'temporal',
+  'fractal',
+  'shadow',
+  'network',
+  'echo_state',
+  'gap_sequence',
+  'derived_neighbor',
+  'gap_pattern',
+  'sequence_pattern',
+  'gap_cadence',
+  'gap_trend',
+  'inter_monthly_resonance',
+  'isolation_anomaly',
+  'gap_band_sequence',
+  'machine_transfer',
+  'inter_draw_resonance',
+  'jaccard',
+] as const;
+
+export type CanonicalGeneKey = typeof CANONICAL_GENE_KEYS[number];
+
+export const LEGACY_GENE_KEY_ALIASES: Record<string, CanonicalGeneKey> = {
+  machine_bias: 'machine_transfer',
+  wavelet: 'inter_monthly_resonance',
+  gaps: 'gap',
+};
+
+const normalizeDrawKeyForMachineCheck = (drawName?: string | null): string =>
+  String(drawName || '')
+    .trim()
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/^(loto|tirage)\s+/i, '')
+    .replace(/[\s\-_/]+/g, ' ')
+    .trim();
+
+export function isDrawWithoutMachineCanonical(drawName?: string | null): boolean {
+  return normalizeDrawKeyForMachineCheck(drawName) === 'fortune thursday';
+}
+
+export function buildForcedZeroGeneKeys(options?: {
+  drawName?: string | null;
+  history?: Array<{ machine?: unknown[] | null }> | null;
+}): Set<string> {
+  const forced = new Set<string>();
+  if (options?.drawName && isDrawWithoutMachineCanonical(options.drawName)) {
+    forced.add('machine_transfer');
+    return forced;
+  }
+  if (options?.history && options.history.length > 0) {
+    const hasMachine = options.history.some(
+      (d) => Array.isArray(d.machine) && d.machine.length > 0
+    );
+    if (!hasMachine) {
+      forced.add('machine_transfer');
+    }
+  }
+  return forced;
+}
+
+export function createUniformGeneWeights(options?: {
+  drawName?: string | null;
+  history?: Array<{ machine?: unknown[] | null }> | null;
+}): Record<string, number> {
+  const forcedZeroKeys = buildForcedZeroGeneKeys(options);
+  const raw: Record<string, number> = {};
+  for (const key of CANONICAL_GENE_KEYS) {
+    raw[key] = forcedZeroKeys.has(key) ? 0 : 1.0;
+  }
+  return normalizeWeightsSimplex(raw, { forcedZeroKeys, bypassCap: true });
+}
+
+export function canonicalizeGeneWeights(
+  rawWeights?: Record<string, unknown> | null,
+  options?: {
+    drawName?: string | null;
+    history?: Array<{ machine?: unknown[] | null }> | null;
+    bypassCap?: boolean;
+  }
+): Record<string, number> {
+  const forcedZeroKeys = buildForcedZeroGeneKeys(options);
+  const activeCount = Math.max(
+    1,
+    CANONICAL_GENE_KEYS.filter((k) => !forcedZeroKeys.has(k)).length
+  );
+  const fallbackVal = 1.0 / activeCount;
+
+  const mapped: Record<string, number> = {};
+  if (rawWeights && typeof rawWeights === 'object') {
+    for (const [rawKey, rawVal] of Object.entries(rawWeights)) {
+      const val = Number(rawVal);
+      if (!Number.isFinite(val) || val < 0) continue;
+      const canonical =
+        (CANONICAL_GENE_KEYS as readonly string[]).includes(rawKey)
+          ? (rawKey as CanonicalGeneKey)
+          : LEGACY_GENE_KEY_ALIASES[rawKey];
+      if (!canonical) continue;
+      mapped[canonical] = (mapped[canonical] ?? 0) + val;
+    }
+  }
+
+  const complete: Record<string, number> = {};
+  for (const key of CANONICAL_GENE_KEYS) {
+    if (forcedZeroKeys.has(key)) {
+      complete[key] = 0;
+    } else {
+      const v = mapped[key];
+      complete[key] = typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallbackVal;
+    }
+  }
+
+  return normalizeWeightsSimplex(complete, {
+    forcedZeroKeys,
+    bypassCap: options?.bypassCap,
+  });
+}
+
 export interface CanonicalMatchSummary {
   predictedTop5: number[];
   actualUnique: number[];
@@ -1266,9 +1397,7 @@ export function reconstructDeterministicGeneScores(
   requestedKeys: string[]
 ): Record<string, number[]> {
   const T = priorDrawsNewestFirst.length;
-  const keys = requestedKeys.length > 0
-    ? requestedKeys
-    : ['frequency', 'gap', 'spectral', 'markov', 'bayes', 'momentum', 'affinity', 'spatial', 'temporal', 'fractal'];
+  const keys = requestedKeys.length > 0 ? requestedKeys : [...CANONICAL_GENE_KEYS];
 
   const out: Record<string, number[]> = {};
   for (const k of keys) {
@@ -1356,12 +1485,22 @@ export function reconstructDeterministicGeneScores(
     const mir91 = 91 - n;
     const neighborHit = lastWinners.some((lw) => Math.abs(lw - n) === 1 || lw === mir91) ? 1 : 0;
 
+    const expectedCycle = T / Math.max(1, freq[i]);
+    const gapPhaseNorm = Math.exp(-Math.abs(gap[i] - expectedCycle) / SAMPLE_CYCLE_SCALE);
+    const gapBandNorm = 0.5 * gNorm + 0.5 * gapPhaseNorm;
+
     for (const key of keys) {
       const kLower = key.toLowerCase();
       if (kLower.includes('machine')) {
         out[key][i] = hasMachine && lastMachSet.has(n) ? 1.0 : 0.0;
       } else if (kLower.includes('freq')) {
         out[key][i] = fNorm;
+      } else if (kLower === 'gap_trend') {
+        out[key][i] = 0.5 * momNorm + 0.5 * gNorm;
+      } else if (kLower === 'gap_cadence') {
+        out[key][i] = gapPhaseNorm;
+      } else if (kLower === 'gap_band_sequence') {
+        out[key][i] = gapBandNorm;
       } else if (kLower === 'gap' || kLower.includes('gap_')) {
         out[key][i] = gNorm;
       } else if (kLower.includes('spectral') || kLower.includes('monthly') || kLower.includes('wavelet')) {
