@@ -1,0 +1,806 @@
+From 4f7578e268aac586e389dec215dd90557188454f Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 11 Dec 2026 15:06:09 +0000
+Subject: [PATCH] =?UTF-8?q?fix(supabase):=20r=C3=A9concilier=20les=20migra?=
+ =?UTF-8?q?tions=20avec=20la=20base=20et=20corriger=20la=20synchro=20des?=
+ =?UTF-8?q?=20rapports=20forensic?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+---
+ src/components/tabs/ForensicHub.tsx           |   2 +-
+ src/services/forensic/cloudReportPayload.ts   |  32 ++
+ src/services/syncService.ts                   |  14 +-
+ ...9_cron_sync_secret_logs_cancellations.sql} |   0
+ ...261108094359_restrict_writes_to_admin.sql} |   0
+ ...261108160711_sync_logs_catchup_columns.sql |   3 +
+ ...2031_model_weights_config_admin_write.sql} |   0
+ ...261127000000_hardened_forensic_autopsy.sql |   8 +
+ ...0000_hardening_forensic_autopsy_atomic.sql | 445 ------------------
+ ...0000_hardening_forensic_autopsy_atomic.sql |   2 +-
+ ...reeze_ball_gene_matrix_and_fix_autopsy.sql |   2 +-
+ ..._schema_with_edge_functions_and_harden.sql |  60 +++
+ .../20261211100000_reconcile_and_harden.sql   |  58 +++
+ tests/cloudReportPayload.test.ts              |  24 +
+ 14 files changed, 193 insertions(+), 457 deletions(-)
+ create mode 100644 src/services/forensic/cloudReportPayload.ts
+ rename supabase/migrations/{20261108000000_cron_sync_secret_logs_cancellations.sql => 20261108092119_cron_sync_secret_logs_cancellations.sql} (100%)
+ rename supabase/migrations/{20261108010000_restrict_writes_to_admin.sql => 20261108094359_restrict_writes_to_admin.sql} (100%)
+ create mode 100644 supabase/migrations/20261108160711_sync_logs_catchup_columns.sql
+ rename supabase/migrations/{20261108020000_model_weights_config_admin_write.sql => 20261108162031_model_weights_config_admin_write.sql} (100%)
+ delete mode 100644 supabase/migrations/20261127000000_hardening_forensic_autopsy_atomic.sql
+ create mode 100644 supabase/migrations/20261211093935_align_schema_with_edge_functions_and_harden.sql
+ create mode 100644 supabase/migrations/20261211100000_reconcile_and_harden.sql
+ create mode 100644 tests/cloudReportPayload.test.ts
+
+diff --git a/src/components/tabs/ForensicHub.tsx b/src/components/tabs/ForensicHub.tsx
+index 7047c44..5692593 100644
+--- a/src/components/tabs/ForensicHub.tsx
++++ b/src/components/tabs/ForensicHub.tsx
+@@ -588,7 +588,7 @@ export const ForensicHub: React.FC<{
+         pred.suggestedNumbers,
+         lastDraw.gagnants,
+         pred.breakdown,
+-        `flash-${lastDraw.id || Date.now()}`,
++        crypto.randomUUID(),
+         lastDraw.id,
+         true,
+         cleanHistory,
+diff --git a/src/services/forensic/cloudReportPayload.ts b/src/services/forensic/cloudReportPayload.ts
+new file mode 100644
+index 0000000..165d119
+--- /dev/null
++++ b/src/services/forensic/cloudReportPayload.ts
+@@ -0,0 +1,32 @@
++import type { ForensicReport } from '../../types';
++
++const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
++
++/** Convertit AAAA-MM-JJ ou JJ/MM/AAAA en date ISO ; null si la date est invalide. */
++export function toIsoDate(value: string | undefined): string | null {
++  if (!value) return null;
++  const fr = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(value);
++  const iso = fr ? `${fr[3]}-${fr[2]}-${fr[1]}` : value.slice(0, 10);
++  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
++  const date = new Date(`${iso}T00:00:00Z`);
++  return !Number.isNaN(date.getTime()) && date.toISOString().startsWith(iso) ? iso : null;
++}
++
++/**
++ * Lignes acceptables par `forensic_reports`. Un rapport sans UUID ou sans date valide reste
++ * local : l'envoyer ferait rejeter tout le lot par Postgres.
++ */
++export function toCloudForensicRows(reports: ForensicReport[], userId: string) {
++  return reports.flatMap((r) => {
++    const drawDate = toIsoDate(r.date);
++    if (!r.id || !UUID_RE.test(r.id) || !drawDate) return [];
++    return [{
++      id: r.id,
++      user_id: userId,
++      prediction_id: r.predictionId && UUID_RE.test(r.predictionId) ? r.predictionId : null,
++      draw_name: r.drawName,
++      draw_date: drawDate,
++      report_data: r,
++    }];
++  });
++}
+diff --git a/src/services/syncService.ts b/src/services/syncService.ts
+index b233e84..4ec3e67 100644
+--- a/src/services/syncService.ts
++++ b/src/services/syncService.ts
+@@ -2,6 +2,7 @@
+ import { supabase } from './supabaseClient';
+ import { PredictionHistoryItem, ForensicReport, LearningSession, Prediction, PredictionFeedback } from '../types';
+ import { AppError, logError } from '../utils/AppError';
++import { logger } from '../utils/logger';
+ import { set, del } from 'idb-keyval';
+ import { getDeterministicUUID } from '../utils/mathUtils';
+ import {
+@@ -17,6 +18,7 @@ import {
+     CloudPredictionSnapshot,
+     PredictionFeedbackSchema,
+ } from './schemas/syncSchemas';
++import { toCloudForensicRows } from './forensic/cloudReportPayload';
+ 
+ const BATCH_SIZE = 50;
+ const SYNC_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes de cooldown Delta-Sync pour protéger les quotas Supabase
+@@ -385,18 +387,12 @@ export const syncForensicReports = async (localReports: ForensicReport[], force:
+         const toPush = localReports.filter(l => !cloudMetaList.some(c => c.id === l.id));
+ 
+         if (toPush.length > 0) {
+-            const payload = toPush.map(r => ({
+-                id: r.id,
+-                user_id: user.id,
+-                prediction_id: r.predictionId,
+-                draw_name: r.drawName,
+-                draw_date: r.date,
+-                report_data: r
+-            }));
++            const payload = toCloudForensicRows(toPush, user.id);
+ 
+             for (let i = 0; i < payload.length; i += BATCH_SIZE) {
+                 const batch = payload.slice(i, i + BATCH_SIZE);
+-                await supabase.from('forensic_reports').upsert(batch);
++                const { error } = await supabase.from('forensic_reports').upsert(batch);
++                if (error) logger.warn({ error: error.message }, '[Sync] Envoi des rapports forensic refusé');
+             }
+         }
+ 
+diff --git a/supabase/migrations/20261108000000_cron_sync_secret_logs_cancellations.sql b/supabase/migrations/20261108092119_cron_sync_secret_logs_cancellations.sql
+similarity index 100%
+rename from supabase/migrations/20261108000000_cron_sync_secret_logs_cancellations.sql
+rename to supabase/migrations/20261108092119_cron_sync_secret_logs_cancellations.sql
+diff --git a/supabase/migrations/20261108010000_restrict_writes_to_admin.sql b/supabase/migrations/20261108094359_restrict_writes_to_admin.sql
+similarity index 100%
+rename from supabase/migrations/20261108010000_restrict_writes_to_admin.sql
+rename to supabase/migrations/20261108094359_restrict_writes_to_admin.sql
+diff --git a/supabase/migrations/20261108160711_sync_logs_catchup_columns.sql b/supabase/migrations/20261108160711_sync_logs_catchup_columns.sql
+new file mode 100644
+index 0000000..02a4d4e
+--- /dev/null
++++ b/supabase/migrations/20261108160711_sync_logs_catchup_columns.sql
+@@ -0,0 +1,3 @@
++alter table public.sync_logs
++  add column if not exists autopsies_caught_up integer not null default 0,
++  add column if not exists snapshots_cancelled integer not null default 0;
+diff --git a/supabase/migrations/20261108020000_model_weights_config_admin_write.sql b/supabase/migrations/20261108162031_model_weights_config_admin_write.sql
+similarity index 100%
+rename from supabase/migrations/20261108020000_model_weights_config_admin_write.sql
+rename to supabase/migrations/20261108162031_model_weights_config_admin_write.sql
+diff --git a/supabase/migrations/20261127000000_hardened_forensic_autopsy.sql b/supabase/migrations/20261127000000_hardened_forensic_autopsy.sql
+index a4c52f4..e082da8 100644
+--- a/supabase/migrations/20261127000000_hardened_forensic_autopsy.sql
++++ b/supabase/migrations/20261127000000_hardened_forensic_autopsy.sql
+@@ -1,3 +1,11 @@
++-- Une vue temporaire a occupé ce nom en production : la retirer avant de créer la table
++DO $$
++BEGIN
++  IF EXISTS (SELECT 1 FROM pg_class WHERE oid = to_regclass('public.global_learning_draw_log') AND relkind = 'v') THEN
++    DROP VIEW public.global_learning_draw_log;
++  END IF;
++END $$;
++
+ -- ==============================================================================
+ -- MIGRATION: HARDENED FORENSIC AUTOPSY, PER-DRAW LOCKED LEARNING & RLS FIXES
+ -- Date: 2026-11-27
+diff --git a/supabase/migrations/20261127000000_hardening_forensic_autopsy_atomic.sql b/supabase/migrations/20261127000000_hardening_forensic_autopsy_atomic.sql
+deleted file mode 100644
+index 027b06c..0000000
+--- a/supabase/migrations/20261127000000_hardening_forensic_autopsy_atomic.sql
++++ /dev/null
+@@ -1,445 +0,0 @@
+--- ==============================================================================
+--- MIGRATION: HARDENING FORENSIC AUTOPSY ATOMICITY, VERSIONING & ANTI-POISONING
+--- Version: v12.2-hardened-cf
+--- Date: 2026-11-27
+--- ==============================================================================
+--- Corrige A.1, A.2, A.3, A.6, A.13 :
+--- 1. Verrou pessimiste + versioning optimiste (`weight_version`) sur `model_weights_config`.
+--- 2. Journal `global_learning_draw_log` avec unicité `(draw_result_id, model_version)`
+---    garantissant au maximum 1 mise à jour globale des poids par tirage réel.
+--- 3. Contrôle de cohérence SQL `prediction_snapshots` <-> `draw_results` (nom, date, temporalité).
+--- 4. Ciblage strict de `public.predictions.feedback` borné à la date du tirage (`timestamp <= draw_date + 1 day`).
+-
+--- 1. Extensions de colonnes sur model_weights_config & post_mortem_reviews
+-ALTER TABLE IF EXISTS public.model_weights_config
+-  ADD COLUMN IF NOT EXISTS weight_version BIGINT NOT NULL DEFAULT 1,
+-  ADD COLUMN IF NOT EXISTS last_learned_draw_result_id UUID REFERENCES public.draw_results(id) ON DELETE SET NULL;
+-
+-ALTER TABLE IF EXISTS public.post_mortem_reviews
+-  ADD COLUMN IF NOT EXISTS is_global_learning_applied BOOLEAN NOT NULL DEFAULT FALSE,
+-  ADD COLUMN IF NOT EXISTS gene_scores_source TEXT NOT NULL DEFAULT 'server_reconstructed',
+-  ADD COLUMN IF NOT EXISTS telemetry_gaps JSONB NOT NULL DEFAULT '[]'::jsonb;
+-
+--- Normalisation ISO non destructive pour forensic_reports.draw_date si la table existe déjà
+-ALTER TABLE IF EXISTS public.forensic_reports
+-  ADD COLUMN IF NOT EXISTS draw_date_iso DATE;
+-
+-UPDATE public.forensic_reports
+-   SET draw_date_iso = draw_date::DATE
+- WHERE draw_date_iso IS NULL
+-   AND draw_date ~ '^\d{4}-\d{2}-\d{2}$';
+-
+--- 2. Journal d'apprentissage global par tirage (anti-pseudo-réplication)
+-CREATE TABLE IF NOT EXISTS public.global_learning_draw_log (
+-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+-  draw_result_id UUID NOT NULL REFERENCES public.draw_results(id) ON DELETE CASCADE,
+-  draw_name TEXT NOT NULL,
+-  draw_date DATE NOT NULL,
+-  model_version TEXT NOT NULL,
+-  snapshot_id UUID REFERENCES public.prediction_snapshots(id) ON DELETE SET NULL,
+-  applied_weight_version BIGINT NOT NULL DEFAULT 1,
+-  created_at TIMESTAMPTZ DEFAULT NOW(),
+-  CONSTRAINT unique_global_learning_per_draw_version UNIQUE (draw_result_id, model_version)
+-);
+-
+-CREATE INDEX IF NOT EXISTS idx_global_learning_draw_name_date
+-  ON public.global_learning_draw_log (draw_name, draw_date DESC);
+-
+-ALTER TABLE public.global_learning_draw_log ENABLE ROW LEVEL SECURITY;
+-
+--- 3. Remplacement sécurisé de la RPC atomique avec signature étendue
+-DROP FUNCTION IF EXISTS public.apply_forensic_autopsy_atomic(
+-  UUID, UUID, TEXT, UUID, TEXT, DATE, INTEGER, INTEGER, NUMERIC, NUMERIC,
+-  NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC,
+-  BOOLEAN, NUMERIC, NUMERIC, NUMERIC, INTEGER, NUMERIC, JSONB, JSONB, JSONB,
+-  TEXT, TEXT, JSONB, INTEGER[], JSONB, JSONB, NUMERIC, NUMERIC, NUMERIC, INTEGER[]
+-);
+-
+-CREATE OR REPLACE FUNCTION public.apply_forensic_autopsy_atomic(
+-  p_snapshot_id UUID,
+-  p_draw_result_id UUID,
+-  p_model_version TEXT,
+-  p_user_id UUID,
+-  p_draw_name TEXT,
+-  p_draw_date DATE,
+-  p_exact_hits INTEGER,
+-  p_near_miss_count INTEGER,
+-  p_brier_score NUMERIC,
+-  p_log_loss NUMERIC,
+-  p_calibration_ece NUMERIC,
+-  p_brier_skill_uniform NUMERIC,
+-  p_brier_skill_historical NUMERIC,
+-  p_uniform_brier NUMERIC,
+-  p_uniform_log_loss NUMERIC,
+-  p_historical_brier NUMERIC,
+-  p_historical_log_loss NUMERIC,
+-  p_sliding_window_yield NUMERIC,
+-  p_prudence_mode BOOLEAN,
+-  p_delta_slope NUMERIC,
+-  p_delta_intercept NUMERIC,
+-  p_entropy_dampener NUMERIC,
+-  p_sample_size INTEGER,
+-  p_uncertainty_se NUMERIC,
+-  p_weight_deltas JSONB,
+-  p_counterfactual_analysis JSONB,
+-  p_learning_audit JSONB,
+-  p_ai_forensic_critique TEXT,
+-  p_ai_model_used TEXT,
+-  p_final_report JSONB,
+-  p_actual_numbers INTEGER[],
+-  p_near_misses_details JSONB,
+-  p_updated_weights JSONB,
+-  p_sigmoid_slope NUMERIC,
+-  p_sigmoid_intercept NUMERIC,
+-  p_boosting_multiplier NUMERIC,
+-  p_predicted_numbers INTEGER[],
+-  p_apply_global_learning BOOLEAN DEFAULT FALSE,
+-  p_expected_weight_version BIGINT DEFAULT NULL,
+-  p_gene_scores_source TEXT DEFAULT 'server_reconstructed',
+-  p_telemetry_gaps JSONB DEFAULT '[]'::jsonb
+-)
+-RETURNS JSONB
+-LANGUAGE plpgsql
+-SECURITY DEFINER
+-SET search_path = public
+-AS $$
+-DECLARE
+-  v_existing_report JSONB;
+-  v_snap_draw_name TEXT;
+-  v_snap_target_date DATE;
+-  v_snap_created_at TIMESTAMPTZ;
+-  v_result_draw_name TEXT;
+-  v_result_date DATE;
+-  v_autopsy_key TEXT;
+-  v_current_weight_version BIGINT;
+-  v_new_weight_version BIGINT;
+-  v_global_learning_executed BOOLEAN := FALSE;
+-BEGIN
+-  v_autopsy_key := p_snapshot_id::TEXT || ':' || p_draw_result_id::TEXT || ':' || p_model_version;
+-
+-  -- A.6 : Verrou pessimiste sur le snapshot
+-  SELECT autopsy_report, draw_name, target_date, created_at
+-    INTO v_existing_report, v_snap_draw_name, v_snap_target_date, v_snap_created_at
+-    FROM public.prediction_snapshots
+-   WHERE id = p_snapshot_id
+-     FOR UPDATE;
+-
+-  IF NOT FOUND THEN
+-    RAISE EXCEPTION 'Snapshot % introuvable', p_snapshot_id;
+-  END IF;
+-
+-  -- A.1 : Vérification stricte côté SQL entre snapshot et tirage réel
+-  SELECT draw_name, date
+-    INTO v_result_draw_name, v_result_date
+-    FROM public.draw_results
+-   WHERE id = p_draw_result_id;
+-
+-  IF NOT FOUND THEN
+-    RAISE EXCEPTION 'Draw result % introuvable', p_draw_result_id;
+-  END IF;
+-
+-  IF LOWER(TRIM(COALESCE(v_snap_draw_name, ''))) <> LOWER(TRIM(COALESCE(v_result_draw_name, ''))) THEN
+-    RAISE EXCEPTION 'Incohérence nom de tirage : snapshot(%) <> draw_result(%)', v_snap_draw_name, v_result_draw_name;
+-  END IF;
+-
+-  IF v_snap_target_date IS NOT NULL AND v_snap_target_date <> v_result_date THEN
+-    RAISE EXCEPTION 'Incohérence date cible : snapshot(%) <> draw_result(%)', v_snap_target_date, v_result_date;
+-  END IF;
+-
+-  IF v_snap_created_at IS NOT NULL AND v_snap_created_at > (v_result_date::TIMESTAMPTZ + INTERVAL '1 day') THEN
+-    RAISE EXCEPTION 'Violation causale : snapshot créé après le tirage (% > %)', v_snap_created_at, v_result_date;
+-  END IF;
+-
+-  -- Vérification d'idempotence stricte par (snapshot_id, draw_result_id, model_version)
+-  IF EXISTS (
+-    SELECT 1
+-      FROM public.post_mortem_reviews
+-     WHERE snapshot_id = p_snapshot_id
+-       AND draw_result_id = p_draw_result_id
+-       AND model_version = p_model_version
+-  ) THEN
+-    RETURN jsonb_build_object(
+-      'applied', FALSE,
+-      'idempotent_hit', TRUE,
+-      'global_learning_applied', FALSE,
+-      'autopsy_key', v_autopsy_key,
+-      'report', COALESCE(v_existing_report, p_final_report)
+-    );
+-  END IF;
+-
+-  -- A.2 & A.6 : Apprentissage global strictement verrouillé, versionné et unique par (draw_result_id, model_version)
+-  IF p_apply_global_learning IS TRUE THEN
+-    IF NOT EXISTS (
+-      SELECT 1
+-        FROM public.global_learning_draw_log
+-       WHERE draw_result_id = p_draw_result_id
+-         AND model_version = p_model_version
+-    ) THEN
+-      SELECT weight_version
+-        INTO v_current_weight_version
+-        FROM public.model_weights_config
+-       WHERE draw_name = p_draw_name
+-         FOR UPDATE;
+-
+-      IF FOUND THEN
+-        IF p_expected_weight_version IS NOT NULL AND v_current_weight_version <> p_expected_weight_version THEN
+-          RAISE EXCEPTION 'Conflit optimiste weight_version sur % : attendu %, trouvé %',
+-            p_draw_name, p_expected_weight_version, v_current_weight_version;
+-        END IF;
+-
+-        v_new_weight_version := v_current_weight_version + 1;
+-
+-        UPDATE public.model_weights_config
+-           SET weights = p_updated_weights,
+-               sigmoid_slope = p_sigmoid_slope,
+-               sigmoid_intercept = p_sigmoid_intercept,
+-               boosting_multiplier = p_boosting_multiplier,
+-               prudence_mode_active = p_prudence_mode,
+-               model_version = p_model_version,
+-               last_autopsy_key = v_autopsy_key,
+-               last_learned_draw_result_id = p_draw_result_id,
+-               sample_size = p_sample_size,
+-               last_audit = p_learning_audit,
+-               weight_version = v_new_weight_version,
+-               updated_at = NOW()
+-         WHERE draw_name = p_draw_name;
+-      ELSE
+-        v_new_weight_version := 1;
+-
+-        INSERT INTO public.model_weights_config (
+-          draw_name,
+-          weights,
+-          sigmoid_slope,
+-          sigmoid_intercept,
+-          boosting_multiplier,
+-          prudence_mode_active,
+-          model_version,
+-          last_autopsy_key,
+-          last_learned_draw_result_id,
+-          sample_size,
+-          last_audit,
+-          weight_version,
+-          updated_at
+-        ) VALUES (
+-          p_draw_name,
+-          p_updated_weights,
+-          p_sigmoid_slope,
+-          p_sigmoid_intercept,
+-          p_boosting_multiplier,
+-          p_prudence_mode,
+-          p_model_version,
+-          v_autopsy_key,
+-          p_draw_result_id,
+-          p_sample_size,
+-          p_learning_audit,
+-          v_new_weight_version,
+-          NOW()
+-        );
+-      END IF;
+-
+-      INSERT INTO public.global_learning_draw_log (
+-        draw_result_id,
+-        draw_name,
+-        draw_date,
+-        model_version,
+-        snapshot_id,
+-        applied_weight_version
+-      ) VALUES (
+-        p_draw_result_id,
+-        p_draw_name,
+-        p_draw_date,
+-        p_model_version,
+-        p_snapshot_id,
+-        v_new_weight_version
+-      );
+-
+-      v_global_learning_executed := TRUE;
+-    END IF;
+-  END IF;
+-
+-  INSERT INTO public.post_mortem_reviews (
+-    snapshot_id,
+-    draw_result_id,
+-    model_version,
+-    draw_name,
+-    draw_date,
+-    exact_hits,
+-    near_miss_count,
+-    brier_score,
+-    log_loss,
+-    calibration_ece,
+-    brier_skill_vs_uniform,
+-    brier_skill_vs_historical,
+-    sliding_window_yield,
+-    prudence_mode_triggered,
+-    calibration_delta_slope,
+-    calibration_delta_intercept,
+-    entropy_dampener_value,
+-    sample_size,
+-    uncertainty_se,
+-    weight_deltas,
+-    counterfactual_analysis,
+-    learning_audit,
+-    ai_forensic_critique,
+-    is_global_learning_applied,
+-    gene_scores_source,
+-    telemetry_gaps
+-  ) VALUES (
+-    p_snapshot_id,
+-    p_draw_result_id,
+-    p_model_version,
+-    p_draw_name,
+-    p_draw_date,
+-    LEAST(5, GREATEST(0, p_exact_hits)),
+-    p_near_miss_count,
+-    p_brier_score,
+-    p_log_loss,
+-    p_calibration_ece,
+-    p_brier_skill_uniform,
+-    p_brier_skill_historical,
+-    p_sliding_window_yield,
+-    p_prudence_mode,
+-    p_delta_slope,
+-    p_delta_intercept,
+-    p_entropy_dampener,
+-    p_sample_size,
+-    p_uncertainty_se,
+-    p_weight_deltas,
+-    p_counterfactual_analysis,
+-    p_learning_audit,
+-    p_ai_forensic_critique,
+-    v_global_learning_executed,
+-    COALESCE(p_gene_scores_source, 'server_reconstructed'),
+-    COALESCE(p_telemetry_gaps, '[]'::jsonb)
+-  )
+-  ON CONFLICT DO NOTHING;
+-
+-  INSERT INTO public.model_performance_metrics (
+-    snapshot_id,
+-    draw_result_id,
+-    draw_name,
+-    date,
+-    exact_matches,
+-    partial_matches_2_5,
+-    partial_matches_3_5,
+-    partial_matches_4_5,
+-    brier_score,
+-    log_loss,
+-    calibration_error,
+-    uniform_brier_baseline,
+-    uniform_log_loss_baseline,
+-    historical_brier_baseline,
+-    historical_log_loss_baseline,
+-    near_miss_count,
+-    sliding_window_yield,
+-    model_version,
+-    sample_size,
+-    uncertainty_se,
+-    learning_audit
+-  ) VALUES (
+-    p_snapshot_id,
+-    p_draw_result_id,
+-    p_draw_name,
+-    p_draw_date,
+-    LEAST(5, GREATEST(0, p_exact_hits)),
+-    p_exact_hits >= 2,
+-    p_exact_hits >= 3,
+-    p_exact_hits >= 4,
+-    p_brier_score,
+-    p_log_loss,
+-    p_calibration_ece,
+-    p_uniform_brier,
+-    p_uniform_log_loss,
+-    p_historical_brier,
+-    p_historical_log_loss,
+-    p_near_miss_count,
+-    p_sliding_window_yield,
+-    p_model_version,
+-    p_sample_size,
+-    p_uncertainty_se,
+-    p_learning_audit
+-  )
+-  ON CONFLICT DO NOTHING;
+-
+-  INSERT INTO public.forensic_reports (
+-    user_id,
+-    prediction_id,
+-    draw_name,
+-    draw_date,
+-    draw_date_iso,
+-    draw_result_id,
+-    model_version,
+-    report_data,
+-    ai_model_used
+-  ) VALUES (
+-    p_user_id,
+-    p_snapshot_id,
+-    p_draw_name,
+-    p_draw_date::TEXT,
+-    p_draw_date,
+-    p_draw_result_id,
+-    p_model_version,
+-    p_final_report,
+-    p_ai_model_used
+-  )
+-  ON CONFLICT DO NOTHING;
+-
+-  UPDATE public.prediction_snapshots
+-     SET status = 'COMPLETED',
+-         actual_numbers = p_actual_numbers,
+-         near_misses = p_near_misses_details,
+-         autopsy_report = p_final_report,
+-         updated_at = NOW()
+-   WHERE id = p_snapshot_id;
+-
+-  -- A.13 : Cibler uniquement les prédictions non encore scellées (ou déjà liées à ce tirage)
+-  -- créées AVANT la clôture du tirage cible
+-  IF p_user_id IS NOT NULL THEN
+-    UPDATE public.predictions
+-       SET draw_result_id = p_draw_result_id,
+-           feedback = jsonb_build_object(
+-             'matches', LEAST(5, GREATEST(0, p_exact_hits)),
+-             'nearMisses', p_near_miss_count,
+-             'autopsyId', p_snapshot_id,
+-             'drawDate', p_draw_date::TEXT,
+-             'modelVersion', p_model_version
+-           )
+-     WHERE id IN (
+-       SELECT id
+-         FROM public.predictions
+-        WHERE user_id = p_user_id
+-          AND draw_name = p_draw_name
+-          AND (draw_result_id IS NULL OR draw_result_id = p_draw_result_id)
+-          AND timestamp <= (p_draw_date::TIMESTAMPTZ + INTERVAL '1 day')
+-          AND (prediction->'suggestedNumbers') = to_jsonb(p_predicted_numbers)
+-        ORDER BY timestamp DESC
+-        LIMIT 1
+-     );
+-  END IF;
+-
+-  RETURN jsonb_build_object(
+-    'applied', TRUE,
+-    'idempotent_hit', FALSE,
+-    'global_learning_applied', v_global_learning_executed,
+-    'weight_version', v_new_weight_version,
+-    'autopsy_key', v_autopsy_key,
+-    'report', p_final_report
+-  );
+-END;
+-$$;
+-
+-REVOKE ALL ON FUNCTION public.apply_forensic_autopsy_atomic(
+-  UUID, UUID, TEXT, UUID, TEXT, DATE, INTEGER, INTEGER, NUMERIC, NUMERIC,
+-  NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC,
+-  BOOLEAN, NUMERIC, NUMERIC, NUMERIC, INTEGER, NUMERIC, JSONB, JSONB, JSONB,
+-  TEXT, TEXT, JSONB, INTEGER[], JSONB, JSONB, NUMERIC, NUMERIC, NUMERIC, INTEGER[],
+-  BOOLEAN, BIGINT, TEXT, JSONB
+-) FROM PUBLIC;
+-
+-GRANT EXECUTE ON FUNCTION public.apply_forensic_autopsy_atomic(
+-  UUID, UUID, TEXT, UUID, TEXT, DATE, INTEGER, INTEGER, NUMERIC, NUMERIC,
+-  NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC,
+-  BOOLEAN, NUMERIC, NUMERIC, NUMERIC, INTEGER, NUMERIC, JSONB, JSONB, JSONB,
+-  TEXT, TEXT, JSONB, INTEGER[], JSONB, JSONB, NUMERIC, NUMERIC, NUMERIC, INTEGER[],
+-  BOOLEAN, BIGINT, TEXT, JSONB
+-) TO service_role;
+diff --git a/supabase/migrations/20261127010000_hardening_forensic_autopsy_atomic.sql b/supabase/migrations/20261127010000_hardening_forensic_autopsy_atomic.sql
+index 027b06c..51648bc 100644
+--- a/supabase/migrations/20261127010000_hardening_forensic_autopsy_atomic.sql
++++ b/supabase/migrations/20261127010000_hardening_forensic_autopsy_atomic.sql
+@@ -27,7 +27,7 @@ ALTER TABLE IF EXISTS public.forensic_reports
+ UPDATE public.forensic_reports
+    SET draw_date_iso = draw_date::DATE
+  WHERE draw_date_iso IS NULL
+-   AND draw_date ~ '^\d{4}-\d{2}-\d{2}$';
++   AND draw_date::text ~ '^\d{4}-\d{2}-\d{2}$';
+ 
+ -- 2. Journal d'apprentissage global par tirage (anti-pseudo-réplication)
+ CREATE TABLE IF NOT EXISTS public.global_learning_draw_log (
+diff --git a/supabase/migrations/20261210000000_freeze_ball_gene_matrix_and_fix_autopsy.sql b/supabase/migrations/20261210000000_freeze_ball_gene_matrix_and_fix_autopsy.sql
+index 494953e..a9ebe2c 100644
+--- a/supabase/migrations/20261210000000_freeze_ball_gene_matrix_and_fix_autopsy.sql
++++ b/supabase/migrations/20261210000000_freeze_ball_gene_matrix_and_fix_autopsy.sql
+@@ -494,7 +494,7 @@ BEGIN
+     user_id, prediction_id, draw_name, draw_date, draw_date_iso,
+     draw_result_id, draw_result_version, model_version, report_data, ai_model_used
+   ) VALUES (
+-    p_user_id, p_snapshot_id, p_draw_name, p_draw_date::TEXT, p_draw_date,
++    p_user_id, p_snapshot_id, p_draw_name, p_draw_date, p_draw_date,
+     p_draw_result_id, v_effective_result_version, p_model_version, p_final_report, p_ai_model_used
+   ) ON CONFLICT DO NOTHING;
+ 
+diff --git a/supabase/migrations/20261211093935_align_schema_with_edge_functions_and_harden.sql b/supabase/migrations/20261211093935_align_schema_with_edge_functions_and_harden.sql
+new file mode 100644
+index 0000000..bc3b74d
+--- /dev/null
++++ b/supabase/migrations/20261211093935_align_schema_with_edge_functions_and_harden.sql
+@@ -0,0 +1,60 @@
++-- Rejouable : la vue et la RPC provisoires sont remplacées par les migrations du dépôt.
++-- Aligne la base sur les Edge Functions déployées et ferme deux failles d'accès.
++
++-- 1. Colonnes attendues par le code
++alter table public.post_mortem_reviews
++  add column if not exists is_global_learning_applied boolean not null default false,
++  add column if not exists gene_scores_source text,
++  add column if not exists telemetry_gaps jsonb,
++  add column if not exists gene_autopsy_metrics jsonb,
++  add column if not exists pre_draw_hash_verified boolean,
++  add column if not exists draw_result_version integer;
++
++alter table public.prediction_snapshots
++  add column if not exists gene_keys jsonb,
++  add column if not exists ball_gene_matrix jsonb,
++  add column if not exists ball_ensemble_scores jsonb,
++  add column if not exists ball_calibrated_probs jsonb,
++  add column if not exists pre_draw_hash text,
++  add column if not exists is_frozen boolean default false,
++  add column if not exists model_version text;
++
++-- forensic_reports.prediction_id référence predictions : un id de snapshot y viole la FK
++alter table public.forensic_reports
++  add column if not exists snapshot_id uuid references public.prediction_snapshots(id) on delete cascade;
++create unique index if not exists idx_forensic_reports_snapshot_result_version
++  on public.forensic_reports (snapshot_id, draw_result_id, model_version)
++  where snapshot_id is not null;
++
++-- 2. Cache d'analyses (compute-nexus-analytics), accès serveur uniquement
++create table if not exists public.analytics_cache (
++  draw_name text not null,
++  task text not null,
++  last_draw_id uuid not null references public.draw_results(id) on delete cascade,
++  result jsonb not null,
++  created_at timestamptz not null default now(),
++  primary key (draw_name, task, last_draw_id)
++);
++create index if not exists idx_analytics_cache_last_draw_id on public.analytics_cache (last_draw_id);
++alter table public.analytics_cache enable row level security;
++revoke all on public.analytics_cache from anon, authenticated;
++grant select, insert, update, delete on public.analytics_cache to service_role;
++
++-- 4. Le garde-fou en SECURITY DEFINER voyait current_user = 'postgres' et laissait tout passer
++alter function public.enforce_snapshot_client_guard() security invoker;
++revoke execute on function public.enforce_snapshot_client_guard() from public, anon, authenticated;
++
++-- 5. handle_new_user écrivait auth.users.app_metadata (colonne inexistante)
++create or replace function public.handle_new_user()
++returns trigger language plpgsql security definer set search_path = '' as $$
++begin
++  insert into public.user_preferences (user_id, settings)
++  values (new.id, '{"theme": "dark", "sound": true}'::jsonb);
++  insert into public.subscriptions (user_id, status, plan, start_date, expires_at)
++  values (new.id, 'trial', 'premium', now(), now() + interval '30 days');
++  return new;
++end;
++$$;
++revoke execute on function public.handle_new_user() from public, anon, authenticated;
++alter function public.is_valid_loto_numbers(integer[]) set search_path = '';
++
+diff --git a/supabase/migrations/20261211100000_reconcile_and_harden.sql b/supabase/migrations/20261211100000_reconcile_and_harden.sql
+new file mode 100644
+index 0000000..9bbf2fe
+--- /dev/null
++++ b/supabase/migrations/20261211100000_reconcile_and_harden.sql
+@@ -0,0 +1,58 @@
++-- Réconciliation après application des migrations en attente.
++
++-- RPC d'autopsie : serveur uniquement (REVOKE FROM PUBLIC ne retire pas anon/authenticated)
++do $$
++declare f regprocedure;
++begin
++  for f in select oid::regprocedure from pg_proc
++            where pronamespace = 'public'::regnamespace and proname = 'apply_forensic_autopsy_atomic'
++  loop
++    execute format('revoke execute on function %s from public, anon, authenticated', f);
++    execute format('grant execute on function %s to service_role', f);
++  end loop;
++end $$;
++
++-- Le garde-fou doit voir le rôle réel de l'appelant
++alter function public.enforce_snapshot_client_guard() security invoker;
++revoke execute on function public.enforce_snapshot_client_guard() from public, anon, authenticated;
++revoke execute on function public.enforce_snapshot_pre_draw_immutability() from public, anon, authenticated;
++alter function public.is_valid_loto_numbers(integer[]) set search_path = '';
++
++-- prediction_id reçoit aussi des identifiants de snapshots
++alter table public.forensic_reports drop constraint if exists forensic_reports_prediction_id_fkey;
++update public.forensic_reports set prediction_id = snapshot_id
++ where prediction_id is null and snapshot_id is not null;
++
++-- Types attendus par le dépôt (colonnes créées en jsonb, encore vides)
++do $$
++begin
++  if (select data_type from information_schema.columns where table_schema = 'public'
++        and table_name = 'prediction_snapshots' and column_name = 'gene_keys') = 'jsonb' then
++    if exists (select 1 from public.prediction_snapshots
++                where coalesce(gene_keys, ball_ensemble_scores, ball_calibrated_probs) is not null) then
++      raise exception 'Colonnes de gènes non vides : conversion manuelle requise';
++    end if;
++    alter table public.prediction_snapshots
++      drop column gene_keys, drop column ball_ensemble_scores, drop column ball_calibrated_probs;
++    alter table public.prediction_snapshots
++      add column gene_keys text[],
++      add column ball_ensemble_scores double precision[],
++      add column ball_calibrated_probs double precision[];
++  end if;
++end $$;
++
++update public.prediction_snapshots set is_frozen = false where is_frozen is null;
++alter table public.prediction_snapshots
++  alter column is_frozen set default true, alter column is_frozen set not null;
++
++update public.post_mortem_reviews set
++  gene_scores_source = coalesce(gene_scores_source, 'server_reconstructed'),
++  telemetry_gaps = coalesce(telemetry_gaps, '[]'::jsonb),
++  draw_result_version = coalesce(draw_result_version, 1)
++ where gene_scores_source is null or telemetry_gaps is null or draw_result_version is null;
++alter table public.post_mortem_reviews
++  alter column gene_scores_source set default 'server_reconstructed', alter column gene_scores_source set not null,
++  alter column telemetry_gaps set default '[]'::jsonb, alter column telemetry_gaps set not null,
++  alter column draw_result_version set default 1, alter column draw_result_version set not null;
++
++notify pgrst, 'reload schema';
+diff --git a/tests/cloudReportPayload.test.ts b/tests/cloudReportPayload.test.ts
+new file mode 100644
+index 0000000..cf1e97c
+--- /dev/null
++++ b/tests/cloudReportPayload.test.ts
+@@ -0,0 +1,24 @@
++import { describe, expect, it } from 'vitest';
++import { toCloudForensicRows, toIsoDate } from '../src/services/forensic/cloudReportPayload';
++import type { ForensicReport } from '../src/types';
++
++const report = (over: Partial<ForensicReport>) =>
++  ({ id: crypto.randomUUID(), drawName: 'Reveil', date: '26/11/2026', ...over }) as ForensicReport;
++
++describe('cloudReportPayload', () => {
++  it('normalise les dates et rejette les dates impossibles', () => {
++    expect(toIsoDate('26/11/2026')).toBe('2026-11-26');
++    expect(toIsoDate('2026-11-26T10:00:00Z')).toBe('2026-11-26');
++    expect(toIsoDate('31/02/2026')).toBeNull();
++  });
++
++  it('écarte les identifiants non UUID sans bloquer le reste du lot', () => {
++    const rows = toCloudForensicRows(
++      [report({ id: 'flash-123' }), report({ predictionId: 'flash-123' })],
++      'user',
++    );
++    expect(rows).toHaveLength(1);
++    expect(rows[0].prediction_id).toBeNull();
++    expect(rows[0].draw_date).toBe('2026-11-26');
++  });
++});
+-- 
+2.43.0
+
