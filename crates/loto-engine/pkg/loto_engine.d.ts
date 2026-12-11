@@ -362,6 +362,27 @@ export class MonteCarloReportHpc {
     readonly count: number;
 }
 
+export class Native25GenePredictionResult {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    confidence_score: number;
+    has_machine_signal: boolean;
+    hurst_exponent: number;
+    shannon_entropy: number;
+    /**
+     * 25 poids L1-normalisés effectivement appliqués (indice 22 = 0.0 si sans machine)
+     */
+    readonly applied_weights: Float64Array;
+    /**
+     * Matrice aplatie 90 × 25 [ball_idx * 25 + gene_idx], normalisée sur [0, 1]
+     */
+    readonly gene_matrix_flat: Float64Array;
+    readonly scores: Float64Array;
+    readonly top_10: Uint8Array;
+    readonly top_5: Uint8Array;
+}
+
 export class NativePredictionResult {
     private constructor();
     free(): void;
@@ -827,9 +848,14 @@ export function run_aco_optimization_wasm(flat_history: Int32Array, num_draws: n
 export function run_monte_carlo_whatif_hpc(base_matrix: Float64Array, k_algos: number, base_weights: Float64Array, iterations: number, noise_std_dev: number, seed: bigint): MonteCarloReportHpc;
 
 /**
- * Pipeline de prédiction local ultra-rapide exécuté en RAM contiguë
+ * Pipeline natif complet à 25 gènes canoniques exécuté en mémoire contiguë.
  */
-export function run_native_prediction_pipeline(flat_winners: Uint8Array, num_draws: number, frequency_weight: number, gap_weight: number, _markov_weight: number, _hurst_weight: number): NativePredictionResult;
+export function run_native_25_gene_prediction_pipeline(flat_winners: Uint8Array, flat_machine: Uint8Array, num_draws: number, weights_25: Float64Array, has_machine: boolean): Native25GenePredictionResult;
+
+/**
+ * Pipeline de prédiction local rétro-compatible exécuté en RAM contiguë (exploite désormais fréquence, écart, Markov et Hurst).
+ */
+export function run_native_prediction_pipeline(flat_winners: Uint8Array, num_draws: number, frequency_weight: number, gap_weight: number, markov_weight: number, hurst_weight: number): NativePredictionResult;
 
 /**
  * Évalue le moteur financier de backtest en O(N) déterministe avec zéro allocation intermédiaire.
@@ -956,6 +982,10 @@ export interface InitOutput {
     readonly __wbg_get_montecarloballstat_p95: (a: number) => number;
     readonly __wbg_get_montecarloballstat_stability_index: (a: number) => number;
     readonly __wbg_get_montecarloballstat_std_dev: (a: number) => number;
+    readonly __wbg_get_native25genepredictionresult_confidence_score: (a: number) => number;
+    readonly __wbg_get_native25genepredictionresult_has_machine_signal: (a: number) => number;
+    readonly __wbg_get_native25genepredictionresult_hurst_exponent: (a: number) => number;
+    readonly __wbg_get_native25genepredictionresult_shannon_entropy: (a: number) => number;
     readonly __wbg_get_nativepredictionresult_confidence_score: (a: number) => number;
     readonly __wbg_get_nativepredictionresult_hurst_exponent: (a: number) => number;
     readonly __wbg_get_nativepredictionresult_shannon_entropy: (a: number) => number;
@@ -1027,6 +1057,7 @@ export interface InitOutput {
     readonly __wbg_inmemorydrawstore_free: (a: number, b: number) => void;
     readonly __wbg_montecarloballstat_free: (a: number, b: number) => void;
     readonly __wbg_montecarloreporthpc_free: (a: number, b: number) => void;
+    readonly __wbg_native25genepredictionresult_free: (a: number, b: number) => void;
     readonly __wbg_nativepredictionresult_free: (a: number, b: number) => void;
     readonly __wbg_neuralbceoptimizationhpc_free: (a: number, b: number) => void;
     readonly __wbg_patternminingwasmresult_free: (a: number, b: number) => void;
@@ -1106,6 +1137,10 @@ export interface InitOutput {
     readonly __wbg_set_montecarloballstat_p95: (a: number, b: number) => void;
     readonly __wbg_set_montecarloballstat_stability_index: (a: number, b: number) => void;
     readonly __wbg_set_montecarloballstat_std_dev: (a: number, b: number) => void;
+    readonly __wbg_set_native25genepredictionresult_confidence_score: (a: number, b: number) => void;
+    readonly __wbg_set_native25genepredictionresult_has_machine_signal: (a: number, b: number) => void;
+    readonly __wbg_set_native25genepredictionresult_hurst_exponent: (a: number, b: number) => void;
+    readonly __wbg_set_native25genepredictionresult_shannon_entropy: (a: number, b: number) => void;
     readonly __wbg_set_nativepredictionresult_confidence_score: (a: number, b: number) => void;
     readonly __wbg_set_nativepredictionresult_hurst_exponent: (a: number, b: number) => void;
     readonly __wbg_set_nativepredictionresult_shannon_entropy: (a: number, b: number) => void;
@@ -1328,6 +1363,11 @@ export interface InitOutput {
     readonly montecarloreporthpc_get_p95: (a: number, b: number) => number;
     readonly montecarloreporthpc_get_stability_index: (a: number, b: number) => number;
     readonly montecarloreporthpc_get_std_dev: (a: number, b: number) => number;
+    readonly native25genepredictionresult_applied_weights: (a: number, b: number) => void;
+    readonly native25genepredictionresult_gene_matrix_flat: (a: number, b: number) => void;
+    readonly native25genepredictionresult_scores: (a: number, b: number) => void;
+    readonly native25genepredictionresult_top_10: (a: number, b: number) => void;
+    readonly native25genepredictionresult_top_5: (a: number, b: number) => void;
     readonly nativepredictionresult_scores: (a: number, b: number) => void;
     readonly nativepredictionresult_top_10: (a: number, b: number) => void;
     readonly nativepredictionresult_top_5: (a: number, b: number) => void;
@@ -1357,6 +1397,7 @@ export interface InitOutput {
     readonly project_markov_next_state: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly run_aco_optimization_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: bigint) => number;
     readonly run_monte_carlo_whatif_hpc: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: bigint) => number;
+    readonly run_native_25_gene_prediction_pipeline: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly run_native_prediction_pipeline: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly run_simulation_hpc: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => number;
     readonly score_epigenome_walk_forward_step_calibrated_wasm: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => number;

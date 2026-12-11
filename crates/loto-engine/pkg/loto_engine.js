@@ -3011,6 +3011,160 @@ export class MonteCarloReportHpc {
 }
 if (Symbol.dispose) MonteCarloReportHpc.prototype[Symbol.dispose] = MonteCarloReportHpc.prototype.free;
 
+export class Native25GenePredictionResult {
+    static __wrap(ptr) {
+        const obj = Object.create(Native25GenePredictionResult.prototype);
+        obj.__wbg_ptr = ptr;
+        Native25GenePredictionResultFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        Native25GenePredictionResultFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_native25genepredictionresult_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get confidence_score() {
+        const ret = wasm.__wbg_get_native25genepredictionresult_confidence_score(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {boolean}
+     */
+    get has_machine_signal() {
+        const ret = wasm.__wbg_get_native25genepredictionresult_has_machine_signal(this.__wbg_ptr);
+        return ret !== 0;
+    }
+    /**
+     * @returns {number}
+     */
+    get hurst_exponent() {
+        const ret = wasm.__wbg_get_native25genepredictionresult_hurst_exponent(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    get shannon_entropy() {
+        const ret = wasm.__wbg_get_native25genepredictionresult_shannon_entropy(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * 25 poids L1-normalisés effectivement appliqués (indice 22 = 0.0 si sans machine)
+     * @returns {Float64Array}
+     */
+    get applied_weights() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.native25genepredictionresult_applied_weights(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * Matrice aplatie 90 × 25 [ball_idx * 25 + gene_idx], normalisée sur [0, 1]
+     * @returns {Float64Array}
+     */
+    get gene_matrix_flat() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.native25genepredictionresult_gene_matrix_flat(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    get scores() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.native25genepredictionresult_scores(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayF64FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 8, 8);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    get top_10() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.native25genepredictionresult_top_10(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @returns {Uint8Array}
+     */
+    get top_5() {
+        try {
+            const retptr = wasm.__wbindgen_add_to_stack_pointer(-16);
+            wasm.native25genepredictionresult_top_5(retptr, this.__wbg_ptr);
+            var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+            var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+            var v1 = getArrayU8FromWasm0(r0, r1).slice();
+            wasm.__wbindgen_export(r0, r1 * 1, 1);
+            return v1;
+        } finally {
+            wasm.__wbindgen_add_to_stack_pointer(16);
+        }
+    }
+    /**
+     * @param {number} arg0
+     */
+    set confidence_score(arg0) {
+        wasm.__wbg_set_native25genepredictionresult_confidence_score(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {boolean} arg0
+     */
+    set has_machine_signal(arg0) {
+        wasm.__wbg_set_native25genepredictionresult_has_machine_signal(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {number} arg0
+     */
+    set hurst_exponent(arg0) {
+        wasm.__wbg_set_native25genepredictionresult_hurst_exponent(this.__wbg_ptr, arg0);
+    }
+    /**
+     * @param {number} arg0
+     */
+    set shannon_entropy(arg0) {
+        wasm.__wbg_set_native25genepredictionresult_shannon_entropy(this.__wbg_ptr, arg0);
+    }
+}
+if (Symbol.dispose) Native25GenePredictionResult.prototype[Symbol.dispose] = Native25GenePredictionResult.prototype.free;
+
 export class NativePredictionResult {
     static __wrap(ptr) {
         const obj = Object.create(NativePredictionResult.prototype);
@@ -5805,19 +5959,39 @@ export function run_monte_carlo_whatif_hpc(base_matrix, k_algos, base_weights, i
 }
 
 /**
- * Pipeline de prédiction local ultra-rapide exécuté en RAM contiguë
+ * Pipeline natif complet à 25 gènes canoniques exécuté en mémoire contiguë.
+ * @param {Uint8Array} flat_winners
+ * @param {Uint8Array} flat_machine
+ * @param {number} num_draws
+ * @param {Float64Array} weights_25
+ * @param {boolean} has_machine
+ * @returns {Native25GenePredictionResult}
+ */
+export function run_native_25_gene_prediction_pipeline(flat_winners, flat_machine, num_draws, weights_25, has_machine) {
+    const ptr0 = passArray8ToWasm0(flat_winners, wasm.__wbindgen_export2);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArray8ToWasm0(flat_machine, wasm.__wbindgen_export2);
+    const len1 = WASM_VECTOR_LEN;
+    const ptr2 = passArrayF64ToWasm0(weights_25, wasm.__wbindgen_export2);
+    const len2 = WASM_VECTOR_LEN;
+    const ret = wasm.run_native_25_gene_prediction_pipeline(ptr0, len0, ptr1, len1, num_draws, ptr2, len2, has_machine);
+    return Native25GenePredictionResult.__wrap(ret);
+}
+
+/**
+ * Pipeline de prédiction local rétro-compatible exécuté en RAM contiguë (exploite désormais fréquence, écart, Markov et Hurst).
  * @param {Uint8Array} flat_winners
  * @param {number} num_draws
  * @param {number} frequency_weight
  * @param {number} gap_weight
- * @param {number} _markov_weight
- * @param {number} _hurst_weight
+ * @param {number} markov_weight
+ * @param {number} hurst_weight
  * @returns {NativePredictionResult}
  */
-export function run_native_prediction_pipeline(flat_winners, num_draws, frequency_weight, gap_weight, _markov_weight, _hurst_weight) {
+export function run_native_prediction_pipeline(flat_winners, num_draws, frequency_weight, gap_weight, markov_weight, hurst_weight) {
     const ptr0 = passArray8ToWasm0(flat_winners, wasm.__wbindgen_export2);
     const len0 = WASM_VECTOR_LEN;
-    const ret = wasm.run_native_prediction_pipeline(ptr0, len0, num_draws, frequency_weight, gap_weight, _markov_weight, _hurst_weight);
+    const ret = wasm.run_native_prediction_pipeline(ptr0, len0, num_draws, frequency_weight, gap_weight, markov_weight, hurst_weight);
     return NativePredictionResult.__wrap(ret);
 }
 
@@ -6069,6 +6243,9 @@ const MonteCarloBallStatFinalization = (typeof FinalizationRegistry === 'undefin
 const MonteCarloReportHpcFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_montecarloreporthpc_free(ptr, 1));
+const Native25GenePredictionResultFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_native25genepredictionresult_free(ptr, 1));
 const NativePredictionResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_nativepredictionresult_free(ptr, 1));
