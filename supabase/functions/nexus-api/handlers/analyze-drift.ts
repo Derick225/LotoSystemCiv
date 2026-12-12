@@ -102,19 +102,41 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
     const recentWindow = reports.slice(0, 5);
     const baselineWindow = reports.slice(5);
 
-    const getAverageMetric = (window: Array<{ report_data: Record<string, number> }>, metricKey: string) => {
+    const getAverageLoss = (window: Array<{ report_data: Record<string, unknown> }>) => {
       if (window.length === 0) return 0;
-      const sum = window.reduce((acc, rep) => acc + (rep.report_data?.[metricKey] || 0), 0);
+      const sum = window.reduce((acc, rep) => {
+        const rd = rep.report_data || {};
+        const val =
+          typeof rd.continuousTopologicalLoss === 'number'
+            ? rd.continuousTopologicalLoss
+            : typeof rd.continuousLoss === 'number'
+              ? rd.continuousLoss
+              : typeof rd.scoreDivergence === 'number'
+                ? rd.scoreDivergence
+                : 0;
+        return acc + val;
+      }, 0);
       return sum / window.length;
     };
 
-    const recentDivergence =
-      getAverageMetric(recentWindow, 'continuousLoss') || getAverageMetric(recentWindow, 'scoreDivergence');
-    const baselineDivergence =
-      getAverageMetric(baselineWindow, 'continuousLoss') || getAverageMetric(baselineWindow, 'scoreDivergence');
+    const getAverageMatches = (window: Array<{ report_data: Record<string, unknown> }>) => {
+      if (window.length === 0) return 0;
+      const sum = window.reduce((acc, rep) => {
+        const rd = rep.report_data || {};
+        if (typeof rd.matches === 'number') return acc + rd.matches;
+        if (Array.isArray(rd.matches)) {
+          return acc + rd.matches.filter((m: any) => m?.errorType === 'Hit').length;
+        }
+        return acc;
+      }, 0);
+      return sum / window.length;
+    };
 
-    const recentMatches = getAverageMetric(recentWindow, 'matches');
-    const baselineMatches = getAverageMetric(baselineWindow, 'matches');
+    const recentDivergence = getAverageLoss(recentWindow);
+    const baselineDivergence = getAverageLoss(baselineWindow);
+
+    const recentMatches = getAverageMatches(recentWindow);
+    const baselineMatches = getAverageMatches(baselineWindow);
 
     // 3. Détection continue de la Dérive (Zéro seuil binaire)
     const divergenceRatio = baselineDivergence > 0 ? (recentDivergence - baselineDivergence) / baselineDivergence : 0;
@@ -128,80 +150,93 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
     let oldWeights: Record<string, number> | null = null;
     let newWeights: Record<string, number> | null = null;
     let weightsAdjusted = false;
+    let prudenceLocked = false;
 
-    // 4. Ajustement Dynamique sur la source canonique `model_weights_config` (réservé admin/système)
+    // 4. Ajustement Dynamique sur la source canonique `model_weights_config` (réservé admin/système, bloqué si prudence)
     if (isDrifting && isSystemOrAdmin) {
       const { data: configRow } = await supabase
         .from('model_weights_config')
-        .select('weights, weight_version')
+        .select('weights, weight_version, model_version, sigmoid_slope, sigmoid_intercept, boosting_multiplier, prudence_mode_active')
         .eq('draw_name', drawName)
         .maybeSingle();
 
+      prudenceLocked = configRow?.prudence_mode_active === true;
       const expectedVersion = typeof configRow?.weight_version === 'number' ? configRow.weight_version : null;
       const baseCanonical = configRow?.weights
         ? canonicalizeGeneWeights(configRow.weights, { drawName })
         : createUniformGeneWeights({ drawName });
 
       oldWeights = { ...baseCanonical };
-      const candidateWeights: Record<string, number> = { ...baseCanonical };
 
-      // Correction différentiable proportionnelle à driftProbability sur les 25 gènes canoniques
-      const scale = 1.0 / Math.sqrt(CANONICAL_GENE_KEYS.length);
-      const penalty = Math.exp(-scale * driftProbability);
-      const boost = Math.exp(scale * driftProbability);
+      if (!prudenceLocked) {
+        const candidateWeights: Record<string, number> = { ...baseCanonical };
 
-      candidateWeights['frequency'] = (candidateWeights['frequency'] || 0) * penalty;
-      candidateWeights['gap'] = (candidateWeights['gap'] || 0) * penalty;
-      candidateWeights['momentum'] = (candidateWeights['momentum'] || 0) * boost;
-      candidateWeights['inter_monthly_resonance'] = (candidateWeights['inter_monthly_resonance'] || 0) * boost;
+        // Correction différentiable proportionnelle à driftProbability sur les 25 gènes canoniques
+        const scale = 1.0 / Math.sqrt(CANONICAL_GENE_KEYS.length);
+        const penalty = Math.exp(-scale * driftProbability);
+        const boost = Math.exp(scale * driftProbability);
 
-      newWeights = canonicalizeGeneWeights(candidateWeights, { drawName });
-      const nowIso = new Date().toISOString();
+        candidateWeights['frequency'] = (candidateWeights['frequency'] || 0) * penalty;
+        candidateWeights['gap'] = (candidateWeights['gap'] || 0) * penalty;
+        candidateWeights['momentum'] = (candidateWeights['momentum'] || 0) * boost;
+        candidateWeights['inter_monthly_resonance'] = (candidateWeights['inter_monthly_resonance'] || 0) * boost;
 
-      if (expectedVersion !== null) {
-        const { data: updatedRows, error: updateErr } = await supabase
-          .from('model_weights_config')
-          .update({
-            weights: newWeights,
-            weight_version: expectedVersion + 1,
-            model_version: FORENSIC_MODEL_VERSION,
-            updated_at: nowIso,
-          })
-          .eq('draw_name', drawName)
-          .eq('weight_version', expectedVersion)
-          .select('weight_version');
+        newWeights = canonicalizeGeneWeights(candidateWeights, { drawName });
+        const nowIso = new Date().toISOString();
 
-        if (!updateErr && updatedRows && updatedRows.length > 0) {
-          weightsAdjusted = true;
+        const configMetaPreserve: Record<string, unknown> = {};
+        if (typeof configRow?.sigmoid_slope === 'number') configMetaPreserve.sigmoid_slope = configRow.sigmoid_slope;
+        if (typeof configRow?.sigmoid_intercept === 'number') configMetaPreserve.sigmoid_intercept = configRow.sigmoid_intercept;
+        if (typeof configRow?.boosting_multiplier === 'number') configMetaPreserve.boosting_multiplier = configRow.boosting_multiplier;
+        if (typeof configRow?.prudence_mode_active === 'boolean') configMetaPreserve.prudence_mode_active = configRow.prudence_mode_active;
+
+        if (expectedVersion !== null) {
+          const { data: updatedRows, error: updateErr } = await supabase
+            .from('model_weights_config')
+            .update({
+              ...configMetaPreserve,
+              weights: newWeights,
+              weight_version: expectedVersion + 1,
+              model_version: FORENSIC_MODEL_VERSION,
+              updated_at: nowIso,
+            })
+            .eq('draw_name', drawName)
+            .eq('weight_version', expectedVersion)
+            .select('weight_version');
+
+          if (!updateErr && updatedRows && updatedRows.length > 0) {
+            weightsAdjusted = true;
+          }
+        } else {
+          const { error: upsertErr } = await supabase.from('model_weights_config').upsert(
+            {
+              ...configMetaPreserve,
+              draw_name: drawName,
+              weights: newWeights,
+              weight_version: 1,
+              model_version: FORENSIC_MODEL_VERSION,
+              updated_at: nowIso,
+            },
+            { onConflict: 'draw_name' }
+          );
+          if (!upsertErr) weightsAdjusted = true;
         }
-      } else {
-        const { error: upsertErr } = await supabase.from('model_weights_config').upsert(
-          {
-            draw_name: drawName,
-            weights: newWeights,
-            weight_version: 1,
-            model_version: FORENSIC_MODEL_VERSION,
-            updated_at: nowIso,
-          },
-          { onConflict: 'draw_name' }
-        );
-        if (!upsertErr) weightsAdjusted = true;
-      }
 
-      if (weightsAdjusted) {
-        const { data: logEntry } = await supabase
-          .from('learning_logs')
-          .insert({
-            draw_name: drawName,
-            previous_fitness: baselineDivergence,
-            new_fitness: recentDivergence,
-            improvement_delta: `DriftDetected: RatioDivergence=${(divergenceRatio * 100).toFixed(1)}%`,
-            applied_weights: newWeights,
-          })
-          .select()
-          .single();
+        if (weightsAdjusted) {
+          const { data: logEntry } = await supabase
+            .from('learning_logs')
+            .insert({
+              draw_name: drawName,
+              previous_fitness: baselineDivergence,
+              new_fitness: recentDivergence,
+              improvement_delta: `DriftDetected: RatioDivergence=${(divergenceRatio * 100).toFixed(1)}%`,
+              applied_weights: newWeights,
+            })
+            .select()
+            .single();
 
-        adjustmentLog = logEntry;
+          adjustmentLog = logEntry;
+        }
       }
     }
 
@@ -215,6 +250,7 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
           recent: { divergence: recentDivergence.toFixed(2), matches: recentMatches.toFixed(2) },
         },
         weightsAdjusted,
+        prudenceLocked,
         oldWeights,
         newWeights,
         logId: adjustmentLog?.id ?? null,

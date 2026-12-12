@@ -22,7 +22,7 @@ import {
   calculateLjungBoxTest,
   calculateACValue,
 } from "../mathCore";
-import { computeCanonicalExactHitsAndNearMisses } from "../../../supabase/functions/_shared/forensic-learning-engine.ts";
+import { computeCanonicalExactHitsAndNearMisses } from "../../shared/forensicLearningCore";
 
 const normalCDF = (x: number, mean: number, std: number): number => {
   const z = (x - mean) / Math.max(Number.EPSILON, std);

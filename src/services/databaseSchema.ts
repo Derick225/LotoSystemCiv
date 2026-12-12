@@ -5,8 +5,9 @@ export const NEXUS_DATABASE_SCHEMA = `-- =======================================
 
 -- 1. EXTENSIONS & CONFIGURATION
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
-CREATE EXTENSION IF NOT EXISTS "moddatetime";
 CREATE EXTENSION IF NOT EXISTS "pg_cron";
+CREATE EXTENSION IF NOT EXISTS "pg_net";
+CREATE EXTENSION IF NOT EXISTS "moddatetime";
 
 -- 2. FONCTIONS DE VALIDATION (PL/pgSQL)
 CREATE OR REPLACE FUNCTION public.is_valid_loto_numbers(nums INTEGER[])
@@ -563,7 +564,38 @@ DO $$ BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.draw_cancellati
 DO $$ BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.gene_autopsy_metrics; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN ALTER PUBLICATION supabase_realtime ADD TABLE public.draw_regimes; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
--- 7. TRIGGERS (AUDIT AUTOMATIQUE)
+-- 7. TRIGGERS, IMMUTABILITÉ & FONCTIONS
+CREATE OR REPLACE FUNCTION public.enforce_snapshot_pre_draw_immutability()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF OLD.is_frozen IS TRUE OR OLD.pre_draw_hash IS NOT NULL THEN
+    IF NEW.draw_name IS DISTINCT FROM OLD.draw_name
+       OR NEW.target_date IS DISTINCT FROM OLD.target_date
+       OR NEW.predicted_numbers IS DISTINCT FROM OLD.predicted_numbers
+       OR NEW.decision_dna IS DISTINCT FROM OLD.decision_dna
+       OR NEW.gene_keys IS DISTINCT FROM OLD.gene_keys
+       OR NEW.ball_gene_matrix IS DISTINCT FROM OLD.ball_gene_matrix
+       OR NEW.ball_ensemble_scores IS DISTINCT FROM OLD.ball_ensemble_scores
+       OR NEW.ball_calibrated_probs IS DISTINCT FROM OLD.ball_calibrated_probs
+       OR NEW.pre_draw_hash IS DISTINCT FROM OLD.pre_draw_hash
+       OR NEW.frozen_at IS DISTINCT FROM OLD.frozen_at
+       OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+      RAISE EXCEPTION 'Violation immutabilité pré-tirage : les gènes, poids, boules et hash d''un snapshot scellé ne peuvent jamais être modifiés.';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_enforce_snapshot_pre_draw_immutability ON public.prediction_snapshots;
+CREATE TRIGGER trg_enforce_snapshot_pre_draw_immutability
+  BEFORE UPDATE ON public.prediction_snapshots
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_snapshot_pre_draw_immutability();
+
 CREATE OR REPLACE TRIGGER handle_updated_at_draw_results BEFORE UPDATE ON public.draw_results FOR EACH ROW EXECUTE PROCEDURE moddatetime(updated_at);
 CREATE OR REPLACE TRIGGER handle_updated_at_analytics BEFORE UPDATE ON public.draw_analytics FOR EACH ROW EXECUTE PROCEDURE moddatetime(updated_at);
 CREATE OR REPLACE TRIGGER handle_updated_at_algo_weights BEFORE UPDATE ON public.algo_weights FOR EACH ROW EXECUTE PROCEDURE moddatetime(updated_at);
@@ -574,4 +606,110 @@ CREATE OR REPLACE TRIGGER handle_updated_at_prediction_snapshots BEFORE UPDATE O
 CREATE OR REPLACE TRIGGER handle_updated_at_model_weights_config BEFORE UPDATE ON public.model_weights_config FOR EACH ROW EXECUTE PROCEDURE moddatetime(updated_at);
 CREATE OR REPLACE TRIGGER handle_updated_at_gene_autopsy_metrics BEFORE UPDATE ON public.gene_autopsy_metrics FOR EACH ROW EXECUTE PROCEDURE moddatetime(updated_at);
 CREATE OR REPLACE TRIGGER handle_updated_at_draw_regimes BEFORE UPDATE ON public.draw_regimes FOR EACH ROW EXECUTE PROCEDURE moddatetime(updated_at);
+
+CREATE OR REPLACE FUNCTION public.get_draw_results_summary(
+  p_draw_names TEXT[] DEFAULT NULL,
+  p_days INTEGER DEFAULT 30
+)
+RETURNS TABLE (
+  id UUID,
+  draw_name TEXT,
+  date DATE,
+  gagnants INTEGER[],
+  machine INTEGER[],
+  version INTEGER,
+  updated_at TIMESTAMPTZ
+)
+LANGUAGE sql
+STABLE
+SECURITY INVOKER
+AS $$
+  SELECT DISTINCT ON (r.draw_name)
+    r.id,
+    r.draw_name,
+    r.date,
+    r.gagnants,
+    r.machine,
+    r.version,
+    r.updated_at
+  FROM public.draw_results r
+  WHERE r.date >= (current_date - GREATEST(1, LEAST(COALESCE(p_days, 30), 365)))
+    AND (p_draw_names IS NULL OR cardinality(p_draw_names) = 0 OR r.draw_name = ANY(p_draw_names))
+  ORDER BY r.draw_name, r.date DESC;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_draw_results_summary(TEXT[], INTEGER)
+  TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.get_recent_sync_status(
+  p_limit INTEGER DEFAULT 10
+)
+RETURNS TABLE (
+  id BIGINT,
+  started_at TIMESTAMPTZ,
+  finished_at TIMESTAMPTZ,
+  trigger_source TEXT,
+  status TEXT,
+  months TEXT[],
+  fetched_draws INTEGER,
+  upserted INTEGER,
+  cancelled_inferred INTEGER,
+  autopsies_caught_up INTEGER,
+  snapshots_cancelled INTEGER,
+  error TEXT,
+  duration_ms INTEGER
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF to_regclass('public.sync_logs') IS NULL THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    s.id,
+    s.started_at,
+    s.finished_at,
+    s.trigger_source,
+    s.status,
+    s.months,
+    s.fetched_draws,
+    s.upserted,
+    s.cancelled_inferred,
+    COALESCE(s.autopsies_caught_up, 0),
+    COALESCE(s.snapshots_cancelled, 0),
+    s.error,
+    s.duration_ms
+  FROM public.sync_logs s
+  ORDER BY s.started_at DESC
+  LIMIT GREATEST(1, LEAST(COALESCE(p_limit, 10), 50));
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.get_recent_sync_status(INTEGER)
+  TO anon, authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS TRIGGER AS $$
+BEGIN
+  INSERT INTO public.user_preferences (user_id, settings)
+  VALUES (NEW.id, '{"theme": "dark", "sound": true}'::jsonb)
+  ON CONFLICT (user_id) DO NOTHING;
+
+  INSERT INTO public.subscriptions (user_id, status, plan, start_date, expires_at)
+  VALUES (NEW.id, 'trial', 'premium', now(), now() + interval '30 days')
+  ON CONFLICT (user_id) DO NOTHING;
+
+  RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW EXECUTE PROCEDURE public.handle_new_user();
 `;

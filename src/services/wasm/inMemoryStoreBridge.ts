@@ -4,12 +4,23 @@
  */
 import { logger } from '../../utils/logger';
 import {
+  resolveCanonicalOfficialDrawName,
+  isDrawWithoutMachine,
+  getDrawFullTimestamp,
+} from '../../config/networks';
+import {
   getWasmModuleInstance,
   isLotoEngineWasmReady,
   recordWasmFallback,
 } from './wasmRuntime';
 
 let wasmStoreInstance: any = null;
+
+const toCanonicalStoreKey = (drawName?: string | null): string => {
+  const raw = String(drawName || '').trim();
+  if (!raw) return 'GLOBAL';
+  return (resolveCanonicalOfficialDrawName(raw) ?? raw).toUpperCase();
+};
 
 export interface FallbackDraw {
   timestamp: number;
@@ -29,7 +40,7 @@ export interface FallbackTimeline {
 const fallbackStoreTimelines = new Map<string, FallbackTimeline>();
 
 export function getFallbackTimeline(normName: string): FallbackTimeline | undefined {
-  return fallbackStoreTimelines.get(normName);
+  return fallbackStoreTimelines.get(toCanonicalStoreKey(normName));
 }
 
 export function getOrCreateNativeStoreInstance(): any {
@@ -51,7 +62,7 @@ export function getOrCreateNativeStoreInstance(): any {
 }
 
 export function clearStoreTimeline(drawName: string): void {
-  const normName = drawName.trim().toUpperCase();
+  const normName = toCanonicalStoreKey(drawName);
   const store = getOrCreateNativeStoreInstance();
   if (store && typeof store.clear_draw === 'function') {
     try {
@@ -84,26 +95,27 @@ export function bootstrapStoreFromJson(jsonPayload: string): number {
     let count = 0;
     for (const raw of rawList) {
       if (!raw || !Array.isArray(raw.gagnants) || raw.gagnants.length < 5) continue;
-      const drawName = String(raw.tirage || raw.draw_name || 'GLOBAL').trim().toUpperCase();
+      const rawDrawName = String(raw.tirage || raw.draw_name || 'GLOBAL').trim();
+      const canonicalDraw = resolveCanonicalOfficialDrawName(rawDrawName) ?? rawDrawName;
+      const normKey = toCanonicalStoreKey(canonicalDraw);
 
       let tsSec = 0;
-      if (typeof raw.timestamp === 'number') {
-        tsSec = raw.timestamp > 10_000_000_000 ? Math.floor(raw.timestamp / 1000) : raw.timestamp;
-      } else if (typeof raw.date === 'string') {
-        const parts = raw.date.includes('-') ? raw.date.split('-') : raw.date.split('/');
-        if (parts.length === 3) {
-          const y = parseInt(parts[0], 10) || 2026;
-          const m = parseInt(parts[1], 10) || 1;
-          const d = parseInt(parts[2], 10) || 1;
-          tsSec = Math.floor(new Date(y, m - 1, d).getTime() / 1000);
-        }
+      if (typeof raw.timestamp === 'number' && Number.isFinite(raw.timestamp)) {
+        tsSec = raw.timestamp > 10_000_000_000 ? Math.floor(raw.timestamp / 1000) : Math.floor(raw.timestamp);
+      } else if (typeof raw.date === 'string' && raw.date.trim()) {
+        tsSec = Math.floor(getDrawFullTimestamp(raw.date, canonicalDraw) / 1000);
       }
 
+      const cleanMachine =
+        !isDrawWithoutMachine(canonicalDraw) && Array.isArray(raw.machine)
+          ? raw.machine.slice(0, 5)
+          : [];
+
       const inserted = appendSingleDrawToStore(
-        drawName,
+        normKey,
         tsSec,
         raw.gagnants.slice(0, 5),
-        Array.isArray(raw.machine) ? raw.machine.slice(0, 5) : []
+        cleanMachine
       );
       if (inserted) count++;
     }
@@ -123,7 +135,8 @@ export function appendSingleDrawToStore(
   winners: number[],
   machine: number[] = []
 ): boolean {
-  const normName = drawName.trim().toUpperCase();
+  const normName = toCanonicalStoreKey(drawName);
+  const effectiveMachine = isDrawWithoutMachine(normName) ? [] : machine;
   // Normalisation stricte de l'horodatage en secondes POSIX
   const tsSec = timestamp > 10_000_000_000 ? Math.floor(timestamp / 1000) : Math.floor(timestamp);
 
@@ -134,7 +147,7 @@ export function appendSingleDrawToStore(
         normName,
         BigInt(tsSec || 0),
         new Uint8Array(winners.slice(0, 5)),
-        new Uint8Array(machine.slice(0, 5))
+        new Uint8Array(effectiveMachine.slice(0, 5))
       );
     } catch (e) {
       recordWasmFallback('append_single_draw', e);
@@ -171,7 +184,7 @@ export function appendSingleDrawToStore(
   timeline.history.push({
     timestamp: tsSec,
     winners: [...winners].sort((a, b) => a - b),
-    machine: [...machine].sort((a, b) => a - b),
+    machine: [...effectiveMachine].sort((a, b) => a - b),
     mask,
   });
 
@@ -193,7 +206,7 @@ export function appendSingleDrawToStore(
 }
 
 export function getStoreFrequencies(drawName: string): Int32Array {
-  const normName = drawName.trim().toUpperCase();
+  const normName = toCanonicalStoreKey(drawName);
   const store = getOrCreateNativeStoreInstance();
   if (store && typeof store.get_frequencies === 'function') {
     try {
@@ -212,7 +225,7 @@ export function getStoreFrequencies(drawName: string): Int32Array {
 }
 
 export function getStoreCurrentGaps(drawName: string): Int32Array {
-  const normName = drawName.trim().toUpperCase();
+  const normName = toCanonicalStoreKey(drawName);
   const store = getOrCreateNativeStoreInstance();
   if (store && typeof store.get_current_gaps === 'function') {
     try {
@@ -231,7 +244,7 @@ export function getStoreCurrentGaps(drawName: string): Int32Array {
 }
 
 export function getStoreDrawCount(drawName: string): number {
-  const normName = drawName.trim().toUpperCase();
+  const normName = toCanonicalStoreKey(drawName);
   const store = getOrCreateNativeStoreInstance();
   if (store && typeof store.get_draw_count === 'function') {
     try {
@@ -255,7 +268,7 @@ export interface StoreTelemetry {
 }
 
 export function getStoreTelemetry(drawName: string): StoreTelemetry {
-  const normName = (drawName || 'GLOBAL').trim().toUpperCase();
+  const normName = toCanonicalStoreKey(drawName);
   const count = getStoreDrawCount(normName);
   const freqs = getStoreFrequencies(normName);
   let checkSum = 0;

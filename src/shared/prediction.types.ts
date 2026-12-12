@@ -175,3 +175,14 @@ export const FALLBACK_CALIBRATION: EmpiricalCalibration = {
   lambdaConsecutives: EXACT_CONSECUTIVE_MOMENTS.mean,
   isValid: false
 };
+
+export {
+  CANONICAL_GENE_REGISTRY,
+  CANONICAL_GENE_KEY_LIST,
+  CANONICAL_GENE_LABELS,
+  CANONICAL_GENE_CATEGORIES,
+  LEGACY_GENE_KEY_ALIASES,
+  type CanonicalGeneDefinition,
+  type CanonicalGeneKey,
+  type GeneCategoryName,
+} from './geneRegistry';

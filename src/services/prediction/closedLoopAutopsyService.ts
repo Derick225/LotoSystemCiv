@@ -72,7 +72,14 @@ import {
   type GeneCounterfactualAttribution,
   type LearningAuditPayload,
   type WalkForwardValidationReport,
-} from '../../../supabase/functions/_shared/forensic-learning-engine.ts';
+} from '../../shared/forensicLearningCore';
+import type { FrozenBallGeneSnapshot } from './snapshotFreezeService';
+
+export interface ClosedLoopAutopsyOptions {
+  frozenWeights?: AlgoWeights;
+  frozenSnapshot?: FrozenBallGeneSnapshot | null;
+  candidateNumbers?: number[];
+}
 
 export interface NearMissItem {
   actualWinner: number;
@@ -309,9 +316,11 @@ export const executeClosedLoopAutopsy = async (
   drawName: string,
   targetDrawIndex: number = 0,
   rawHistory: DrawResult[],
-  currentWeights: AlgoWeights
+  currentWeights: AlgoWeights,
+  options?: ClosedLoopAutopsyOptions
 ): Promise<ClosedLoopAutopsyReport> => {
-  const history = purifyHistoryForDraw(drawName, rawHistory);
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+  const history = purifyHistoryForDraw(canonicalDraw, rawHistory);
   if (history.length < 3) {
     throw new Error(
       `Historique insuffisant pour l'autopsie en boucle fermée (${history.length} tirages trouvés).`
@@ -330,30 +339,36 @@ export const executeClosedLoopAutopsy = async (
   const { winners: actualWinners, machine: actualMachine } = extractDrawNumbers(targetDraw);
   const actualWinnersSet = new Set(actualWinners);
 
-  const hasMachineData = drawHasMachineNumbers(drawName, priorHistory);
+  const hasMachineData = drawHasMachineNumbers(canonicalDraw, priorHistory);
 
-  // Résolution des poids en vigueur à t-1 : même lorsque targetDrawIndex === 0, si une lignée ADN
-  // a déjà été mutée postérieurement au tirage cible, on restaure la dernière version <= targetTimeMs.
-  let weightsAtTargetTime: AlgoWeights = { ...currentWeights };
-  try {
-    const targetTimeMs = parseDateSafely(targetDraw.date).getTime();
-    const dnaHistory = await getModelDnaHistory(drawName, 60);
-    const hasPostTargetMutation = dnaHistory.some(
-      (r) => parseDateSafely(r.timestamp).getTime() > targetTimeMs
-    );
-    const priorDna = dnaHistory.find(
-      (r) => parseDateSafely(r.timestamp).getTime() <= targetTimeMs
-    );
-    if (priorDna && priorDna.weights && Object.keys(priorDna.weights).length > 0 && (targetDrawIndex > 0 || hasPostTargetMutation)) {
-      weightsAtTargetTime = { ...priorDna.weights };
-    } else if (targetDrawIndex > 0) {
-      // ZÉRO FUITE TEMPORELLE : Si aucune version ADN antérieure n'est trouvée pour un tirage passé,
-      // repli strict sur les poids par défaut (baseline canonique non contaminée par les entraînements futurs).
-      weightsAtTargetTime = getDefaultWeights();
-    }
-  } catch {
-    if (targetDrawIndex > 0) {
-      weightsAtTargetTime = getDefaultWeights();
+  // Résolution des poids en vigueur à t-1 : priorité au snapshot/poids figés si fournis, sinon ADN <= targetTimeMs.
+  let weightsAtTargetTime: AlgoWeights = options?.frozenWeights
+    ? { ...options.frozenWeights }
+    : options?.frozenSnapshot?.decision_dna && Object.keys(options.frozenSnapshot.decision_dna).length > 0
+      ? ({ ...currentWeights, ...options.frozenSnapshot.decision_dna } as AlgoWeights)
+      : { ...currentWeights };
+
+  if (!options?.frozenWeights && !options?.frozenSnapshot?.decision_dna) {
+    try {
+      const targetTimeMs = parseDateSafely(targetDraw.date).getTime();
+      const dnaHistory = await getModelDnaHistory(canonicalDraw, 60);
+      const hasPostTargetMutation = dnaHistory.some(
+        (r) => parseDateSafely(r.timestamp).getTime() > targetTimeMs
+      );
+      const priorDna = dnaHistory.find(
+        (r) => parseDateSafely(r.timestamp).getTime() <= targetTimeMs
+      );
+      if (priorDna && priorDna.weights && Object.keys(priorDna.weights).length > 0 && (targetDrawIndex > 0 || hasPostTargetMutation)) {
+        weightsAtTargetTime = { ...priorDna.weights };
+      } else if (targetDrawIndex > 0) {
+        // ZÉRO FUITE TEMPORELLE : Si aucune version ADN antérieure n'est trouvée pour un tirage passé,
+        // repli strict sur les poids par défaut (baseline canonique non contaminée par les entraînements futurs).
+        weightsAtTargetTime = getDefaultWeights();
+      }
+    } catch {
+      if (targetDrawIndex > 0) {
+        weightsAtTargetTime = getDefaultWeights();
+      }
     }
   }
 
@@ -364,11 +379,11 @@ export const executeClosedLoopAutopsy = async (
   const normalizedCurrent = normalizeWeights(baseWeightsForContext);
 
   // 1. Reconstitution du contexte de prédiction strictement à l'instant t-1
-  const features = await extractFeatures(drawName, priorHistory);
+  const features = await extractFeatures(canonicalDraw, priorHistory);
   const bounds = calculateStatisticalBounds(priorHistory);
   const advancedMetrics = await computeAdvancedMetrics(
     priorHistory,
-    drawName,
+    canonicalDraw,
     {},
     false,
     undefined
@@ -382,7 +397,7 @@ export const executeClosedLoopAutopsy = async (
     algoWeights: { ...normalizedCurrent },
     statisticalBounds: bounds,
     deterministicSeed: deriveSeedFromHistory(priorHistory),
-    drawName,
+    drawName: canonicalDraw,
     pluginCache: {},
   };
 
@@ -408,33 +423,63 @@ export const executeClosedLoopAutopsy = async (
     algoScores[k] = new Float32Array(91);
   });
 
-  for (let num = 1; num <= 90; num++) {
-    let combinedScore = 0;
+  const frozenMatrix = options?.frozenSnapshot?.ball_gene_matrix;
+  const frozenKeys = options?.frozenSnapshot?.gene_keys;
+  const hasUsableFrozenMatrix =
+    Array.isArray(frozenMatrix) &&
+    frozenMatrix.length === 90 &&
+    Array.isArray(frozenKeys) &&
+    frozenKeys.length > 0;
 
-    algorithmRegistry.forEach((plugin) => {
-      if (!validKeys.includes(plugin.key)) return;
-      if (!hasMachineData && plugin.key === AlgoKey.MACHINE_TRANSFER) {
-        algoScores[plugin.key][num] = 0;
-        return;
-      }
-      try {
-        const res = plugin.evaluate(num, context);
-        const rawS =
-          typeof res.score === 'number' && Number.isFinite(res.score)
-            ? Math.max(0, Math.min(100, res.score))
-            : 0;
-        const s = rawS / 100.0;
-        algoScores[plugin.key][num] = s;
-        const w = Number.isFinite(normalizedCurrent[plugin.key])
-          ? normalizedCurrent[plugin.key]
-          : 0;
+  if (hasUsableFrozenMatrix) {
+    const keyColIndex = new Map<string, number>();
+    frozenKeys!.forEach((k, idx) => keyColIndex.set(k, idx));
+    for (let num = 1; num <= 90; num++) {
+      const row = frozenMatrix![num - 1] || [];
+      let combinedScore = 0;
+      validKeys.forEach((k) => {
+        if (!hasMachineData && k === AlgoKey.MACHINE_TRANSFER) {
+          algoScores[k][num] = 0;
+          return;
+        }
+        const col = keyColIndex.get(k);
+        const raw = col !== undefined ? Number(row[col] ?? 0) : 0;
+        const s = Number.isFinite(raw) ? Math.max(0, Math.min(1, raw > 1.0001 ? raw / 100.0 : raw)) : 0;
+        algoScores[k][num] = s;
+        const w = Number.isFinite(normalizedCurrent[k]) ? normalizedCurrent[k] : 0;
         combinedScore += s * w;
-      } catch {
-        algoScores[plugin.key][num] = 0;
-      }
-    });
+      });
+      ensembleScores[num] = combinedScore;
+    }
+  } else {
+    for (let num = 1; num <= 90; num++) {
+      let combinedScore = 0;
 
-    ensembleScores[num] = combinedScore;
+      algorithmRegistry.forEach((plugin) => {
+        if (!validKeys.includes(plugin.key)) return;
+        if (!hasMachineData && plugin.key === AlgoKey.MACHINE_TRANSFER) {
+          algoScores[plugin.key][num] = 0;
+          return;
+        }
+        try {
+          const res = plugin.evaluate(num, context);
+          const rawS =
+            typeof res.score === 'number' && Number.isFinite(res.score)
+              ? Math.max(0, Math.min(100, res.score))
+              : 0;
+          const s = rawS / 100.0;
+          algoScores[plugin.key][num] = s;
+          const w = Number.isFinite(normalizedCurrent[plugin.key])
+            ? normalizedCurrent[plugin.key]
+            : 0;
+          combinedScore += s * w;
+        } catch {
+          algoScores[plugin.key][num] = 0;
+        }
+      });
+
+      ensembleScores[num] = combinedScore;
+    }
   }
 
   // 3. Normalisation de la distribution sur le simplexe (somme = 1) et marginales d'inclusion (somme = K = 5)
@@ -759,10 +804,10 @@ export const executeClosedLoopAutopsy = async (
 
   // Audit Rétrospectif des Signaux Inter-Tirages & Calibration Bayesienne (Famille étanche, zéro donnée synthétique)
   const interDrawAudit =
-    auditInterDrawPatternsPostMortem(drawName, targetDrawIndex, rawHistory) || undefined;
+    auditInterDrawPatternsPostMortem(canonicalDraw, targetDrawIndex, rawHistory) || undefined;
 
   return {
-    drawName,
+    drawName: canonicalDraw,
     targetDrawDate: targetDraw.date,
     modelVersion: FORENSIC_MODEL_VERSION,
     actualWinners,
@@ -923,24 +968,32 @@ export const executeClosedLoopAutoAdjustment = async (
     auditContext?: string;
     timestamp?: string;
     allowDuplicateDraw?: boolean;
+    bypassPrudenceGate?: boolean;
+    frozenWeights?: AlgoWeights;
+    frozenSnapshot?: FrozenBallGeneSnapshot | null;
   }
 ): Promise<ClosedLoopAutoAdjustmentResult> => {
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
   // 1. Exécuter l'autopsie complète en boucle fermée
   const autopsyReport = await executeClosedLoopAutopsy(
-    drawName,
+    canonicalDraw,
     targetDrawIndex,
     rawHistory,
-    currentWeights
+    currentWeights,
+    {
+      frozenWeights: options?.frozenWeights,
+      frozenSnapshot: options?.frozenSnapshot,
+    }
   );
 
-  const history = purifyHistoryForDraw(drawName, rawHistory);
+  const history = purifyHistoryForDraw(canonicalDraw, rawHistory);
   const targetDraw = history[targetDrawIndex] || history[0];
   const priorHistory = history.slice(targetDrawIndex + 1);
 
-  const hasMachineData = drawHasMachineNumbers(drawName, priorHistory);
+  const hasMachineData = drawHasMachineNumbers(canonicalDraw, priorHistory);
 
   // 2. Évaluation des preuves empiriques strictement sur priorHistory (zéro fuite temporelle du tirage cible)
-  const proofMap = evaluateAlgoEmpiricalProof(drawName, priorHistory);
+  const proofMap = evaluateAlgoEmpiricalProof(canonicalDraw, priorHistory);
 
   // 3. Application du Micro-SGD avec verrouillage strict par preuve empirique sur le simplexe
   // RÈGLE D'OR AUDIT : La base de référence 'oldW' doit être contemporaine au tirage analysé (autopsyReport.initialWeights),
@@ -957,8 +1010,12 @@ export const executeClosedLoopAutoAdjustment = async (
     forcedZeroKeys.add(AlgoKey.MACHINE_TRANSFER);
   }
 
-  const effectiveLearningRate =
-    options?.learningRateOverride !== undefined
+  const prudenceLocked = Boolean(
+    autopsyReport.learningAudit?.prudenceModeActive && !options?.bypassPrudenceGate
+  );
+  const effectiveLearningRate = prudenceLocked
+    ? 0
+    : options?.learningRateOverride !== undefined
       ? options.learningRateOverride
       : autopsyReport.learningRate;
 
@@ -966,10 +1023,16 @@ export const executeClosedLoopAutoAdjustment = async (
     autopsyReport.temporalDriftMetrics?.driftResistanceFactor ?? 1.0;
 
   const causalAuditTrail: string[] = [
-    `Autopsie fermée exécutée sur ${drawName} (Tirage du ${targetDraw.date})`,
+    `Autopsie fermée exécutée sur ${canonicalDraw} (Tirage du ${targetDraw.date})`,
     `Performance rétrospective : Calibration=${autopsyReport.calibrationAccuracy}%, Brier=${autopsyReport.brierScore.toFixed(4)}, Hits Top 5=${autopsyReport.directHitsTop5.length}/5`,
     `Taux d'apprentissage continu η(t)=${(effectiveLearningRate * 100).toFixed(2)}% (Résistance dérive: ${(driftResistance * 100).toFixed(1)}%)`,
   ];
+
+  if (prudenceLocked) {
+    causalAuditTrail.push(
+      `Mode Prudence actif (${autopsyReport.learningAudit?.justificationSummary || 'fenêtre insuffisante'}) : poids conservés à l'identique sans mutation.`
+    );
+  }
 
   if (autopsyReport.nearMisses.length > 0) {
     causalAuditTrail.push(
@@ -980,13 +1043,15 @@ export const executeClosedLoopAutoAdjustment = async (
     );
   }
 
-  // Projection continue sur le simplexe avec rétrécissement Empirical-Bayes (sans verrou binaire)
-  const optimizedNormalized = projectWeightsWithContinuousProofShrinkage(
-    candidateWeights,
-    initialNormalized,
-    proofMap,
-    forcedZeroKeys
-  );
+  // Projection continue sur le simplexe avec rétrécissement Empirical-Bayes (gel strict sous mode Prudence)
+  const optimizedNormalized = prudenceLocked
+    ? initialNormalized
+    : projectWeightsWithContinuousProofShrinkage(
+        candidateWeights,
+        initialNormalized,
+        proofMap,
+        forcedZeroKeys
+      );
 
   // Tracer les deltas significatifs dans l'audit trail
   const topBoosted: string[] = [];
@@ -1017,16 +1082,16 @@ export const executeClosedLoopAutoAdjustment = async (
   // 4. Enregistrement via le Contrôleur d'Optimisation Centralisé (ou simulation pure sans effet de bord en dryRun)
   const appliedDirectly = !options?.dryRun;
   const isRetroactive = targetDrawIndex > 0;
-  const idempotencyKey = buildAutopsyIdempotencyKey(drawName, targetDraw, isRetroactive);
+  const idempotencyKey = buildAutopsyIdempotencyKey(canonicalDraw, targetDraw, isRetroactive);
 
   if (appliedDirectly && !options?.allowDuplicateDraw) {
-    const existingEntry = getProcessedAutopsyEntry(drawName, idempotencyKey);
+    const existingEntry = getProcessedAutopsyEntry(canonicalDraw, idempotencyKey);
     if (existingEntry) {
       causalAuditTrail.push(
         `Idempotence : tirage du ${targetDraw.date} déjà traité (${existingEntry.processedAt}) ; poids existants conservés sans écrasement.`
       );
       return {
-        drawName,
+        drawName: canonicalDraw,
         targetDrawDate: targetDraw.date,
         autopsyReport,
         previousWeights: initialNormalized,
@@ -1067,7 +1132,7 @@ export const executeClosedLoopAutoAdjustment = async (
 
   if (appliedDirectly) {
     const optResult = await applyOptimizedWeights({
-      drawName,
+      drawName: canonicalDraw,
       version: versionId,
       timestamp: options?.timestamp || deterministicTimestamp,
       weights: optimizedNormalized,
@@ -1081,14 +1146,14 @@ export const executeClosedLoopAutoAdjustment = async (
       isRetroactive,
     });
 
-    recordProcessedAutopsyEntry(drawName, idempotencyKey, {
+    recordProcessedAutopsyEntry(canonicalDraw, idempotencyKey, {
       optimizedWeights: optResult.appliedWeights,
       dnaRecord: optResult.dnaRecord,
       processedAt: new Date().toISOString(),
     });
 
     return {
-      drawName,
+      drawName: canonicalDraw,
       targetDrawDate: targetDraw.date,
       autopsyReport,
       previousWeights: initialNormalized,
@@ -1130,12 +1195,12 @@ export const executeClosedLoopAutoAdjustment = async (
   }
 
   const finalTimestamp = options?.timestamp || deterministicTimestamp;
-  const dnaFingerprint = computeModelDnaFingerprint(drawName, previewWeights);
+  const dnaFingerprint = computeModelDnaFingerprint(canonicalDraw, previewWeights);
   const specializations = extractSpecializations(previewWeights);
 
   const dryRunDnaRecord: ModelDnaRecord = {
-    id: `dna_${drawName.toLowerCase().replace(/\s+/g, '_')}_${versionId}`,
-    drawName,
+    id: `dna_${canonicalDraw.toLowerCase().replace(/\s+/g, '_')}_${versionId}`,
+    drawName: canonicalDraw,
     version: versionId,
     dnaFingerprint,
     timestamp: finalTimestamp,
@@ -1152,7 +1217,7 @@ export const executeClosedLoopAutoAdjustment = async (
   };
 
   return {
-    drawName,
+    drawName: canonicalDraw,
     targetDrawDate: targetDraw.date,
     autopsyReport,
     previousWeights: initialNormalized,

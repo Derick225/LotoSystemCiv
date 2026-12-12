@@ -268,7 +268,7 @@ export async function handleSelfLearn(
     // Lire la source canonique unique `model_weights_config` (avec version optimiste `weight_version`)
     const { data: current } = await supabase
       .from('model_weights_config')
-      .select('weights, weight_version, updated_at')
+      .select('weights, weight_version, model_version, sigmoid_slope, sigmoid_intercept, boosting_multiplier, prudence_mode_active, updated_at')
       .eq('draw_name', drawName)
       .maybeSingle();
 
@@ -279,6 +279,22 @@ export async function handleSelfLearn(
       ? canonicalizeGeneWeights(current.weights, { drawName, history })
       : createUniformGeneWeights({ drawName, history });
     const expectedVersion = typeof current?.weight_version === 'number' ? current.weight_version : null;
+
+    if (current?.prudence_mode_active === true) {
+      return new Response(
+        JSON.stringify({
+          success: true,
+          improved: false,
+          prudenceLocked: true,
+          weights: initialWeights,
+          weightVersion: expectedVersion ?? 1,
+          modelVersion: current?.model_version || FORENSIC_MODEL_VERSION,
+          delta: '0',
+          message: 'Mode Prudence actif : poids conservés sans mutation.',
+        }),
+        { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }
+      );
+    }
 
     let bestW = { ...initialWeights };
     const baselineScore = evaluateGenome(bestW, foldsData, drawName, history);
@@ -350,11 +366,17 @@ export async function handleSelfLearn(
     if (improved) {
       const normalizedBestW = canonicalizeGeneWeights(bestW, { drawName, history });
       const nowIso = new Date().toISOString();
+      const configMetaPreserve: Record<string, unknown> = {};
+      if (typeof current?.sigmoid_slope === 'number') configMetaPreserve.sigmoid_slope = current.sigmoid_slope;
+      if (typeof current?.sigmoid_intercept === 'number') configMetaPreserve.sigmoid_intercept = current.sigmoid_intercept;
+      if (typeof current?.boosting_multiplier === 'number') configMetaPreserve.boosting_multiplier = current.boosting_multiplier;
+      if (typeof current?.prudence_mode_active === 'boolean') configMetaPreserve.prudence_mode_active = current.prudence_mode_active;
 
       if (expectedVersion !== null) {
         const { data: updatedRows, error: updateErr } = await supabase
           .from('model_weights_config')
           .update({
+            ...configMetaPreserve,
             weights: normalizedBestW,
             weight_version: expectedVersion + 1,
             model_version: FORENSIC_MODEL_VERSION,
@@ -381,6 +403,7 @@ export async function handleSelfLearn(
       } else {
         const { error: upsertErr } = await supabase.from('model_weights_config').upsert(
           {
+            ...configMetaPreserve,
             draw_name: drawName,
             weights: normalizedBestW,
             weight_version: 1,
@@ -401,6 +424,7 @@ export async function handleSelfLearn(
       JSON.stringify({
         success: true,
         improved,
+        prudenceLocked: false,
         weights: bestW,
         weightVersion: persistedVersion,
         modelVersion: FORENSIC_MODEL_VERSION,

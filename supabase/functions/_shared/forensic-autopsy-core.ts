@@ -24,6 +24,7 @@ import {
   analyzeAll90BallsGeneAttributionServer,
   verifyPreDrawSnapshotHash,
 } from './forensic-90ball-audit.ts';
+import { resolveCanonicalDrawName } from './lotobonheur-parser.ts';
 
 export const AutopsyRequestSchema = z.object({
   snapshotId: z.string().uuid(),
@@ -188,7 +189,7 @@ export interface ForensicAutopsyDeps {
 }
 
 const normalizeDrawName = (name: string | null | undefined): string =>
-  (name ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
+  (resolveCanonicalDrawName(name ?? '') ?? (name ?? '').trim()).toLowerCase().replace(/\s+/g, ' ');
 
 const parseIsoDayUtc = (dateStr: string | null | undefined): string | null => {
   if (!dateStr || typeof dateStr !== 'string') return null;

@@ -28,7 +28,7 @@ import {
   UNIFORM_LOG_LOSS_BASELINE,
   UNIFORM_MARGINAL_PROB,
   projectScoresToCoherentMarginals,
-} from '../../../supabase/functions/_shared/forensic-learning-engine.ts';
+} from '../../shared/forensicLearningCore';
 
 export interface ChannelAttributionInput {
   /** Clés des canaux dans l'ordre déterministe de l'appelant (Object.values(AlgoKey)) */

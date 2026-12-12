@@ -1,6 +1,6 @@
 
 import { DrawResult, ProjectionItem, TopFollowerAnalysis, AlgoWeights } from '../types';
-import { DRAW_SCHEDULE, isDrawWithoutMachine, getDrawFullTimestamp } from '../constants';
+import { DRAW_SCHEDULE, isDrawWithoutMachine, getDrawFullTimestamp, resolveCanonicalOfficialDrawName } from '../constants';
 import { supabase, isSupabaseConfigured } from './supabaseClient';
 import { getProjectionsAsync, getFollowersAnalysisAsync } from './mathService';
 import { apiClient } from '../core/api/apiClient';
@@ -114,7 +114,11 @@ export const normalizeDate = (dateStr: string): string => {
 };
 
 const normalizeDrawName = (name: string): string => {
-    return name.trim().charAt(0).toUpperCase() + name.trim().slice(1).toLowerCase().replace(/(\s[a-z])/g, (c) => c.toUpperCase());
+    const canonical = resolveCanonicalOfficialDrawName(name);
+    if (canonical) return canonical;
+    const trimmed = name.trim();
+    if (!trimmed) return '';
+    return trimmed.charAt(0).toUpperCase() + trimmed.slice(1).toLowerCase().replace(/(\s[a-z])/g, (c) => c.toUpperCase());
 };
 
 export function getDrawTimestamp(dateStr: string, drawName?: string, explicitTime?: string): number {

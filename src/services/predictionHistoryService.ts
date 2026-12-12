@@ -24,7 +24,7 @@ import {
   CANONICAL_GENE_KEYS,
   DOMAIN_SIZE,
   reconstructDeterministicGeneScores,
-} from '../../supabase/functions/_shared/forensic-learning-engine.ts';
+} from '../shared/forensicLearningCore';
 import {
   getDrawException,
   getScheduledWeekdaysForDraw,
@@ -37,6 +37,24 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{
 const ORCHESTRATION_PREFIX = 'orch_patterns_';
 const LEARNING_SESSION_KEY_PREFIX = 'learning_sess_';
 const HISTORY_KEY_PREFIX = 'pred_';
+
+const toCanonicalHistoryDrawKey = (drawName?: string | null): string => {
+  const raw = String(drawName || '').trim();
+  if (!raw) return '';
+  return (resolveCanonicalOfficialDrawName(raw) ?? raw)
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/^(loto|tirage)\s+/i, '')
+    .replace(/[\s\-_/]+/g, ' ')
+    .trim();
+};
+
+const isSameDraw = (a?: string | null, b?: string | null): boolean => {
+  const ka = toCanonicalHistoryDrawKey(a);
+  const kb = toCanonicalHistoryDrawKey(b);
+  return ka.length > 0 && ka === kb;
+};
 
 // CONSTANTES TEMPORELLES DÉTERMINISTES (Zéro Nombre Magique)
 const TIME_CONSTANTS = {
@@ -107,7 +125,7 @@ export const getOldPredictionsCount = async (
 ): Promise<{ oldItemsCount: number; totalCount: number; oldestTimestamp: number | null; cutoffTimestamp: number }> => {
   const cutoffTimestamp = Date.now() - maxAgeDays * STORAGE_RETENTION_CONSTANTS.DAY_IN_MS;
   const all = await getLocalHistory();
-  const filtered = drawName ? all.filter(p => p.drawName?.toLowerCase() === drawName.toLowerCase()) : all;
+  const filtered = drawName ? all.filter(p => isSameDraw(p.drawName, drawName)) : all;
   
   const oldItems = filtered.filter(p => p.timestamp < cutoffTimestamp);
   const oldestTimestamp = filtered.length > 0 ? filtered[filtered.length - 1].timestamp : null;
@@ -130,7 +148,7 @@ export const purgeOldPredictionLogs = async (
 ): Promise<{ purgedCount: number; remainingCount: number }> => {
   const cutoffTimestamp = Date.now() - maxAgeDays * STORAGE_RETENTION_CONSTANTS.DAY_IN_MS;
   const all = await getLocalHistory();
-  const targetItems = drawName ? all.filter(p => p.drawName?.toLowerCase() === drawName.toLowerCase()) : all;
+  const targetItems = drawName ? all.filter(p => isSameDraw(p.drawName, drawName)) : all;
   const oldItems = targetItems.filter(p => p.timestamp < cutoffTimestamp);
 
   if (oldItems.length > 0) {
@@ -225,8 +243,8 @@ const getLocalHistory = async (): Promise<PredictionHistoryItem[]> => {
 export const findMatchingResultForPrediction = (prediction: PredictionHistoryItem, historyUpdates: DrawResult[]): DrawResult | null => {
   if (!historyUpdates || historyUpdates.length === 0) return null;
   const predTime = prediction.timestamp;
-  const targetNorm = prediction.drawName ? prediction.drawName.trim().toLowerCase() : '';
-  const drawInfo = ALL_DRAWS.find(d => d.name.trim().toLowerCase() === targetNorm);
+  const canonicalPredDraw = resolveCanonicalOfficialDrawName(prediction.drawName) ?? prediction.drawName;
+  const drawInfo = ALL_DRAWS.find(d => isSameDraw(d.name, canonicalPredDraw));
   const timeStr = drawInfo ? drawInfo.time : "13:00";
   const [drawHour, drawMinute] = timeStr.split(':').map(Number);
 
@@ -236,7 +254,7 @@ export const findMatchingResultForPrediction = (prediction: PredictionHistoryIte
   for (const d of historyUpdates) {
     if (!d.date) continue;
     const resultDrawName = d.drawName || (d as unknown as Record<string, unknown>).draw_name as string;
-    if (resultDrawName && prediction.drawName && resultDrawName.trim().toLowerCase() !== prediction.drawName.trim().toLowerCase()) {
+    if (resultDrawName && prediction.drawName && !isSameDraw(resultDrawName, prediction.drawName)) {
       continue;
     }
     const parsedDate = parseDateSafely(d.date);
@@ -339,8 +357,9 @@ export const getPredictionResolutionStatus = (
 // ... (existing imports)
 
 export const syncAllHistory = async (drawName: string): Promise<PredictionHistoryItem[]> => {
+    const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
     const all = await getLocalHistory();
-    const local = all.filter(p => p.drawName?.toLowerCase() === drawName?.toLowerCase());
+    const local = all.filter(p => isSameDraw(p.drawName, canonicalDraw));
     try {
         const synced = await syncPredictions(local);
         
@@ -352,7 +371,7 @@ export const syncAllHistory = async (drawName: string): Promise<PredictionHistor
         }
         
         // Sync snapshots implicitly
-        syncPredictionSnapshots(drawName).catch(e => console.error(e));
+        syncPredictionSnapshots(canonicalDraw).catch(e => console.error(e));
         
         return synced;
     } catch (e) {
@@ -362,10 +381,8 @@ export const syncAllHistory = async (drawName: string): Promise<PredictionHistor
 };
 
 export const getPredictionHistoryAsync = async (drawName: string): Promise<PredictionHistoryItem[]> => {
-    // On tente une synchro rapide en arrière-plan si on est en ligne ?
-    // Pour l'instant, on retourne le local, et l'UI déclenchera la synchro explicite.
     const all = await getLocalHistory();
-    return all.filter(p => p.drawName?.toLowerCase() === drawName?.toLowerCase());
+    return all.filter(p => isSameDraw(p.drawName, drawName));
 };
 
 const LATEST_PRED_KEY_PREFIX = 'nexus_latest_prediction_';
@@ -376,12 +393,13 @@ const LATEST_PRED_KEY_PREFIX = 'nexus_latest_prediction_';
  */
 export const getLatestPredictionForDraw = async (drawName: string): Promise<Prediction | null> => {
     if (!drawName) return null;
-    const cleanDraw = drawName.trim().toLowerCase();
+    const cleanDraw = toCanonicalHistoryDrawKey(drawName);
     const key = `${LATEST_PRED_KEY_PREFIX}${cleanDraw}`;
+    const legacyKey = `${LATEST_PRED_KEY_PREFIX}${drawName.trim().toLowerCase()}`;
     
-    // 1. Essai IndexedDB
+    // 1. Essai IndexedDB (clé canonique puis clé héritée)
     try {
-        const cached = await get(key);
+        const cached = (await get(key)) ?? (legacyKey !== key ? await get(legacyKey) : undefined);
         if (cached) {
             const parsed = typeof cached === 'string' ? JSON.parse(cached) : cached;
             if (parsed && Array.isArray(parsed.suggestedNumbers)) {
@@ -395,7 +413,7 @@ export const getLatestPredictionForDraw = async (drawName: string): Promise<Pred
     // 2. Essai localStorage de secours
     try {
         if (typeof window !== 'undefined' && window.localStorage) {
-            const raw = window.localStorage.getItem(key);
+            const raw = window.localStorage.getItem(key) ?? (legacyKey !== key ? window.localStorage.getItem(legacyKey) : null);
             if (raw) {
                 const parsed = JSON.parse(raw);
                 if (parsed && Array.isArray(parsed.suggestedNumbers)) {
@@ -426,7 +444,7 @@ export const getLatestPredictionForDraw = async (drawName: string): Promise<Pred
  */
 export const saveLatestPredictionForDraw = async (drawName: string, prediction: Prediction): Promise<void> => {
     if (!drawName || !prediction) return;
-    const cleanDraw = drawName.trim().toLowerCase();
+    const cleanDraw = toCanonicalHistoryDrawKey(drawName);
     const key = `${LATEST_PRED_KEY_PREFIX}${cleanDraw}`;
     const payload = JSON.stringify(prediction);
 
@@ -741,7 +759,7 @@ export const updatePredictionFeedback = async (id: string, feedback: PredictionF
 
 export const clearPredictionHistory = async (drawName: string) => {
     const all = await getLocalHistory();
-    const toDelete = all.filter(p => p.drawName?.toLowerCase() === drawName?.toLowerCase());
+    const toDelete = all.filter(p => isSameDraw(p.drawName, drawName));
     const { delMany } = await import( 'idb-keyval');
     const keysToDelete = toDelete.map(p => `${HISTORY_KEY_PREFIX}${p.id}`);
     if (keysToDelete.length > 0) {
@@ -834,7 +852,8 @@ export const getAllLearningSessions = async (): Promise<LearningSession[]> => {
 };
 
 export const saveLearningSession = async (drawName: string, sessionData: Omit<LearningSession, 'id' | 'timestamp' | 'drawName'>) => {
-    const seed = `${drawName}_${Date.now()}_calibration`;
+    const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+    const seed = `${canonicalDraw}_${Date.now()}_calibration`;
     let hashVal = 0;
     for (let i = 0; i < seed.length; i++) {
         hashVal = (hashVal << 5) - hashVal + seed.charCodeAt(i);
@@ -844,7 +863,7 @@ export const saveLearningSession = async (drawName: string, sessionData: Omit<Le
 
     const session: LearningSession = {
         id: deterministicId,
-        drawName,
+        drawName: canonicalDraw,
         timestamp: Date.now(),
         ...sessionData
     };
@@ -858,7 +877,7 @@ export const saveLearningSession = async (drawName: string, sessionData: Omit<Le
     }
     
     // Sync background via offline queue
-    offlineQueueService.enqueue('learning_session', drawName, session).catch(e => {
+    offlineQueueService.enqueue('learning_session', canonicalDraw, session).catch(e => {
         console.error("Learning session offline enqueue failed", e);
     });
     
@@ -867,11 +886,12 @@ export const saveLearningSession = async (drawName: string, sessionData: Omit<Le
 
 export const getLearningSessions = async (drawName: string): Promise<LearningSession[]> => {
     const all = await getAllLearningSessions();
-    return all.filter(s => s.drawName?.toLowerCase() === drawName?.toLowerCase());
+    return all.filter(s => isSameDraw(s.drawName, drawName));
 };
 
 export const syncLearningSessionsWithCloud = async (drawName: string) => {
-    const local = await getLearningSessions(drawName);
+    const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+    const local = await getLearningSessions(canonicalDraw);
     try {
         const synced = await syncLearningSessions(local);
         const { setMany } = await import( 'idb-keyval');
@@ -887,7 +907,8 @@ export const syncLearningSessionsWithCloud = async (drawName: string) => {
 
 export const getOrchestrationPatternsAsync = async (drawName: string): Promise<OrchestrationPattern[]> => {
     try {
-        const raw = await get(`${ORCHESTRATION_PREFIX}${drawName}`);
+        const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+        const raw = (await get(`${ORCHESTRATION_PREFIX}${canonicalDraw}`)) ?? (canonicalDraw !== drawName ? await get(`${ORCHESTRATION_PREFIX}${drawName}`) : undefined);
         return raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : [];
     } catch (e) { return []; }
 };
@@ -1011,8 +1032,7 @@ export const queryPredictionHistoryIndexed = async (
   let filtered = all;
 
   if (filter.drawName) {
-    const targetDraw = filter.drawName.trim().toLowerCase();
-    filtered = filtered.filter(p => p.drawName?.toLowerCase() === targetDraw);
+    filtered = filtered.filter(p => isSameDraw(p.drawName, filter.drawName));
   }
 
   if (filter.startDate) {

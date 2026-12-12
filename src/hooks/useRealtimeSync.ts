@@ -15,6 +15,18 @@ export interface SnapshotRealtimeTransition {
     drawName: string;
 }
 
+const canonicalizeSyncDrawName = (name?: string | null): string => {
+    const trimmed = String(name || '').trim();
+    if (!trimmed) return '';
+    return resolveCanonicalOfficialDrawName(trimmed) ?? trimmed;
+};
+
+const isSameCanonicalDraw = (a?: string | null, b?: string | null): boolean => {
+    const ca = canonicalizeSyncDrawName(a);
+    const cb = canonicalizeSyncDrawName(b);
+    return Boolean(ca && cb && ca.toLowerCase() === cb.toLowerCase());
+};
+
 /**
  * Résout une transition realtime sur la table `prediction_snapshots`.
  * Les handlers Supabase/Edge passent le statut de `'PENDING'` à `'COMPLETED'` ou `'CANCELLED'`.
@@ -25,7 +37,8 @@ export const resolveSnapshotRealtimeTransition = (
 ): SnapshotRealtimeTransition => {
     const newStatus = String(newRecord?.status || '').toUpperCase();
     const oldStatus = String(oldRecord?.status || '').toUpperCase();
-    const drawName = String(newRecord?.draw_name || oldRecord?.draw_name || '');
+    const rawDrawName = String(newRecord?.draw_name || oldRecord?.draw_name || '');
+    const drawName = canonicalizeSyncDrawName(rawDrawName) || rawDrawName;
 
     if (newStatus === 'COMPLETED' && oldStatus !== 'COMPLETED') {
         return { kind: 'completed', drawName };
@@ -108,7 +121,8 @@ export const useRealtimeSync = () => {
                     const eventType = payload.eventType;
                     const newRecord = (payload.new || {}) as Record<string, unknown>;
                     const oldRecord = (payload.old || {}) as Record<string, unknown>;
-                    const changedDraw = String(newRecord.draw_name || oldRecord.draw_name || '');
+                    const changedDrawRaw = String(newRecord.draw_name || oldRecord.draw_name || '');
+                    const changedDraw = canonicalizeSyncDrawName(changedDrawRaw);
                     const changedDate = String(newRecord.date || oldRecord.date || '');
                     const changedId = newRecord.id ? String(newRecord.id) : undefined;
 
@@ -122,7 +136,7 @@ export const useRealtimeSync = () => {
                     queryClient.invalidateQueries({ queryKey: lotteryKeys.all });
 
                     // Si le tirage actuel ouvert est affecté ou modifié, on rafraîchit automatiquement l'interface
-                    if (drawName && changedDraw === drawName) {
+                    if (drawName && isSameCanonicalDraw(changedDraw, drawName)) {
                         refreshData(drawName, true);
                     }
 
@@ -160,19 +174,40 @@ export const useRealtimeSync = () => {
                     const eventType = payload.eventType;
                     if (eventType !== 'INSERT' && eventType !== 'UPDATE') return;
                     const newRecord = (payload.new || {}) as Record<string, unknown>;
-                    const changedDraw = String(newRecord.draw_name || '').trim();
+                    const changedDraw = canonicalizeSyncDrawName(String(newRecord.draw_name || '').trim());
                     const rawWeights = newRecord.weights as Record<string, unknown> | undefined;
                     const updatedAt = typeof newRecord.updated_at === 'string' ? newRecord.updated_at : undefined;
                     if (!changedDraw || !rawWeights || typeof rawWeights !== 'object') return;
 
+                    const metadata = {
+                        weightVersion: typeof newRecord.weight_version === 'number' && Number.isFinite(newRecord.weight_version)
+                            ? newRecord.weight_version
+                            : undefined,
+                        modelVersion: typeof newRecord.model_version === 'string' && newRecord.model_version.trim()
+                            ? newRecord.model_version.trim()
+                            : undefined,
+                        sigmoid_slope: typeof newRecord.sigmoid_slope === 'number' && Number.isFinite(newRecord.sigmoid_slope)
+                            ? newRecord.sigmoid_slope
+                            : undefined,
+                        sigmoid_intercept: typeof newRecord.sigmoid_intercept === 'number' && Number.isFinite(newRecord.sigmoid_intercept)
+                            ? newRecord.sigmoid_intercept
+                            : undefined,
+                        boosting_multiplier: typeof newRecord.boosting_multiplier === 'number' && Number.isFinite(newRecord.boosting_multiplier)
+                            ? newRecord.boosting_multiplier
+                            : undefined,
+                        prudence_mode_active: typeof newRecord.prudence_mode_active === 'boolean'
+                            ? newRecord.prudence_mode_active
+                            : undefined,
+                    };
+
                     import('../services/prediction/weightsManager')
                         .then(({ applyRemoteModelWeightsSnapshot }) =>
-                            applyRemoteModelWeightsSnapshot(changedDraw, rawWeights, updatedAt)
+                            applyRemoteModelWeightsSnapshot(changedDraw, rawWeights, updatedAt, metadata)
                         )
                         .then((applied) => {
                             if (applied) {
                                 queryClient.invalidateQueries({ queryKey: lotteryKeys.all });
-                                logger.debug({ changedDraw }, '[Realtime] Poids model_weights_config synchronisés depuis le cloud.');
+                                logger.debug({ changedDraw, weightVersion: metadata.weightVersion }, '[Realtime] Poids model_weights_config synchronisés depuis le cloud.');
                             }
                         })
                         .catch((err) => {
@@ -235,7 +270,7 @@ export const useRealtimeSync = () => {
             const targetDraw = customEvent.detail?.drawName || drawName;
             const source = customEvent.detail?.source;
             queryClient.invalidateQueries({ queryKey: lotteryKeys.all });
-            if (targetDraw && (targetDraw === drawName || targetDraw === 'ALL') && source !== 'background-delta') {
+            if (targetDraw && (isSameCanonicalDraw(targetDraw, drawName) || targetDraw === 'ALL') && source !== 'background-delta') {
                 logger.debug({ targetDraw }, `[Local Sync Event] Rafraîchissement des données`);
                 refreshData(drawName || targetDraw, true);
             }
@@ -281,8 +316,8 @@ export const useRealtimeSync = () => {
                             })
                         );
                     }
-                    if (drawName && drawName === transition.drawName) {
-                        refreshData(transition.drawName, true);
+                    if (drawName && isSameCanonicalDraw(drawName, transition.drawName)) {
+                        refreshData(drawName, true);
                     }
                 }
             })

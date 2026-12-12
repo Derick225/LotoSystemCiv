@@ -12,7 +12,7 @@ import type {
   ForensicConfidence,
 } from "../../types";
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
-import { drawHasMachineNumbers } from "../../config/networks";
+import { drawHasMachineNumbers, resolveCanonicalOfficialDrawName } from "../../config/networks";
 import { toCanonicalIsoDate } from "../drawScheduleExceptionService";
 import { getAlgoWeights } from "../prediction/predictionFacade";
 import { normalizeWeights, getDefaultWeights } from "../prediction/weightsManager";
@@ -25,8 +25,9 @@ import { analyzeAll90BallsGeneAttribution } from "./geneAttributionAnalyzer";
 import {
   DOMAIN_SIZE,
   DRAW_PICK_SIZE,
+  computeCanonicalExactHitsAndNearMisses,
   projectScoresToCoherentMarginals,
-} from "../../../supabase/functions/_shared/forensic-learning-engine.ts";
+} from "../../shared/forensicLearningCore";
 import { fetchResults } from "../lotteryService";
 import { generateAutopsyAnalysis } from "../geminiService";
 import { analyzeForManipulation } from "../forensicAuditService";
@@ -109,14 +110,15 @@ export const performForensicAnalysis = async (
   fullHistory?: DrawResult[],
   options?: ForensicAnalysisOptions
 ): Promise<ForensicReport> => {
+  const canonicalDrawName = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
   const matches: ForensicEvidence[] = [];
   const actualSet = new Set(actualWinningNumbers);
   const algoImpacts: Record<string, number> = {};
   const leakageFlags = new Set<string>();
 
   if (!fullHistory) {
-    const { data } = await fetchResults(drawName);
-    fullHistory = purifyHistoryForDraw(drawName, data);
+    const { data } = await fetchResults(canonicalDrawName);
+    fullHistory = purifyHistoryForDraw(canonicalDrawName, data);
   }
 
   const targetIsoDate = toCanonicalIsoDate(date);
@@ -168,7 +170,7 @@ export const performForensicAnalysis = async (
       if (!resolvedSnapshot) {
         resolvedSnapshot = await getPredictionSnapshotById(predictionId);
       }
-      const historyItems = await getPredictionHistoryAsync(drawName);
+      const historyItems = await getPredictionHistoryAsync(canonicalDrawName);
       const matched = historyItems.find((item) => item.id === predictionId);
       if (matched?.prediction) {
         antiConsensusActive = matched.prediction.adversarialApplied || false;
@@ -197,8 +199,8 @@ export const performForensicAnalysis = async (
   }
 
   // Résolution déterministe des poids d'inférence pré-tirage (pas les poids courants post-tirage !)
-  const hasMachineHistory = drawHasMachineNumbers(drawName, priorHistory);
-  const liveWeights: AlgoWeights = await getAlgoWeights(drawName).catch(() => getDefaultWeights());
+  const hasMachineHistory = drawHasMachineNumbers(canonicalDrawName, priorHistory);
+  const liveWeights: AlgoWeights = await getAlgoWeights(canonicalDrawName).catch(() => getDefaultWeights());
   let rawWeightsSource: Record<string, number>;
   if (storedPredictionWeights && Object.keys(storedPredictionWeights).length > 0) {
     rawWeightsSource = storedPredictionWeights;
@@ -287,9 +289,13 @@ export const performForensicAnalysis = async (
     return rev >= 1 && rev <= 90 && rev !== n ? rev : null;
   };
 
-  // 2. Analyse Balistique des Hits et Écarts (Voisin circulaire ±1 sur Z/90Z dédupliqué par gagnant)
-  const claimedVoisinWinners = new Set<number>(
-    predictedNumbers.filter((p) => actualSet.has(p))
+  // 2. Analyse Balistique des Hits et Écarts (Voisin circulaire ±1 sur Z/90Z canoniquement dédupliqué par gagnant)
+  const canonicalBallistics = computeCanonicalExactHitsAndNearMisses(
+    predictedNumbers,
+    actualWinningNumbers
+  );
+  const canonicalVoisinByPredicted = new Map(
+    canonicalBallistics.nearMissDetails.map((nm) => [nm.predicted, nm])
   );
   predictedNumbers.forEach((pred) => {
     if (actualSet.has(pred)) {
@@ -312,28 +318,15 @@ export const performForensicAnalysis = async (
         });
         found = true;
       }
-      const minus1 = pred > 1 ? pred - 1 : 90;
-      const plus1 = pred < 90 ? pred + 1 : 1;
-      if (!found && actualSet.has(minus1) && !claimedVoisinWinners.has(minus1)) {
-        claimedVoisinWinners.add(minus1);
+      const canonicalVoisin = canonicalVoisinByPredicted.get(pred);
+      if (!found && canonicalVoisin) {
         matches.push({
           predicted: pred,
-          actual: minus1,
+          actual: canonicalVoisin.actual,
           errorType: "Voisin",
-          delta: "-1",
+          delta: canonicalVoisin.type,
           suggestedCorrection:
-            "Ajustement Mineur (diagnostique uniquement) : Adjacence circulaire -1.",
-        });
-        found = true;
-      } else if (!found && actualSet.has(plus1) && !claimedVoisinWinners.has(plus1)) {
-        claimedVoisinWinners.add(plus1);
-        matches.push({
-          predicted: pred,
-          actual: plus1,
-          errorType: "Voisin",
-          delta: "+1",
-          suggestedCorrection:
-            "Ajustement Mineur (diagnostique uniquement) : Adjacence circulaire +1.",
+            `Ajustement Mineur (diagnostique uniquement) : Adjacence circulaire ${canonicalVoisin.type}.`,
         });
         found = true;
       }
@@ -727,18 +720,14 @@ export const performForensicAnalysis = async (
     });
   }
 
-  matches
-    .filter((m) => m.errorType === "Voisin")
-    .forEach((m) => {
-      if (m.actual) {
-        nearMisses.push({
-          predicted: m.predicted,
-          actual: m.actual,
-          distance: 1,
-          errorType: m.errorType,
-        });
-      }
+  canonicalBallistics.nearMissDetails.forEach((nm) => {
+    nearMisses.push({
+      predicted: nm.predicted,
+      actual: nm.actual,
+      distance: 1,
+      errorType: "Voisin",
     });
+  });
 
   if (missed.length > 0) {
     const decadesMissed = missed.map((m) => Math.floor(m.number / 10));
@@ -791,8 +780,8 @@ export const performForensicAnalysis = async (
   });
 
   // 9. XAI - Autopsie Littéraire (définition canonique : exactHits Top-5 et Voisin circulaire ±1)
-  const exactHitsCount = matches.filter((m) => m.errorType === "Hit").length;
-  const nearMissesCount = matches.filter((m) => m.errorType === "Voisin").length;
+  const exactHitsCount = canonicalBallistics.exactHits;
+  const nearMissesCount = canonicalBallistics.nearMissCount;
   let machineHits = 0;
   predictedNumbers.forEach((n) => {
     if (machineNumbers.includes(n)) machineHits++;
@@ -801,7 +790,7 @@ export const performForensicAnalysis = async (
   let aiAutopsy = null;
   if (!skipLLM) {
     aiAutopsy = await generateAutopsyAnalysis(
-      drawName,
+      canonicalDrawName,
       predictedNumbers,
       actualWinningNumbers,
       machineNumbers,
@@ -972,7 +961,7 @@ export const performForensicAnalysis = async (
   }
 
   // Hash déterministe pour l'ID (invariant par rapport au contenu afin que les mises à jour tardives réconcilient le même rapport)
-  const seed = `${drawName}_${date}_${predictionId || ""}_${drawResultId || ""}`;
+  const seed = `${canonicalDrawName}_${date}_${predictionId || ""}_${drawResultId || ""}`;
   let hashVal = 0;
   for (let i = 0; i < seed.length; i++) {
     hashVal = (hashVal << 5) - hashVal + seed.charCodeAt(i);
@@ -1111,7 +1100,7 @@ export const performForensicAnalysis = async (
 
   return {
     id: deterministicId,
-    drawName,
+    drawName: canonicalDrawName,
     date,
     timestamp: parseDateSafely(date).toISOString(),
     combo: [...actualWinningNumbers].sort((a, b) => a - b),

@@ -1,5 +1,5 @@
 import { corsHeaders } from "../../_shared/cors.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
+import { createClient } from "supabase";
 import {
   CANONICAL_GENE_KEYS,
   FORENSIC_MODEL_VERSION,
@@ -90,10 +90,10 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
       history = data;
     }
 
-    // Fetch current canonical weights from model_weights_config
+    // Fetch current canonical weights & calibration metadata from model_weights_config
     const { data: configRow } = await supabase
       .from("model_weights_config")
-      .select("weights, weight_version")
+      .select("weights, weight_version, model_version, sigmoid_slope, sigmoid_intercept, boosting_multiplier, prudence_mode_active")
       .eq("draw_name", drawName)
       .maybeSingle();
 
@@ -105,6 +105,19 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
         : configRow?.weights
           ? canonicalizeGeneWeights(configRow.weights, { drawName, history })
           : createUniformGeneWeights({ drawName, history });
+
+    if (configRow?.prudence_mode_active === true) {
+      return new Response(
+        JSON.stringify({
+          status: "prudence_locked",
+          prudenceLocked: true,
+          optimizedWeights: currentWeights,
+          weightVersion: expectedVersion ?? 1,
+          modelVersion: configRow?.model_version || FORENSIC_MODEL_VERSION,
+        }),
+        { headers: { ...corsHeaders, "Content-Type": "application/json" } }
+      );
+    }
 
     const forcedZeroKeys = buildForcedZeroGeneKeys({ drawName, history });
     const allKeys = [...CANONICAL_GENE_KEYS];
@@ -277,10 +290,17 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
     const nowIso = new Date().toISOString();
     let persistedVersion = expectedVersion ?? 1;
 
+    const configMetaPreserve: Record<string, unknown> = {};
+    if (typeof configRow?.sigmoid_slope === "number") configMetaPreserve.sigmoid_slope = configRow.sigmoid_slope;
+    if (typeof configRow?.sigmoid_intercept === "number") configMetaPreserve.sigmoid_intercept = configRow.sigmoid_intercept;
+    if (typeof configRow?.boosting_multiplier === "number") configMetaPreserve.boosting_multiplier = configRow.boosting_multiplier;
+    if (typeof configRow?.prudence_mode_active === "boolean") configMetaPreserve.prudence_mode_active = configRow.prudence_mode_active;
+
     if (expectedVersion !== null) {
       const { data: updatedRows, error: updateError } = await supabase
         .from("model_weights_config")
         .update({
+          ...configMetaPreserve,
           weights: newWeights,
           weight_version: expectedVersion + 1,
           model_version: FORENSIC_MODEL_VERSION,
@@ -298,6 +318,7 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
     } else {
       const { error: upsertError } = await supabase.from("model_weights_config").upsert(
         {
+          ...configMetaPreserve,
           draw_name: drawName,
           weights: newWeights,
           weight_version: 1,
@@ -314,6 +335,7 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
     return new Response(
       JSON.stringify({
         status: "success",
+        prudenceLocked: false,
         optimizedWeights: newWeights,
         weightVersion: persistedVersion,
         modelVersion: FORENSIC_MODEL_VERSION,

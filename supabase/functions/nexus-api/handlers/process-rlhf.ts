@@ -11,7 +11,7 @@ import { resolveCanonicalDrawName } from '../../_shared/lotobonheur-parser.ts';
 
 const RLHFRequestSchema = z.object({
   predictionId: z.string().uuid(),
-  rating: z.enum(['Visionnaire', 'Performante', 'Incohérente', 'Échec total']),
+  rating: z.enum(['Visionnaire', 'Performante', 'Standard', 'Incohérente', 'Échec total']),
   drawName: z.string(),
   actualHits: z.number().optional(),
   user_comment: z.string().optional(),
@@ -66,9 +66,33 @@ export async function handleProcessRlhf(req: Request, reqBody?: any): Promise<Re
 
     const { predictionId, rating, drawName: rawDrawName, actualHits, user_comment } = validation.data;
     const drawName = resolveCanonicalDrawName(rawDrawName) || rawDrawName.trim();
+    const isAdmin = user.app_metadata?.role === 'admin';
 
-    // 1. Enregistrer le feedback dans la table predictions (strictement limité au propriétaire)
-    const { error: updateError } = await supabase
+    // Vérification stricte d'appartenance (ou admin) et chargement des poids figés pré-tirage
+    const { data: predRow, error: predFetchError } = await supabase
+      .from('predictions')
+      .select('id, user_id, prediction')
+      .eq('id', predictionId)
+      .maybeSingle();
+
+    if (predFetchError) {
+      throw new Error(`Erreur lecture prédiction: ${predFetchError.message}`);
+    }
+    if (!predRow) {
+      return new Response(JSON.stringify({ error: 'Prédiction introuvable.' }), {
+        status: 404,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+    if (!isAdmin && predRow.user_id && predRow.user_id !== user.id) {
+      return new Response(JSON.stringify({ error: 'Accès refusé: prédiction appartenant à un autre utilisateur.' }), {
+        status: 403,
+        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+      });
+    }
+
+    // 1. Enregistrer le feedback dans la table predictions (limité au propriétaire ou admin vérifié)
+    let updateQuery = supabase
       .from('predictions')
       .update({
         feedback: {
@@ -78,24 +102,28 @@ export async function handleProcessRlhf(req: Request, reqBody?: any): Promise<Re
           processedAt: new Date().toISOString(),
         },
       })
-      .eq('id', predictionId)
-      .eq('user_id', user.id);
+      .eq('id', predictionId);
+    if (!isAdmin) {
+      updateQuery = updateQuery.eq('user_id', user.id);
+    }
+    const { error: updateError } = await updateQuery;
 
     if (updateError) {
       console.error('Erreur lors de la mise à jour de la prédiction:', updateError);
     }
 
-    // 2. Ajuster les poids globaux sur model_weights_config (réservé administrateur pour éviter l'empoisonnement)
+    // 2. Ajuster les poids globaux sur model_weights_config (réservé administrateur, bloqué si prudence_mode_active)
     let globalWeightsUpdated = false;
-    const isAdmin = user.app_metadata?.role === 'admin';
+    let prudenceLocked = false;
 
     if (isAdmin) {
       const { data: configRow } = await supabase
         .from('model_weights_config')
-        .select('weights, weight_version')
+        .select('weights, weight_version, model_version, sigmoid_slope, sigmoid_intercept, boosting_multiplier, prudence_mode_active')
         .eq('draw_name', drawName)
         .maybeSingle();
 
+      prudenceLocked = configRow?.prudence_mode_active === true;
       const expectedVersion = typeof configRow?.weight_version === 'number' ? configRow.weight_version : null;
       const baseWeights = configRow?.weights
         ? canonicalizeGeneWeights(configRow.weights, { drawName })
@@ -105,34 +133,52 @@ export async function handleProcessRlhf(req: Request, reqBody?: any): Promise<Re
       const ratingDeltas: Record<string, number> = {
         Visionnaire: scale * Math.exp(-1.0),
         Performante: scale * Math.exp(-2.0),
+        Standard: 0.0,
         Incohérente: -scale * Math.exp(-1.0),
         'Échec total': -scale * Math.exp(-0.5),
       };
-      const adjustment = ratingDeltas[rating] || 0.0;
+      const adjustment = ratingDeltas[rating] ?? 0.0;
 
-      if (Math.abs(adjustment) > 0) {
-        const { data: predRow } = await supabase
-          .from('predictions')
-          .select('weights_used')
-          .eq('id', predictionId)
-          .maybeSingle();
+      if (!prudenceLocked && Math.abs(adjustment) > 0) {
+        const predJson = (predRow.prediction as Record<string, any> | null) || null;
+        let predDna: Record<string, unknown> | null =
+          (predJson?.decisionDna as Record<string, unknown> | null) ||
+          (predJson?.walkForwardCalibration?.channelWeights as Record<string, unknown> | null) ||
+          null;
 
-        const predDna = (predRow?.weights_used as Record<string, unknown> | null) || null;
+        if (!predDna) {
+          const { data: snapRow } = await supabase
+            .from('prediction_snapshots')
+            .select('decision_dna')
+            .eq('id', predictionId)
+            .maybeSingle();
+          predDna = (snapRow?.decision_dna as Record<string, unknown> | null) || null;
+        }
+
         const candidateWeights: Record<string, number> = { ...baseWeights };
 
         for (const key of CANONICAL_GENE_KEYS) {
           const predWeight = predDna ? Number(predDna[key] ?? 0) : baseWeights[key];
-          const directionalFactor = Number.isFinite(predWeight) ? Math.tanh(predWeight * CANONICAL_GENE_KEYS.length) : 1.0;
+          const directionalFactor = Number.isFinite(predWeight)
+            ? Math.tanh(predWeight * CANONICAL_GENE_KEYS.length)
+            : 1.0;
           candidateWeights[key] = baseWeights[key] * Math.exp(adjustment * directionalFactor);
         }
 
         const normalized = canonicalizeGeneWeights(candidateWeights, { drawName });
         const nowIso = new Date().toISOString();
 
+        const configMetaPreserve: Record<string, unknown> = {};
+        if (typeof configRow?.sigmoid_slope === 'number') configMetaPreserve.sigmoid_slope = configRow.sigmoid_slope;
+        if (typeof configRow?.sigmoid_intercept === 'number') configMetaPreserve.sigmoid_intercept = configRow.sigmoid_intercept;
+        if (typeof configRow?.boosting_multiplier === 'number') configMetaPreserve.boosting_multiplier = configRow.boosting_multiplier;
+        if (typeof configRow?.prudence_mode_active === 'boolean') configMetaPreserve.prudence_mode_active = configRow.prudence_mode_active;
+
         if (expectedVersion !== null) {
           const { data: updatedRows, error: weightErr } = await supabase
             .from('model_weights_config')
             .update({
+              ...configMetaPreserve,
               weights: normalized,
               weight_version: expectedVersion + 1,
               model_version: FORENSIC_MODEL_VERSION,
@@ -147,6 +193,7 @@ export async function handleProcessRlhf(req: Request, reqBody?: any): Promise<Re
         } else {
           const { error: upsertErr } = await supabase.from('model_weights_config').upsert(
             {
+              ...configMetaPreserve,
               draw_name: drawName,
               weights: normalized,
               weight_version: 1,
@@ -164,6 +211,7 @@ export async function handleProcessRlhf(req: Request, reqBody?: any): Promise<Re
       JSON.stringify({
         success: true,
         globalWeightsUpdated,
+        prudenceLocked,
         message: 'Feedback RLHF traité avec succès.',
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' } }

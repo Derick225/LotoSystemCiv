@@ -276,7 +276,7 @@ pub fn generate_multi_ticket_portfolio(
     let brier_skill_score = wf_report.as_ref().map(|w| w.brier_skill_score).unwrap_or(0.0);
     let skill_gate_uniform = brier_skill_score <= 0.0;
 
-    // 1. Signaux bruts par canal et poids dérivés de leurs variances empiriques
+    // 1. Signaux de secours (utilisés également pour la diversification des tickets)
     let total_balls = (timeline.stats.total_draws * NUMBERS_PER_DRAW) as f64;
     let expected_gap = (TOTAL_NUMBERS as f64) / (NUMBERS_PER_DRAW as f64);
 
@@ -295,35 +295,52 @@ pub fn generate_multi_ticket_portfolio(
             gap_signal[n] * (-persistence_weight)
         };
     }
-    let (w_f, w_g, w_h) = hyperparams::channel_weights(&freq_signal, &gap_signal, &hurst_signal);
-    let winners_timeline: Vec<[u8; crate::in_memory_store::NUMBERS_PER_DRAW]> =
+    let (_w_f, w_g, w_h) = hyperparams::channel_weights(&freq_signal, &gap_signal, &hurst_signal);
+    let winners_timeline: Vec<[u8; NUMBERS_PER_DRAW]> =
         timeline.history.iter().map(|d| d.winners).collect();
     let domino_w = hyperparams::domino_weight(&winners_timeline);
     let last_draw = timeline.history.last().copied();
 
-    // 2. Score composite : base bayésienne-poisson pondérée + canal Hurst + domino empirique
+    // 2. Score composite canonique à 25 gènes (ordre anti-chronologique requis par prediction_pipeline)
+    let mut flat_winners = Vec::with_capacity(history_len * NUMBERS_PER_DRAW);
+    let mut flat_machine = Vec::with_capacity(history_len * NUMBERS_PER_DRAW);
+    let mut has_any_machine = false;
+    for d in timeline.history.iter().rev() {
+        flat_winners.extend_from_slice(&d.winners);
+        flat_machine.extend_from_slice(&d.machine);
+        if !has_any_machine && d.machine.iter().any(|&m| m >= 1 && (m as usize) <= TOTAL_NUMBERS) {
+            has_any_machine = true;
+        }
+    }
+    let canonical_upper = crate::in_memory_store::canonicalize_draw_name(&timeline.draw_name);
+    let effective_has_machine =
+        has_any_machine && !crate::in_memory_store::is_draw_without_machine(&canonical_upper);
+
+    let pipeline_25 = crate::prediction_pipeline::run_native_25_gene_prediction_pipeline(
+        &flat_winners,
+        &flat_machine,
+        history_len,
+        &[],
+        effective_has_machine,
+    );
+    let pipeline_scores = pipeline_25.scores();
+
     let mut base_scores = [0.0f64; TOTAL_NUMBERS + 1];
+    let domain_floor = 1.0 / ((TOTAL_NUMBERS as f64) * (TOTAL_NUMBERS as f64));
     for n in 1..=TOTAL_NUMBERS {
-        let base = crate::scoring::compute_bayesian_poisson_score(
-            timeline.stats.frequencies[n],
-            timeline.stats.current_gaps[n],
-            total_balls,
-            w_f,
-            w_g,
-        );
+        let gene25_score = pipeline_scores.get(n).copied().unwrap_or(domain_floor);
         let mut domino_boost = 0.0f64;
         if domino_w > 1e-9 {
             if let Some(ld) = last_draw {
                 for &w in &ld.winners {
                     let dist = ((n as i32) - (w as i32)).abs();
                     if dist == 1 || dist == 9 || dist == 10 {
-                        domino_boost += domino_w;
+                        domino_boost += domino_w * domain_floor * (TOTAL_NUMBERS as f64);
                     }
                 }
             }
         }
-        let domain_floor = 1.0 / ((TOTAL_NUMBERS as f64) * (TOTAL_NUMBERS as f64));
-        base_scores[n] = (base + w_h * hurst_signal[n] + domino_boost).max(domain_floor);
+        base_scores[n] = (gene25_score + domino_boost).max(domain_floor);
     }
 
     // 3. Calibration de Platt appliquée aux scores bruts (régression OOF), puis simplexe strict

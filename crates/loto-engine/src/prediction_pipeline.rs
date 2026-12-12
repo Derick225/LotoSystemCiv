@@ -128,7 +128,10 @@ fn canonicalize_weights_25(raw_weights: &[f64], has_machine: bool) -> Vec<f64> {
     } else {
         CANONICAL_GENE_COUNT - 1
     };
-    let fallback = 1.0 / (active_count.max(1) as f64);
+    let n_f = active_count.max(1) as f64;
+    let fallback = 1.0 / n_f;
+    let floor = 1.0 / (2.0 * n_f);
+    let ceiling = (2.0 / n_f.sqrt()).min(0.50);
 
     for k in 0..CANONICAL_GENE_COUNT {
         if !has_machine && k == MACHINE_TRANSFER_GENE_INDEX {
@@ -139,18 +142,50 @@ fn canonicalize_weights_25(raw_weights: &[f64], has_machine: bool) -> Vec<f64> {
         }
     }
 
-    let sum: f64 = out.iter().sum();
-    if sum > 1e-12 {
-        for v in &mut out {
-            *v /= sum;
-        }
-    } else {
+    let initial_sum: f64 = out.iter().sum();
+    if initial_sum <= 1e-12 {
         for (k, v) in out.iter_mut().enumerate() {
             *v = if !has_machine && k == MACHINE_TRANSFER_GENE_INDEX {
                 0.0
             } else {
                 fallback
             };
+        }
+        return out;
+    }
+
+    for v in &mut out {
+        *v /= initial_sum;
+    }
+
+    for _ in 0..12 {
+        let mut changed = false;
+        let mut s = 0.0f64;
+        for (k, v) in out.iter_mut().enumerate() {
+            if !has_machine && k == MACHINE_TRANSFER_GENE_INDEX {
+                *v = 0.0;
+                continue;
+            }
+            if *v < floor {
+                *v = floor;
+                changed = true;
+            } else if *v > ceiling {
+                *v = ceiling;
+                changed = true;
+            }
+            s += *v;
+        }
+        if s > 1e-12 {
+            for (k, v) in out.iter_mut().enumerate() {
+                if !has_machine && k == MACHINE_TRANSFER_GENE_INDEX {
+                    *v = 0.0;
+                } else {
+                    *v /= s;
+                }
+            }
+        }
+        if !changed && (s - 1.0).abs() <= 1e-9 {
+            break;
         }
     }
     out
@@ -467,31 +502,60 @@ pub fn run_native_25_gene_prediction_pipeline(
         }
         gene_matrix_flat[row + 14] = (deriv_score / 2.0).tanh();
 
-        // [15] gap_pattern : récurrence de la séquence d'écarts historiques
+        // [15] gap_pattern : processus de Hawkes discret sur la récurrence des écarts
         let mut inter_gaps = Vec::new();
         for w_idx in 1..appear_indices[n].len() {
             inter_gaps.push(appear_indices[n][w_idx].saturating_sub(appear_indices[n][w_idx - 1]));
         }
-        let pattern_hits = inter_gaps
-            .iter()
-            .filter(|&&ig| ig.abs_diff(current_gaps[n] as usize) <= 2)
-            .count();
-        gene_matrix_flat[row + 15] = if inter_gaps.is_empty() {
-            0.5
+        if inter_gaps.is_empty() {
+            gene_matrix_flat[row + 15] = 0.5;
         } else {
-            (pattern_hits as f64) / (inter_gaps.len() as f64)
-        };
+            let bw = (t0 * 0.5).max(1.0);
+            let mut hawkes_gap = 0.0f64;
+            let mut norm_decay = 0.0f64;
+            for (idx_g, &ig) in inter_gaps.iter().take(12).enumerate() {
+                let rec = (-((ig as f64 - g_n).abs() / bw)).exp();
+                let mem = (-(idx_g as f64) / 6.0).exp();
+                hawkes_gap += rec * mem;
+                norm_decay += mem;
+            }
+            gene_matrix_flat[row + 15] = (hawkes_gap / norm_decay.max(1e-9)).clamp(0.0, 1.0);
+        }
 
-        // [16] sequence_pattern : régularité de dispersion des inter-écarts
-        if inter_gaps.len() >= 2 {
-            let m_ig = (inter_gaps.iter().sum::<usize>() as f64) / (inter_gaps.len() as f64);
-            let var_ig = inter_gaps
-                .iter()
-                .map(|&ig| ((ig as f64) - m_ig).powi(2))
-                .sum::<f64>()
-                / (inter_gaps.len() as f64);
-            let cv = var_ig.sqrt() / m_ig.max(1.0);
-            gene_matrix_flat[row + 16] = (-cv * 0.5).exp();
+        // [16] sequence_pattern : entropie de permutation ordinale de Bandt-Pompe (d = 3)
+        if inter_gaps.len() >= 4 {
+            let mut pat_counts = [0usize; 6];
+            let mut pat_total = 0usize;
+            for win in inter_gaps.windows(3) {
+                let (a, b, c) = (win[0], win[1], win[2]);
+                let pat = if a <= b && b <= c {
+                    0
+                } else if a <= c && c < b {
+                    1
+                } else if b < a && a <= c {
+                    2
+                } else if b <= c && c < a {
+                    3
+                } else if c < a && a <= b {
+                    4
+                } else {
+                    5
+                };
+                pat_counts[pat] += 1;
+                pat_total += 1;
+            }
+            let mut h_perm = 0.0f64;
+            let max_h = (6.0f64).ln();
+            if pat_total > 0 {
+                for &cnt in &pat_counts {
+                    if cnt > 0 {
+                        let p = (cnt as f64) / (pat_total as f64);
+                        h_perm -= p * p.ln();
+                    }
+                }
+            }
+            let h_norm = (h_perm / max_h).clamp(0.0, 1.0);
+            gene_matrix_flat[row + 16] = 1.0 - h_norm;
         } else {
             gene_matrix_flat[row + 16] = 0.5;
         }
@@ -515,14 +579,19 @@ pub fn run_native_25_gene_prediction_pipeline(
         };
         gene_matrix_flat[row + 18] = 0.5 * (trend + 1.0);
 
-        // [19] inter_monthly_resonance : ondelette continue Ricker calée sur T₀ = 18 tirages
+        // [19] inter_monthly_resonance : banc d'ondelettes Ricker multi-échelle [0.5, 1, 2, 3, 4] × T₀
+        let ricker_scales = [0.5 * t0, t0, 2.0 * t0, 3.0 * t0, 4.0 * t0];
         let mut ricker_resp = 0.0f64;
         for &occ_d in &appear_indices[n] {
-            let u = ((occ_d as f64) - t0) / ricker_sigma;
-            let ricker = (1.0 - u * u) * (-0.5 * u * u).exp();
-            ricker_resp += ricker;
+            let occ_f = occ_d as f64;
+            for &scale_k in &ricker_scales {
+                let sigma_k = (scale_k * 0.25).max(1.0);
+                let u = (occ_f - scale_k) / sigma_k;
+                ricker_resp += (1.0 - u * u) * (-0.5 * u * u).exp();
+            }
         }
-        gene_matrix_flat[row + 19] = 0.5 * ((ricker_resp / 2.0).tanh() + 1.0);
+        let scale_norm = (ricker_scales.len() as f64) * 0.5;
+        gene_matrix_flat[row + 19] = 0.5 * ((ricker_resp / scale_norm).tanh() + 1.0);
 
         // [20] isolation_anomaly : fusion variance-inverse entre anomalie d'écart et rareté
         let z_freq = (freq_laplace - (1.0 / (TOTAL_NUMBERS as f64))) * (TOTAL_NUMBERS as f64);

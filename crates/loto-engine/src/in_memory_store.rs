@@ -42,47 +42,189 @@ impl std::fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+fn strip_french_accents_upper(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        let mapped = match ch {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' => 'A',
+            'é' | 'è' | 'ê' | 'ë' | 'É' | 'È' | 'Ê' | 'Ë' => 'E',
+            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'I',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => 'O',
+            'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'U',
+            'ç' | 'Ç' => 'C',
+            '_' | '-' | '/' => ' ',
+            other => other,
+        };
+        for up in mapped.to_uppercase() {
+            out.push(up);
+        }
+    }
+    out
+}
+
+pub fn canonicalize_draw_name(raw: &str) -> String {
+    let ascii = strip_french_accents_upper(raw.trim());
+    let words: Vec<&str> = ascii.split_whitespace().collect();
+    if words.is_empty() {
+        return String::new();
+    }
+    let start = if matches!(words[0], "LOTO" | "TIRAGE") { 1 } else { 0 };
+    if start >= words.len() {
+        return String::new();
+    }
+    words[start..].join(" ")
+}
+
+#[inline]
+pub fn is_draw_without_machine(canonical_name: &str) -> bool {
+    canonical_name == "FORTUNE THURSDAY"
+}
+
+#[inline]
+pub fn classify_network_id(canonical_name: &str) -> &'static str {
+    match canonical_name {
+        "MONDAY SPECIAL"
+        | "LUCKY TUESDAY"
+        | "MIDWEEK"
+        | "FORTUNE THURSDAY"
+        | "FRIDAY BONANZA"
+        | "NATIONAL" => "hebdomadaire",
+        "REVEIL"
+        | "ETOILE"
+        | "AKWABA"
+        | "LA MATINALE"
+        | "EMERGENCE"
+        | "SIKA"
+        | "PREMIERE HEURE"
+        | "FORTUNE"
+        | "BARAKA"
+        | "KADO"
+        | "PRIVILEGE"
+        | "MONNI"
+        | "CASH"
+        | "SOLUTION"
+        | "WARI"
+        | "SOUTRA"
+        | "DIAMANT"
+        | "MOAYE"
+        | "BENEDICTION"
+        | "PRESTIGE"
+        | "AWALE"
+        | "ESPOIR" => "quotidien",
+        _ => "isolated",
+    }
+}
+
+#[inline]
+fn draw_slot_offset_seconds(canonical_name: &str) -> u64 {
+    match canonical_name {
+        "REVEIL" | "LA MATINALE" | "PREMIERE HEURE" | "KADO" | "CASH" | "SOUTRA"
+        | "BENEDICTION" => 10 * 3600,
+        "ETOILE" | "EMERGENCE" | "FORTUNE" | "PRIVILEGE" | "SOLUTION" | "DIAMANT"
+        | "PRESTIGE" => 13 * 3600,
+        "AKWABA" | "SIKA" | "BARAKA" | "MONNI" | "WARI" | "MOAYE" | "AWALE" => 16 * 3600,
+        "MONDAY SPECIAL"
+        | "LUCKY TUESDAY"
+        | "MIDWEEK"
+        | "FORTUNE THURSDAY"
+        | "FRIDAY BONANZA"
+        | "NATIONAL"
+        | "ESPOIR" => 19 * 3600 + 55 * 60,
+        _ => 13 * 3600,
+    }
+}
+
+/// Algorithme civil grégorien exact (Howard Hinnant) -> secondes Unix UTC (00:00:00)
+#[inline]
+fn exact_civil_posix_seconds(year: i64, month: i64, day: i64) -> u64 {
+    let m_clamped = month.clamp(1, 12);
+    let d_clamped = day.clamp(1, 31);
+    let y = year - if m_clamped <= 2 { 1 } else { 0 };
+    let era = y.div_euclid(400);
+    let yoe = y.rem_euclid(400);
+    let doy = (153 * (m_clamped + if m_clamped > 2 { -3 } else { 9 }) + 2) / 5 + d_clamped - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146097 + doe - 719468;
+    if days <= 0 {
+        0
+    } else {
+        (days as u64) * 86400
+    }
+}
+
+fn parse_embedded_hm_seconds(date_str: &str) -> Option<u64> {
+    let bytes = date_str.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'T' || b == b' ' {
+            let rest = &date_str[idx + 1..];
+            let hm: Vec<&str> = rest.split(':').collect();
+            if hm.len() >= 2 {
+                if let (Ok(h), Ok(m)) = (
+                    hm[0].trim().parse::<u64>(),
+                    hm[1].chars().take(2).collect::<String>().parse::<u64>(),
+                ) {
+                    if h < 24 && m < 60 {
+                        return Some(h * 3600 + m * 60);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
 /// Parseur déterministe de dates ISO ou formats standards en secondes POSIX
 pub fn parse_date_to_posix_seconds(date_str: &str) -> u64 {
+    parse_date_to_posix_seconds_for_draw(date_str, "")
+}
+
+pub fn parse_date_to_posix_seconds_for_draw(date_str: &str, canonical_draw: &str) -> u64 {
     let s = date_str.trim();
     if s.is_empty() {
         return 0;
     }
 
-    if s.contains('-') {
-        let parts: Vec<&str> = s.split('-').collect();
-        if parts.len() >= 3 {
-            let y = parts[0].parse::<u64>().unwrap_or(2026);
-            let m = parts[1].parse::<u64>().unwrap_or(1);
-            let d = parts[2].split('T').next().unwrap_or("1").parse::<u64>().unwrap_or(1);
-            return approximate_posix_seconds(y, m, d);
-        }
-    } else if s.contains('/') {
-        let parts: Vec<&str> = s.split('/').collect();
+    let date_only = s.split(|c| c == 'T' || c == ' ').next().unwrap_or(s);
+    let time_offset = parse_embedded_hm_seconds(s)
+        .unwrap_or_else(|| draw_slot_offset_seconds(canonical_draw));
+
+    if date_only.contains('-') {
+        let parts: Vec<&str> = date_only.split('-').collect();
         if parts.len() == 3 {
-            let d = parts[0].parse::<u64>().unwrap_or(1);
-            let m = parts[1].parse::<u64>().unwrap_or(1);
-            let y = parts[2].parse::<u64>().unwrap_or(2026);
-            return approximate_posix_seconds(y, m, d);
+            if parts[0].len() == 4 {
+                if let (Ok(y), Ok(m), Ok(d)) = (
+                    parts[0].parse::<i64>(),
+                    parts[1].parse::<i64>(),
+                    parts[2].parse::<i64>(),
+                ) {
+                    return exact_civil_posix_seconds(y, m, d) + time_offset;
+                }
+            } else if let (Ok(d), Ok(m), Ok(y)) = (
+                parts[0].parse::<i64>(),
+                parts[1].parse::<i64>(),
+                parts[2].parse::<i64>(),
+            ) {
+                return exact_civil_posix_seconds(y, m, d) + time_offset;
+            }
+        }
+    } else if date_only.contains('/') {
+        let parts: Vec<&str> = date_only.split('/').collect();
+        if parts.len() == 3 {
+            if let (Ok(d), Ok(m), Ok(y)) = (
+                parts[0].parse::<i64>(),
+                parts[1].parse::<i64>(),
+                parts[2].parse::<i64>(),
+            ) {
+                return exact_civil_posix_seconds(y, m, d) + time_offset;
+            }
         }
     }
 
-    // Si numérique pur (timestamp en string)
     if let Ok(ts) = s.parse::<u64>() {
         return if ts > 10_000_000_000 { ts / 1000 } else { ts };
     }
 
     0
-}
-
-#[inline]
-fn approximate_posix_seconds(year: u64, month: u64, day: u64) -> u64 {
-    let days_before_month = [0u64, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
-    let y = if year >= 1970 { year - 1970 } else { 0 };
-    let leaps = (y + 2) / 4;
-    let m = month.clamp(1, 12) - 1;
-    let days = y * 365 + leaps + days_before_month[m as usize] + day.clamp(1, 31) - 1;
-    days * 86400
 }
 
 /// Représentation ultra-compacte alignée en mémoire (24 octets)
@@ -344,7 +486,7 @@ impl InMemoryDrawStore {
     /// Réinitialise l'historique d'un tirage spécifique
     #[wasm_bindgen]
     pub fn clear_draw(&mut self, draw_name: &str) {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         if let Some(timeline) = self.timelines.get_mut(&norm) {
             timeline.clear();
         }
@@ -374,45 +516,52 @@ impl InMemoryDrawStore {
                 continue;
             }
 
+            let raw_name = raw
+                .draw_name
+                .or(raw.tirage)
+                .unwrap_or_else(|| "GLOBAL".to_string());
+            let norm_name = {
+                let c = canonicalize_draw_name(&raw_name);
+                if c.is_empty() {
+                    "GLOBAL".to_string()
+                } else {
+                    c
+                }
+            };
+
             let mut w = [0u8; NUMBERS_PER_DRAW];
             w.copy_from_slice(&raw.gagnants[..NUMBERS_PER_DRAW]);
             w.sort_unstable();
 
             let mut m = [0u8; NUMBERS_PER_DRAW];
-            if let Some(mach) = raw.machine {
-                if mach.len() >= NUMBERS_PER_DRAW {
-                    m.copy_from_slice(&mach[..NUMBERS_PER_DRAW]);
-                    m.sort_unstable();
+            if !is_draw_without_machine(&norm_name) {
+                if let Some(mach) = raw.machine {
+                    if mach.len() >= NUMBERS_PER_DRAW {
+                        m.copy_from_slice(&mach[..NUMBERS_PER_DRAW]);
+                        m.sort_unstable();
+                    }
                 }
             }
 
             let ts = if let Some(t) = raw.timestamp {
                 if t > 10_000_000_000 { t / 1000 } else { t }
             } else if let Some(d_str) = &raw.date {
-                parse_date_to_posix_seconds(d_str)
+                parse_date_to_posix_seconds_for_draw(d_str, &norm_name)
             } else {
                 0
             };
 
             if let Ok(draw) = CompactDraw::new(ts, w, m) {
-                let name = raw.draw_name
-                    .or(raw.tirage)
-                    .unwrap_or_else(|| "GLOBAL".to_string());
-                let norm_name = name.trim().to_uppercase();
-
                 grouped.entry(norm_name).or_insert_with(Vec::new).push(draw);
             }
         }
 
         let mut total_loaded = 0usize;
         for (draw_name, draws) in grouped {
-            let network = if draw_name.contains("NATIONAL") || draw_name.contains("MIDWEEK") {
-                "hebdomadaire"
-            } else {
-                "quotidien"
-            };
+            let network = classify_network_id(&draw_name);
 
-            let entry = self.timelines
+            let entry = self
+                .timelines
                 .entry(draw_name.clone())
                 .or_insert_with(|| DrawTimeline::new(draw_name, network.to_string()));
 
@@ -425,7 +574,7 @@ impl InMemoryDrawStore {
     /// Récupère la taille de l'historique en RAM pour un tirage donné
     #[wasm_bindgen]
     pub fn get_draw_count(&self, draw_name: &str) -> usize {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         self.timelines.get(&norm).map(|t| t.history.len()).unwrap_or(0)
     }
 
@@ -446,12 +595,13 @@ impl InMemoryDrawStore {
             timestamp /= 1000;
         }
 
+        let norm = canonicalize_draw_name(draw_name);
         let mut w = [0u8; NUMBERS_PER_DRAW];
         w.copy_from_slice(&winners[..NUMBERS_PER_DRAW]);
         w.sort_unstable();
 
         let mut m = [0u8; NUMBERS_PER_DRAW];
-        if machine.len() >= NUMBERS_PER_DRAW {
+        if !is_draw_without_machine(&norm) && machine.len() >= NUMBERS_PER_DRAW {
             m.copy_from_slice(&machine[..NUMBERS_PER_DRAW]);
             m.sort_unstable();
         }
@@ -459,10 +609,11 @@ impl InMemoryDrawStore {
         let draw = CompactDraw::new(timestamp, w, m)
             .map_err(|e| JsValue::from_str(&e.to_string()))?;
 
-        let norm = draw_name.trim().to_uppercase();
-        let entry = self.timelines
+        let network = classify_network_id(&norm);
+        let entry = self
+            .timelines
             .entry(norm.clone())
-            .or_insert_with(|| DrawTimeline::new(norm, "quotidien".to_string()));
+            .or_insert_with(|| DrawTimeline::new(norm, network.to_string()));
 
         let inserted = entry.append(draw);
         Ok(inserted)
@@ -471,7 +622,7 @@ impl InMemoryDrawStore {
     /// Retourne les fréquences [1..90] directement depuis la RAM locale en O(1)
     #[wasm_bindgen]
     pub fn get_frequencies(&self, draw_name: &str) -> Vec<u32> {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         if let Some(t) = self.timelines.get(&norm) {
             t.stats.frequencies.to_vec()
         } else {
@@ -482,7 +633,7 @@ impl InMemoryDrawStore {
     /// Retourne les écarts actuels [1..90] directement depuis la RAM locale en O(1)
     #[wasm_bindgen]
     pub fn get_current_gaps(&self, draw_name: &str) -> Vec<u32> {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         if let Some(t) = self.timelines.get(&norm) {
             t.stats.current_gaps.to_vec()
         } else {
@@ -493,7 +644,7 @@ impl InMemoryDrawStore {
     /// Analyse préalable complète de l'historique d'un tirage (Entropie, Hurst, FFT, Régime)
     #[wasm_bindgen]
     pub fn analyze_draw(&self, draw_name: &str) -> Result<crate::core_prediction_engine::PriorAnalysisReport, JsValue> {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         let timeline = self.timelines.get(&norm)
             .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent du cache mémoire", draw_name)))?;
         Ok(crate::core_prediction_engine::analyze_draw_timeline(timeline))
@@ -502,7 +653,7 @@ impl InMemoryDrawStore {
     /// Génère un portefeuille de tickets diversifiés (100% calculé en RAM Wasm locale, zéro réseau)
     #[wasm_bindgen]
     pub fn generate_portfolio(&self, draw_name: &str, num_tickets: usize) -> Result<crate::core_prediction_engine::WasmPredictionPortfolio, JsValue> {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         let timeline = self.timelines.get(&norm)
             .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent du cache mémoire", draw_name)))?;
         let prior = crate::core_prediction_engine::analyze_draw_timeline(timeline);
@@ -510,16 +661,14 @@ impl InMemoryDrawStore {
             .map_err(|e| JsValue::from_str(&e))
     }
 
-    /// Retourne l'identifiant du réseau ("hebdomadaire" ou "quotidien")
+    /// Retourne l'identifiant du réseau ("hebdomadaire", "quotidien" ou "isolated")
     #[wasm_bindgen]
     pub fn get_network_id(&self, draw_name: &str) -> String {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         if let Some(t) = self.timelines.get(&norm) {
             t.network_id.clone()
-        } else if norm.contains("NATIONAL") || norm.contains("MIDWEEK") {
-            "hebdomadaire".to_string()
         } else {
-            "quotidien".to_string()
+            classify_network_id(&norm).to_string()
         }
     }
 
@@ -527,8 +676,13 @@ impl InMemoryDrawStore {
     /// Zéro coupure binaire, poids continu dans ]0.0, 1.0[ selon AGENTS.md
     #[wasm_bindgen]
     pub fn compute_interdraw_coupling(&self, draw_a: &str, draw_b: &str) -> Result<f64, JsValue> {
-        let norm_a = draw_a.trim().to_uppercase();
-        let norm_b = draw_b.trim().to_uppercase();
+        let norm_a = canonicalize_draw_name(draw_a);
+        let norm_b = canonicalize_draw_name(draw_b);
+        let net_a = classify_network_id(&norm_a);
+        let net_b = classify_network_id(&norm_b);
+        if net_a == "isolated" || net_b == "isolated" || net_a != net_b {
+            return Ok(0.0);
+        }
         let ta = self.timelines.get(&norm_a)
             .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent", draw_a)))?;
         let tb = self.timelines.get(&norm_b)
@@ -548,7 +702,7 @@ impl InMemoryDrawStore {
         draw_name: &str,
         damping_gamma: f64,
     ) -> Result<crate::interdraw_dynamics::WasmDominoResult, JsValue> {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         let timeline = self.timelines.get(&norm)
             .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent du cache", draw_name)))?;
 
@@ -578,7 +732,7 @@ impl InMemoryDrawStore {
         draw_name: &str,
         window_size: usize,
     ) -> Result<crate::calibration::WalkForwardReport, JsValue> {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         let timeline = self.timelines.get(&norm)
             .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent du cache", draw_name)))?;
 
@@ -590,7 +744,7 @@ impl InMemoryDrawStore {
     /// API explicite clear + bulk_load pour synchronisation robuste sans cumul.
     #[wasm_bindgen]
     pub fn clear_and_reload(&mut self, json_payload: &str, draw_name: &str) -> Result<usize, JsValue> {
-        let norm = draw_name.trim().to_uppercase();
+        let norm = canonicalize_draw_name(draw_name);
         if let Some(timeline) = self.timelines.get_mut(&norm) {
             timeline.clear();
         }
@@ -614,8 +768,13 @@ impl InMemoryDrawStore {
         target_draw: &str,
         min_z_score: f64,
     ) -> Result<crate::interdraw_matrix::WasmBivariateReport, JsValue> {
-        let norm_src = source_draw.trim().to_uppercase();
-        let norm_tgt = target_draw.trim().to_uppercase();
+        let norm_src = canonicalize_draw_name(source_draw);
+        let norm_tgt = canonicalize_draw_name(target_draw);
+        let net_src = classify_network_id(&norm_src);
+        let net_tgt = classify_network_id(&norm_tgt);
+        if net_src == "isolated" || net_tgt == "isolated" || net_src != net_tgt {
+            return Err(JsValue::from_str("Zéro pollution inter-réseaux : source et cible doivent appartenir au même réseau officiel"));
+        }
         let ts = self.timelines.get(&norm_src)
             .ok_or_else(|| JsValue::from_str(&format!("Tirage source '{}' absent du cache", source_draw)))?;
         let tt = self.timelines.get(&norm_tgt)

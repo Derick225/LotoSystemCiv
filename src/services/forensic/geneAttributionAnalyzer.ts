@@ -1,6 +1,6 @@
 import type { ScoreBreakdown } from '../../types';
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
-import { DOMAIN_SIZE } from '../../../supabase/functions/_shared/forensic-learning-engine.ts';
+import { DOMAIN_SIZE } from '../../shared/forensicLearningCore';
 import { isSyntheticBreakdownKey } from '../prediction/snapshotFreezeService';
 import {
   computeGeneAutopsy90Hpc,

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 
 // Mock `supabase` Deno import alias before importing handlePredictElite
 vi.mock('supabase', () => ({
@@ -18,9 +18,18 @@ vi.mock('supabase', () => ({
 
 import { AlgoKey } from '../src/shared/prediction.types';
 import {
+  CANONICAL_GENE_REGISTRY,
+  CANONICAL_GENE_LABELS,
+} from '../src/shared/geneRegistry';
+import { LABELS_MAP } from '../src/hooks/useAlgorithmSync';
+import {
+  reconstructDeterministicGeneScores as reconstructClientGeneScores,
+} from '../src/shared/forensicLearningCore';
+import {
   CANONICAL_GENE_KEYS,
   canonicalizeGeneWeights,
   isDrawWithoutMachineCanonical,
+  reconstructDeterministicGeneScores as reconstructEdgeGeneScores,
 } from '../supabase/functions/_shared/forensic-learning-engine.ts';
 import {
   INTER_DRAW_NETWORKS,
@@ -37,7 +46,12 @@ import {
 import { computeInterDrawCouplingHpc } from '../src/services/wasm/interDrawPhysicsBridge';
 import { buildFrozenBallGeneSnapshot } from '../src/services/prediction/snapshotFreezeService';
 import { savePredictionSnapshot, savePredictionToHistory } from '../src/services/predictionHistoryService';
-import { applyRemoteModelWeightsSnapshot, getAlgoWeights } from '../src/services/prediction/weightsManager';
+import {
+  ALGO_DISPLAY_NAMES,
+  applyRemoteModelWeightsSnapshot,
+  getAlgoWeights,
+  getCalibratedHyperparameters,
+} from '../src/services/prediction/weightsManager';
 import { registerWeightSyncHandler } from '../src/services/prediction/weightSyncBridge';
 import { runNative25GenePredictionHpc } from '../src/services/wasm/nativeInferenceBridge';
 import { authService } from '../src/services/authService';
@@ -418,5 +432,146 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
         app_metadata: { role: 'user' },
       })
     ).toBe(false);
+  });
+
+  it('maintient la parité 1:1 des labels des 25 gènes et l’isomorphisme client/Edge de reconstructDeterministicGeneScores', () => {
+    expect(CANONICAL_GENE_REGISTRY).toHaveLength(25);
+    expect(Object.keys(CANONICAL_GENE_LABELS)).toHaveLength(25);
+    expect(LABELS_MAP).toEqual(CANONICAL_GENE_LABELS);
+    expect(ALGO_DISPLAY_NAMES).toEqual(CANONICAL_GENE_LABELS);
+    for (const key of CANONICAL_GENE_KEYS) {
+      expect(CANONICAL_GENE_LABELS[key as AlgoKey]).toBeTruthy();
+      expect(CANONICAL_GENE_LABELS[key as AlgoKey].trim().length).toBeGreaterThan(2);
+    }
+
+    const history = makeDeterministicHistory('National', 32, true).map((d) => ({
+      gagnants: d.gagnants,
+      machine: d.machine,
+    }));
+
+    const clientScores = reconstructClientGeneScores(history, [...CANONICAL_GENE_KEYS]);
+    const edgeScores = reconstructEdgeGeneScores(history, [...CANONICAL_GENE_KEYS]);
+
+    expect(Object.keys(clientScores)).toEqual([...CANONICAL_GENE_KEYS]);
+    for (const key of CANONICAL_GENE_KEYS) {
+      expect(clientScores[key]).toHaveLength(90);
+      expect(clientScores[key]).toEqual(edgeScores[key]);
+    }
+
+    // Aucun gène avancé ne doit être un alias dégénéré ou identique à un autre
+    const distinctKeys = [
+      'gap_sequence',
+      'gap_pattern',
+      'sequence_pattern',
+      'inter_monthly_resonance',
+      'jaccard',
+      'shadow',
+      'network',
+      'echo_state',
+      'isolation_anomaly',
+      'gap_band_sequence',
+      'inter_draw_resonance',
+    ];
+    for (let i = 0; i < distinctKeys.length; i++) {
+      for (let j = i + 1; j < distinctKeys.length; j++) {
+        const kA = distinctKeys[i];
+        const kB = distinctKeys[j];
+        const maxDiff = Math.max(
+          ...clientScores[kA].map((val, idx) => Math.abs(val - clientScores[kB][idx]))
+        );
+        expect(maxDiff).toBeGreaterThan(1e-6);
+      }
+    }
+  });
+
+  it('garantit le découplage strict src/ -> _shared/ et l’alignement Edge Functions & Rust HPC', () => {
+    const collectSourceFiles = (dir: string): string[] => {
+      const files: string[] = [];
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const st = statSync(full);
+        if (st.isDirectory()) {
+          files.push(...collectSourceFiles(full));
+        } else if (/\.(ts|tsx|js|jsx|mts|mjs)$/.test(entry)) {
+          files.push(full);
+        }
+      }
+      return files;
+    };
+
+    const srcFiles = collectSourceFiles(resolve(process.cwd(), 'src'));
+    for (const filePath of srcFiles) {
+      const content = readFileSync(filePath, 'utf-8');
+      expect(content).not.toMatch(/(?:from|import)\s+['"][^'"]*supabase\/functions\/_shared/);
+    }
+
+    const readRepoFile = (rel: string) => readFileSync(resolve(process.cwd(), rel), 'utf-8');
+
+    const rlhfSource = readRepoFile('supabase/functions/nexus-api/handlers/process-rlhf.ts');
+    expect(rlhfSource).toContain("'Standard'");
+    expect(rlhfSource).not.toContain('.weights_used');
+    expect(rlhfSource).toContain('prudence_mode_active');
+
+    const simSource = readRepoFile('supabase/functions/nexus-api/handlers/run-simulation.ts');
+    expect(simSource).toContain('CANONICAL_GENE_KEYS');
+    expect(simSource).toContain('DOMAIN_SIZE');
+    expect(simSource).toContain('CONFIDENCE_SMART');
+    expect(simSource).toContain('Authorization');
+    expect(simSource).not.toContain('channelWeights');
+
+    const predictEliteSource = readRepoFile('supabase/functions/nexus-api/handlers/predict-elite.ts');
+    expect(predictEliteSource).not.toContain('findTwinDraw');
+
+    for (const handlerRel of [
+      'supabase/functions/nexus-api/handlers/self-learn.ts',
+      'supabase/functions/nexus-api/handlers/optimize-weights.ts',
+      'supabase/functions/nexus-api/handlers/analyze-drift.ts',
+    ]) {
+      const src = readRepoFile(handlerRel);
+      expect(src).toContain('prudence_mode_active');
+      expect(src).not.toContain('esm.sh/@supabase');
+    }
+
+    const storeRs = readRepoFile('crates/loto-engine/src/in_memory_store.rs');
+    expect(storeRs).toContain('exact_civil_posix_seconds');
+    expect(storeRs).toContain('"isolated"');
+
+    const pipelineRs = readRepoFile('crates/loto-engine/src/prediction_pipeline.rs');
+    expect(pipelineRs).toContain('canonicalize_weights_25');
+
+    const coreRs = readRepoFile('crates/loto-engine/src/core_prediction_engine.rs');
+    expect(coreRs).toContain('run_native_25_gene_prediction_pipeline');
+  });
+
+  it('propage weightVersion, modelVersion et les hyperparamètres calibrés via applyRemoteModelWeightsSnapshot', async () => {
+    const applied = await applyRemoteModelWeightsSnapshot(
+      'tirage etoile',
+      { frequency: 0.35, gap: 0.35, markov: 0.3 },
+      '2026-12-12T08:00:00.000Z',
+      {
+        weightVersion: 42,
+        modelVersion: 'v12.1-unified-cf',
+        sigmoid_slope: 1.45,
+        sigmoid_intercept: -0.72,
+        boosting_multiplier: 1.18,
+        prudence_mode_active: true,
+      }
+    );
+    expect(applied).not.toBeNull();
+
+    const hyper = await getCalibratedHyperparameters('Etoile', 0.5);
+    expect(hyper.sigmoid_slope).toBeCloseTo(1.45, 5);
+    expect(hyper.sigmoid_intercept).toBeCloseTo(-0.72, 5);
+    expect(hyper.boosting_multiplier).toBeCloseTo(1.18, 5);
+    expect(hyper.prudence_mode_active).toBe(true);
+
+    // Un snapshot distant avec une version strictement inférieure est ignoré
+    const stale = await applyRemoteModelWeightsSnapshot(
+      'Etoile',
+      { frequency: 0.9, gap: 0.1 },
+      '2026-12-12T08:05:00.000Z',
+      { weightVersion: 41 }
+    );
+    expect(stale).toBeNull();
   });
 });

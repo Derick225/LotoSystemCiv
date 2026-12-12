@@ -1,5 +1,6 @@
 import { AlgoWeights, DrawResult, ForensicReport } from '../../types';
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
+import { CANONICAL_GENE_LABELS } from '../../shared/geneRegistry';
 import { packHistory } from '../workers/zeroCopy';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { get, set } from 'idb-keyval';
@@ -736,33 +737,7 @@ export const evaluateAlgoEmpiricalProof = (
   return result;
 };
 
-export const ALGO_DISPLAY_NAMES: Record<AlgoKey, string> = {
-  [AlgoKey.FREQUENCY]: "Fréquence Linéaire",
-  [AlgoKey.GAPS]: "Écarts & Retards",
-  [AlgoKey.SPECTRAL]: "Transformée de Fourier (DFT)",
-  [AlgoKey.MARKOV]: "Transitions Markoviennes",
-  [AlgoKey.BAYES]: "Vraisemblance Bayésienne",
-  [AlgoKey.MOMENTUM]: "Momentum Différentiel",
-  [AlgoKey.AFFINITY]: "Affinités de Co-occurrence",
-  [AlgoKey.SPATIAL]: "Topologie Spatiale Grille",
-  [AlgoKey.TEMPORAL]: "Processus Hawkes Temporel",
-  [AlgoKey.FRACTAL]: "Multi-Fractal & Hurst",
-  [AlgoKey.SHADOW_PROBABILITY]: "Probabilités Fantômes",
-  [AlgoKey.NETWORK_CORRELATION]: "Centralité de Réseau",
-  [AlgoKey.ECHO_STATE]: "Réservoir Echo State",
-  [AlgoKey.GAP_SEQUENCE]: "Séquences d'Écarts",
-  [AlgoKey.DERIVED_NEIGHBOR]: "Voisins & Miroirs Dérivés",
-  [AlgoKey.GAP_PATTERN]: "Motifs Géométriques d'Écarts",
-  [AlgoKey.SEQUENCE_PATTERN]: "Motifs de Séquences",
-  [AlgoKey.GAP_CADENCE]: "Harmoniques de Cadence",
-  [AlgoKey.GAP_TREND]: "Accélération de Tendance",
-  [AlgoKey.INTER_MONTHLY_RESONANCE]: "Résonance Inter-Mensuelle",
-  [AlgoKey.ISOLATION_ANOMALY]: "Anomalie d'Isolation",
-  [AlgoKey.GAP_BAND_SEQUENCE]: "Dynamique par Déciles",
-  [AlgoKey.MACHINE_TRANSFER]: "Transfert Machine",
-  [AlgoKey.INTER_DRAW_RESONANCE]: "Résonance Inter-Tirages",
-  [AlgoKey.JACCARD]: "Similitude de Jaccard (Set Overlap)",
-};
+export const ALGO_DISPLAY_NAMES: Record<AlgoKey, string> = CANONICAL_GENE_LABELS;
 
 export interface AlgoWeightProofItem {
   key: AlgoKey;
@@ -1408,18 +1383,104 @@ export const resolveCanonicalWeightsDrawKey = (drawName: string): string => {
   return resolveCanonicalOfficialDrawName(trimmed) ?? trimmed;
 };
 
+export interface CalibratedHyperparameters {
+  sigmoid_slope: number;
+  sigmoid_intercept: number;
+  boosting_multiplier: number;
+  prudence_mode_active: boolean;
+}
+
+export interface RemoteModelWeightsMetadata {
+  weightVersion?: number;
+  modelVersion?: string;
+  sigmoid_slope?: number;
+  sigmoid_intercept?: number;
+  boosting_multiplier?: number;
+  prudence_mode_active?: boolean;
+}
+
+export interface ModelWeightsConfigSnapshot {
+  weights: AlgoWeights;
+  updatedAt: string;
+  weightVersion?: number;
+  modelVersion?: string;
+  hyperparameters?: Partial<CalibratedHyperparameters>;
+}
+
+interface StoredModelWeightsRecord {
+  weights: Partial<AlgoWeights>;
+  updatedAt?: string;
+  weightVersion?: number;
+  modelVersion?: string;
+  hyperparameters?: Partial<CalibratedHyperparameters>;
+}
+
+const modelConfigMetaCache = new Map<
+  string,
+  {
+    weightVersion?: number;
+    modelVersion?: string;
+    hyperparameters?: Partial<CalibratedHyperparameters>;
+    updatedAt?: string;
+    timestamp: number;
+  }
+>();
+
+const extractPartialHyperparameters = (
+  source?: Partial<RemoteModelWeightsMetadata & CalibratedHyperparameters> | null
+): Partial<CalibratedHyperparameters> | undefined => {
+  if (!source) return undefined;
+  const out: Partial<CalibratedHyperparameters> = {};
+  if (typeof source.sigmoid_slope === 'number' && Number.isFinite(source.sigmoid_slope)) {
+    out.sigmoid_slope = source.sigmoid_slope;
+  }
+  if (typeof source.sigmoid_intercept === 'number' && Number.isFinite(source.sigmoid_intercept)) {
+    out.sigmoid_intercept = source.sigmoid_intercept;
+  }
+  if (typeof source.boosting_multiplier === 'number' && Number.isFinite(source.boosting_multiplier)) {
+    out.boosting_multiplier = source.boosting_multiplier;
+  }
+  if (typeof source.prudence_mode_active === 'boolean') {
+    out.prudence_mode_active = source.prudence_mode_active;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
+const mergeHyperparameters = (
+  base?: Partial<CalibratedHyperparameters>,
+  incoming?: Partial<CalibratedHyperparameters>
+): Partial<CalibratedHyperparameters> | undefined => {
+  if (!base && !incoming) return undefined;
+  const merged: Partial<CalibratedHyperparameters> = { ...(base || {}), ...(incoming || {}) };
+  return Object.keys(merged).length > 0 ? merged : undefined;
+};
+
+const areHyperparametersEquivalent = (
+  a?: Partial<CalibratedHyperparameters>,
+  b?: Partial<CalibratedHyperparameters>
+): boolean => {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.sigmoid_slope === b.sigmoid_slope &&
+    a.sigmoid_intercept === b.sigmoid_intercept &&
+    a.boosting_multiplier === b.boosting_multiplier &&
+    a.prudence_mode_active === b.prudence_mode_active
+  );
+};
+
 const readLocalStoredWeightsConfig = async (
   canonicalDraw: string,
   rawDraw: string
-): Promise<{ weights: Partial<AlgoWeights>; updatedAt?: string } | null> => {
+): Promise<StoredModelWeightsRecord | null> => {
   if (typeof indexedDB === 'undefined') return null;
   try {
-    const primary = await get<{ weights: Partial<AlgoWeights>; updatedAt?: string }>(`nexus_config_${canonicalDraw}`);
+    const primary = await get<StoredModelWeightsRecord>(`nexus_config_${canonicalDraw}`);
     if (primary?.weights && Object.keys(primary.weights).length > 0) {
       return primary;
     }
     if (rawDraw && rawDraw !== canonicalDraw) {
-      const legacy = await get<{ weights: Partial<AlgoWeights>; updatedAt?: string }>(`nexus_config_${rawDraw}`);
+      const legacy = await get<StoredModelWeightsRecord>(`nexus_config_${rawDraw}`);
       if (legacy?.weights && Object.keys(legacy.weights).length > 0) {
         return legacy;
       }
@@ -1433,24 +1494,32 @@ const readLocalStoredWeightsConfig = async (
 const fetchRemoteModelWeightsConfig = async (
   canonicalDraw: string,
   rawDraw: string
-): Promise<{ weights: Partial<AlgoWeights>; updatedAt: Date | null } | null> => {
+): Promise<{
+  weights: Partial<AlgoWeights>;
+  updatedAt: Date | null;
+  weightVersion?: number;
+  modelVersion?: string;
+  hyperparameters?: Partial<CalibratedHyperparameters>;
+} | null> => {
   if (!isSupabaseConfigured() || typeof navigator === 'undefined' || !navigator.onLine) {
     return null;
   }
   try {
+    const selectCols =
+      'draw_name, weights, updated_at, weight_version, model_version, sigmoid_slope, sigmoid_intercept, boosting_multiplier, prudence_mode_active';
     const queryNames = rawDraw && rawDraw !== canonicalDraw ? [canonicalDraw, rawDraw] : [canonicalDraw];
     const fetchPromise =
       queryNames.length > 1
         ? supabase
             .from('model_weights_config')
-            .select('draw_name, weights, updated_at')
+            .select(selectCols)
             .in('draw_name', queryNames)
             .order('updated_at', { ascending: false })
             .limit(1)
             .maybeSingle()
         : supabase
             .from('model_weights_config')
-            .select('draw_name, weights, updated_at')
+            .select(selectCols)
             .eq('draw_name', canonicalDraw)
             .maybeSingle();
 
@@ -1458,9 +1527,19 @@ const fetchRemoteModelWeightsConfig = async (
     const { data: adaptiveConfig } = await Promise.race([fetchPromise, timeoutPromise]);
 
     if (adaptiveConfig?.weights) {
+      const parsedHyper = extractPartialHyperparameters(adaptiveConfig);
       return {
         weights: adaptiveConfig.weights as Partial<AlgoWeights>,
         updatedAt: adaptiveConfig.updated_at ? new Date(adaptiveConfig.updated_at) : null,
+        weightVersion:
+          typeof adaptiveConfig.weight_version === 'number' && Number.isFinite(adaptiveConfig.weight_version)
+            ? adaptiveConfig.weight_version
+            : undefined,
+        modelVersion:
+          typeof adaptiveConfig.model_version === 'string' && adaptiveConfig.model_version.trim()
+            ? adaptiveConfig.model_version.trim()
+            : undefined,
+        hyperparameters: parsedHyper,
       };
     }
   } catch {
@@ -1497,6 +1576,13 @@ export const getAlgoWeights = async (
     if (localStored.updatedAt) {
       localUpdatedAt = new Date(localStored.updatedAt);
     }
+    modelConfigMetaCache.set(canonicalDraw, {
+      weightVersion: localStored.weightVersion,
+      modelVersion: localStored.modelVersion,
+      hyperparameters: localStored.hyperparameters,
+      updatedAt: localStored.updatedAt,
+      timestamp: now,
+    });
   }
 
   // Si forceRefresh est demandé, interroger Supabase avant d'utiliser un cache local potentiellement obsolète
@@ -1505,9 +1591,25 @@ export const getAlgoWeights = async (
     if (remote?.weights) {
       const freshWeights = sanitizeWeightsForDraw(canonicalDraw, remote.weights);
       const remoteTs = remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString();
+      const mergedHyper = mergeHyperparameters(localStored?.hyperparameters, remote.hyperparameters);
+      const nextWeightVersion = remote.weightVersion ?? localStored?.weightVersion;
+      const nextModelVersion = remote.modelVersion ?? localStored?.modelVersion;
       try {
-        await set(`nexus_config_${canonicalDraw}`, { weights: freshWeights, updatedAt: remoteTs });
+        await set(`nexus_config_${canonicalDraw}`, {
+          weights: freshWeights,
+          updatedAt: remoteTs,
+          weightVersion: nextWeightVersion,
+          modelVersion: nextModelVersion,
+          hyperparameters: mergedHyper,
+        });
       } catch { /* Silenced */ }
+      modelConfigMetaCache.set(canonicalDraw, {
+        weightVersion: nextWeightVersion,
+        modelVersion: nextModelVersion,
+        hyperparameters: mergedHyper,
+        updatedAt: remoteTs,
+        timestamp: Date.now(),
+      });
       weightsCache.set(canonicalDraw, { weights: freshWeights, timestamp: Date.now() });
       return freshWeights;
     }
@@ -1536,16 +1638,33 @@ export const getAlgoWeights = async (
 
           const freshWeights = sanitizeWeightsForDraw(canonicalDraw, remote.weights);
           const remoteIsNewer = Boolean(
-            remote.updatedAt &&
-            (!localUpdatedAt || remote.updatedAt.getTime() > localUpdatedAt.getTime() + 1000)
+            (remote.weightVersion !== undefined &&
+              localStored?.weightVersion !== undefined &&
+              remote.weightVersion > localStored.weightVersion) ||
+              (remote.updatedAt &&
+                (!localUpdatedAt || remote.updatedAt.getTime() > localUpdatedAt.getTime() + 1000))
           );
           const divergesAndRemoteValid =
             !remote.updatedAt && !areWeightsEquivalent(localMergedWeights, freshWeights);
 
           if ((remoteIsNewer || divergesAndRemoteValid) && !pendingWeightsRemoteTimers.has(canonicalDraw)) {
+            const remoteTs = remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString();
+            const mergedHyper = mergeHyperparameters(localStored?.hyperparameters, remote.hyperparameters);
+            const nextWeightVersion = remote.weightVersion ?? localStored?.weightVersion;
+            const nextModelVersion = remote.modelVersion ?? localStored?.modelVersion;
             await set(`nexus_config_${canonicalDraw}`, {
               weights: freshWeights,
-              updatedAt: remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString(),
+              updatedAt: remoteTs,
+              weightVersion: nextWeightVersion,
+              modelVersion: nextModelVersion,
+              hyperparameters: mergedHyper,
+            });
+            modelConfigMetaCache.set(canonicalDraw, {
+              weightVersion: nextWeightVersion,
+              modelVersion: nextModelVersion,
+              hyperparameters: mergedHyper,
+              updatedAt: remoteTs,
+              timestamp: Date.now(),
             });
             weightsCache.set(canonicalDraw, { weights: freshWeights, timestamp: Date.now() });
             await globalCache.invalidateDrawWeightCaches(canonicalDraw).catch(() => {});
@@ -1559,7 +1678,14 @@ export const getAlgoWeights = async (
               });
               window.dispatchEvent(
                 new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
-                  detail: { drawName: canonicalDraw, weights: freshWeights, source: 'cloud-revalidate' },
+                  detail: {
+                    drawName: canonicalDraw,
+                    weights: freshWeights,
+                    weightVersion: nextWeightVersion,
+                    modelVersion: nextModelVersion,
+                    hyperparameters: mergedHyper,
+                    source: 'cloud-revalidate',
+                  },
                 })
               );
             }
@@ -1577,10 +1703,21 @@ export const getAlgoWeights = async (
   const remote = await fetchRemoteModelWeightsConfig(canonicalDraw, drawName);
   if (remote?.weights) {
     weights = sanitizeWeightsForDraw(canonicalDraw, remote.weights);
+    const remoteTs = remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString();
+    modelConfigMetaCache.set(canonicalDraw, {
+      weightVersion: remote.weightVersion,
+      modelVersion: remote.modelVersion,
+      hyperparameters: remote.hyperparameters,
+      updatedAt: remoteTs,
+      timestamp: now,
+    });
     try {
       await set(`nexus_config_${canonicalDraw}`, {
         weights,
-        updatedAt: remote.updatedAt ? remote.updatedAt.toISOString() : new Date().toISOString(),
+        updatedAt: remoteTs,
+        weightVersion: remote.weightVersion,
+        modelVersion: remote.modelVersion,
+        hyperparameters: remote.hyperparameters,
       });
     } catch { /* Silenced */ }
   }
@@ -1604,7 +1741,8 @@ const pendingWeightsRemoteTimers = new Map<string, ReturnType<typeof setTimeout>
 export const applyRemoteModelWeightsSnapshot = async (
   drawName: string,
   rawWeights: Partial<AlgoWeights> | Record<string, unknown>,
-  updatedAt?: string
+  updatedAt?: string,
+  metadata?: RemoteModelWeightsMetadata
 ): Promise<AlgoWeights | null> => {
   const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName);
   if (!canonicalDraw || !rawWeights || typeof rawWeights !== 'object') {
@@ -1619,23 +1757,50 @@ export const applyRemoteModelWeightsSnapshot = async (
   const sanitized = sanitizeWeightsForDraw(canonicalDraw, rawWeights as Partial<AlgoWeights>);
   const prevCached = weightsCache.get(canonicalDraw)?.weights;
   const localStored = await readLocalStoredWeightsConfig(canonicalDraw, drawName);
+  const prevMeta = modelConfigMetaCache.get(canonicalDraw);
+
+  const remoteVersion = metadata?.weightVersion;
+  const localVersion = prevMeta?.weightVersion ?? localStored?.weightVersion;
+  if (remoteVersion !== undefined && localVersion !== undefined && remoteVersion < localVersion) {
+    return null;
+  }
 
   if (localStored?.updatedAt && updatedAt) {
     const localMs = new Date(localStored.updatedAt).getTime();
     const remoteMs = new Date(updatedAt).getTime();
-    if (Number.isFinite(localMs) && Number.isFinite(remoteMs) && remoteMs < localMs) {
+    const strictlyNewerVersion =
+      remoteVersion !== undefined && localVersion !== undefined && remoteVersion > localVersion;
+    if (!strictlyNewerVersion && Number.isFinite(localMs) && Number.isFinite(remoteMs) && remoteMs < localMs) {
       return null;
     }
   }
 
+  const incomingHyper = extractPartialHyperparameters(metadata);
+  const mergedHyper = mergeHyperparameters(
+    prevMeta?.hyperparameters ?? localStored?.hyperparameters,
+    incomingHyper
+  );
+  const nextWeightVersion = remoteVersion ?? localVersion;
+  const nextModelVersion = metadata?.modelVersion ?? prevMeta?.modelVersion ?? localStored?.modelVersion;
+
   const tsIso = updatedAt || new Date().toISOString();
   weightsCache.set(canonicalDraw, { weights: sanitized, timestamp: Date.now() });
+  modelConfigMetaCache.set(canonicalDraw, {
+    weightVersion: nextWeightVersion,
+    modelVersion: nextModelVersion,
+    hyperparameters: mergedHyper,
+    updatedAt: tsIso,
+    timestamp: Date.now(),
+  });
 
   try {
     if (typeof indexedDB !== 'undefined') {
       await set(`nexus_config_${canonicalDraw}`, {
         weights: sanitized,
         updatedAt: tsIso,
+        weightVersion: nextWeightVersion,
+        modelVersion: nextModelVersion,
+        hyperparameters: mergedHyper,
       });
     }
   } catch {
@@ -1643,25 +1808,54 @@ export const applyRemoteModelWeightsSnapshot = async (
   }
 
   const prevCompare = prevCached ?? (localStored?.weights ? sanitizeWeightsForDraw(canonicalDraw, localStored.weights) : null);
-  if (prevCompare && areWeightsEquivalent(prevCompare, sanitized)) {
+  const weightsEqual = Boolean(prevCompare && areWeightsEquivalent(prevCompare, sanitized));
+  const hyperEqual = areHyperparametersEquivalent(
+    prevMeta?.hyperparameters ?? localStored?.hyperparameters,
+    mergedHyper
+  );
+
+  if (!hyperEqual && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('NEXUS_HYPERPARAMETERS_UPDATED', {
+        detail: {
+          drawName: canonicalDraw,
+          hyperparameters: mergedHyper,
+          weightVersion: nextWeightVersion,
+          modelVersion: nextModelVersion,
+          source: 'realtime',
+        },
+      })
+    );
+  }
+
+  if (weightsEqual && hyperEqual) {
     return null;
   }
 
   await globalCache.invalidateDrawWeightCaches(canonicalDraw).catch(() => {});
 
-  notifyWeightSyncHandlers({
-    drawName: canonicalDraw,
-    appliedWeights: sanitized,
-    isRetroactive: false,
-    origin: 'REALTIME_SYNC',
-  });
+  if (!weightsEqual) {
+    notifyWeightSyncHandlers({
+      drawName: canonicalDraw,
+      appliedWeights: sanitized,
+      isRetroactive: false,
+      origin: 'REALTIME_SYNC',
+    });
 
-  if (typeof window !== 'undefined') {
-    window.dispatchEvent(
-      new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
-        detail: { drawName: canonicalDraw, weights: sanitized, source: 'realtime' },
-      })
-    );
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(
+        new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
+          detail: {
+            drawName: canonicalDraw,
+            weights: sanitized,
+            weightVersion: nextWeightVersion,
+            modelVersion: nextModelVersion,
+            hyperparameters: mergedHyper,
+            source: 'realtime',
+          },
+        })
+      );
+    }
   }
 
   return sanitized;
@@ -1712,7 +1906,7 @@ export const areWeightsEquivalent = (
 export const saveAlgoWeights = async (
   drawName: string,
   weights: AlgoWeights,
-  options?: { skipEvent?: boolean }
+  options?: { skipEvent?: boolean; modelVersion?: string; hyperparameters?: Partial<CalibratedHyperparameters> }
 ): Promise<AlgoWeights> => {
   const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName);
   const hasMachine = drawHasMachineNumbers(canonicalDraw);
@@ -1724,19 +1918,50 @@ export const saveAlgoWeights = async (
     weightsToSave[AlgoKey.MACHINE_TRANSFER] = 0;
   }
   const normalized = normalizeWeights(weightsToSave);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const prevMeta = modelConfigMetaCache.get(canonicalDraw);
+  const localStored = await readLocalStoredWeightsConfig(canonicalDraw, drawName);
+  const nextWeightVersion = ((prevMeta?.weightVersion ?? localStored?.weightVersion) || 0) + 1;
+  const resolvedModelVersion =
+    options?.modelVersion ?? prevMeta?.modelVersion ?? localStored?.modelVersion;
+  const resolvedHyper = mergeHyperparameters(
+    prevMeta?.hyperparameters ?? localStored?.hyperparameters,
+    options?.hyperparameters
+  );
+
   // Update memory cache immediately
-  weightsCache.set(canonicalDraw, { weights: normalized, timestamp: Date.now() });
+  weightsCache.set(canonicalDraw, { weights: normalized, timestamp: nowMs });
+  modelConfigMetaCache.set(canonicalDraw, {
+    weightVersion: nextWeightVersion,
+    modelVersion: resolvedModelVersion,
+    hyperparameters: resolvedHyper,
+    updatedAt: nowIso,
+    timestamp: nowMs,
+  });
 
   try {
     if (typeof window !== 'undefined') {
-      const payload = { weights: normalized, updatedAt: new Date().toISOString() };
+      const payload: StoredModelWeightsRecord = {
+        weights: normalized,
+        updatedAt: nowIso,
+        weightVersion: nextWeightVersion,
+        modelVersion: resolvedModelVersion,
+        hyperparameters: resolvedHyper,
+      };
       await set(`nexus_config_${canonicalDraw}`, payload);
 
       if (!options?.skipEvent) {
         // Diffuse l'événement pour notifier tous les composants, le store et les onglets en temps réel
         window.dispatchEvent(
           new CustomEvent('NEXUS_WEIGHTS_UPDATED', {
-            detail: { drawName: canonicalDraw, weights: normalized },
+            detail: {
+              drawName: canonicalDraw,
+              weights: normalized,
+              weightVersion: nextWeightVersion,
+              modelVersion: resolvedModelVersion,
+              hyperparameters: resolvedHyper,
+            },
           })
         );
       }
@@ -1759,9 +1984,21 @@ export const saveAlgoWeights = async (
             return;
           }
 
+          const upsertPayload: Record<string, unknown> = {
+            draw_name: canonicalDraw,
+            weights: normalized,
+            updated_at: new Date().toISOString(),
+            weight_version: nextWeightVersion,
+          };
+          if (resolvedModelVersion) upsertPayload.model_version = resolvedModelVersion;
+          if (resolvedHyper?.sigmoid_slope !== undefined) upsertPayload.sigmoid_slope = resolvedHyper.sigmoid_slope;
+          if (resolvedHyper?.sigmoid_intercept !== undefined) upsertPayload.sigmoid_intercept = resolvedHyper.sigmoid_intercept;
+          if (resolvedHyper?.boosting_multiplier !== undefined) upsertPayload.boosting_multiplier = resolvedHyper.boosting_multiplier;
+          if (resolvedHyper?.prudence_mode_active !== undefined) upsertPayload.prudence_mode_active = resolvedHyper.prudence_mode_active;
+
           const { error } = await supabase
             .from('model_weights_config')
-            .upsert({ draw_name: canonicalDraw, weights: normalized, updated_at: new Date().toISOString() });
+            .upsert(upsertPayload);
           if (error) {
             logger.warn({ drawName: canonicalDraw, code: error.code, message: error.message },
               '[weightsManager] Poids non synchronisés vers Supabase (conservés en local)');
@@ -1895,41 +2132,76 @@ export const applyBayesianForensicFeedback = async (
   return optRes.appliedWeights;
 };
 
-export interface CalibratedHyperparameters {
-  sigmoid_slope: number;
-  sigmoid_intercept: number;
-  boosting_multiplier: number;
-  prudence_mode_active: boolean;
-}
-
-export const getCalibratedHyperparameters = async (drawName: string, currentEntropy: number): Promise<CalibratedHyperparameters> => {
-  const defaultParams = {
+export const getCalibratedHyperparameters = async (
+  drawName: string,
+  currentEntropy: number
+): Promise<CalibratedHyperparameters> => {
+  const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName) || drawName;
+  const defaultParams: CalibratedHyperparameters = {
     sigmoid_slope: 1.2 - 0.8 * currentEntropy,
     sigmoid_intercept: -0.5 - 1.5 * currentEntropy,
     boosting_multiplier: 1.0,
-    prudence_mode_active: false
+    prudence_mode_active: false,
   };
 
-  if (!isSupabaseConfigured() || !navigator.onLine) {
-    return defaultParams;
+  const resolveFromPartial = (
+    partial?: Partial<CalibratedHyperparameters>
+  ): CalibratedHyperparameters => ({
+    sigmoid_slope:
+      typeof partial?.sigmoid_slope === 'number' && Number.isFinite(partial.sigmoid_slope)
+        ? partial.sigmoid_slope
+        : defaultParams.sigmoid_slope,
+    sigmoid_intercept:
+      typeof partial?.sigmoid_intercept === 'number' && Number.isFinite(partial.sigmoid_intercept)
+        ? partial.sigmoid_intercept
+        : defaultParams.sigmoid_intercept,
+    boosting_multiplier:
+      typeof partial?.boosting_multiplier === 'number' && Number.isFinite(partial.boosting_multiplier)
+        ? partial.boosting_multiplier
+        : defaultParams.boosting_multiplier,
+    prudence_mode_active:
+      typeof partial?.prudence_mode_active === 'boolean'
+        ? partial.prudence_mode_active
+        : defaultParams.prudence_mode_active,
+  });
+
+  const cachedMeta = modelConfigMetaCache.get(canonicalDraw);
+  if (cachedMeta?.hyperparameters && Date.now() - cachedMeta.timestamp < CACHE_TTL_MS) {
+    return resolveFromPartial(cachedMeta.hyperparameters);
+  }
+
+  const localStored = await readLocalStoredWeightsConfig(canonicalDraw, drawName);
+  if (!isSupabaseConfigured() || typeof navigator === 'undefined' || !navigator.onLine) {
+    return resolveFromPartial(localStored?.hyperparameters);
   }
 
   try {
-    const { data } = await supabase
-      .from('model_weights_config')
-      .select('sigmoid_slope, sigmoid_intercept, boosting_multiplier, prudence_mode_active')
-      .eq('draw_name', drawName)
-      .maybeSingle();
-
-    if (data) {
-      return {
-        sigmoid_slope: typeof data.sigmoid_slope === 'number' ? data.sigmoid_slope : defaultParams.sigmoid_slope,
-        sigmoid_intercept: typeof data.sigmoid_intercept === 'number' ? data.sigmoid_intercept : defaultParams.sigmoid_intercept,
-        boosting_multiplier: typeof data.boosting_multiplier === 'number' ? data.boosting_multiplier : defaultParams.boosting_multiplier,
-        prudence_mode_active: !!data.prudence_mode_active
-      };
+    const remote = await fetchRemoteModelWeightsConfig(canonicalDraw, drawName);
+    if (remote) {
+      const mergedHyper = mergeHyperparameters(localStored?.hyperparameters, remote.hyperparameters);
+      modelConfigMetaCache.set(canonicalDraw, {
+        weightVersion: remote.weightVersion ?? localStored?.weightVersion,
+        modelVersion: remote.modelVersion ?? localStored?.modelVersion,
+        hyperparameters: mergedHyper,
+        updatedAt: remote.updatedAt ? remote.updatedAt.toISOString() : localStored?.updatedAt,
+        timestamp: Date.now(),
+      });
+      if (typeof indexedDB !== 'undefined' && mergedHyper) {
+        const sanitizedWeights = sanitizeWeightsForDraw(
+          canonicalDraw,
+          remote.weights ?? localStored?.weights ?? getDefaultWeights()
+        );
+        await set(`nexus_config_${canonicalDraw}`, {
+          weights: sanitizedWeights,
+          updatedAt: remote.updatedAt ? remote.updatedAt.toISOString() : (localStored?.updatedAt || new Date().toISOString()),
+          weightVersion: remote.weightVersion ?? localStored?.weightVersion,
+          modelVersion: remote.modelVersion ?? localStored?.modelVersion,
+          hyperparameters: mergedHyper,
+        }).catch(() => {});
+      }
+      return resolveFromPartial(mergedHyper);
     }
-  } catch (e) { /* Silenced */ }
+  } catch { /* Silenced */ }
 
-  return defaultParams;
+  return resolveFromPartial(localStored?.hyperparameters);
 };

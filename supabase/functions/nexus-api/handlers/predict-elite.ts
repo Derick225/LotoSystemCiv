@@ -284,38 +284,6 @@ const calculateAdaptiveHalfLife = (history: any[], thermoState: ThermoState): nu
   return Math.max(2.0, medianGap * regimeMultiplier);
 };
 
-// Parsing de date déterministe
-const parseDate = (dateStr: string): Date | null => {
-  if (!dateStr) return null;
-  if (dateStr.includes('/')) {
-    const [day, month, year] = dateStr.split('/').map(Number);
-    return new Date(year, month - 1, day);
-  }
-  const d = new Date(dateStr);
-  return isNaN(d.getTime()) ? null : d;
-};
-
-// Recherche du tirage jumeau pour la récurrence mensuelle
-const findTwinDraw = (history: any[], currentDate: Date, yearsAgo: number): any | null => {
-  const targetMonth = currentDate.getMonth();
-  const targetDay = currentDate.getDate();
-  const targetYear = currentDate.getFullYear() - yearsAgo;
-  const toleranceDays = 3;
-  
-  for (let i = 1; i < history.length; i++) {
-    const draw = history[i];
-    const drawDate = parseDate(draw.date);
-    if (!drawDate) continue;
-    
-    if (drawDate.getFullYear() === targetYear && drawDate.getMonth() === targetMonth) {
-      if (Math.abs(drawDate.getDate() - targetDay) <= toleranceDays) {
-        return draw;
-      }
-    }
-  }
-  return null;
-};
-
 // --- BASE DE DONNÉES / MÉMOIRE DE PERFORMANCE COGNITIVE (REQ B) ---
 
 const getPerformanceMemoryByRegime = async (supabase: any, drawName: string) => {
@@ -426,46 +394,6 @@ const extractSignals = (history: any[], adaptiveHalfLife: number, lookBack: numb
     });
   });
 
-  // --- CALCUL DE LA RÉCURRENCE MENSUELLE (Saisonnalité Optionnelle) ---
-  const resonanceScores: Record<number, number> = {};
-  for (let i = 1; i <= 90; i++) resonanceScores[i] = 0;
-  
-  let monthlyResonanceSignificant = false;
-  const currentDraw = history[0];
-  const currentDate = parseDate(currentDraw.date);
-  if (currentDate && history.length >= 30) {
-    let twinDraw = findTwinDraw(history, currentDate, 1);
-    if (!twinDraw) twinDraw = findTwinDraw(history, currentDate, 2);
-    
-    if (twinDraw) {
-      const twinIndex = history.indexOf(twinDraw);
-      const twinNumbers = new Set<number>([...(twinDraw.gagnants || []), ...parseMachineWinners(twinDraw.machine)]);
-      const maxResonanceLookback = Math.min(100, history.length - twinIndex - 1);
-      let resonanceMatches = 0;
-
-      for (let k = 1; k <= maxResonanceLookback; k++) {
-        const pastDraw = history[twinIndex + k];
-        if (!pastDraw) continue;
-        const pastDrawNumbers = [...(pastDraw.gagnants || []), ...parseMachineWinners(pastDraw.machine)];
-        const overlap = pastDrawNumbers.filter(n => twinNumbers.has(n)).length;
-
-        if (overlap >= 2) {
-          const correspondingCurrentDraw = history[k];
-          if (correspondingCurrentDraw) {
-            resonanceMatches++;
-            const periodWeight = Math.pow(overlap, 2) * Math.exp(-0.04 * k);
-            correspondingCurrentDraw.gagnants.forEach((num: number) => {
-              if (num >= 1 && num <= 90) resonanceScores[num] += periodWeight;
-            });
-          }
-        }
-      }
-      if (resonanceMatches >= 2) {
-        monthlyResonanceSignificant = true;
-      }
-    }
-  }
-
   for (let num = 1; num <= 90; num++) {
     // 1. repeatShort
     let repeatRaw = 0;
@@ -527,17 +455,10 @@ const extractSignals = (history: any[], adaptiveHalfLife: number, lookBack: numb
     const freqRaw = fShort / (fLong + Number.EPSILON);
     const trendRaw = (gapRaw + freqRaw) / 2.0;
 
-    // 7. seasonal (inclut l'option de récurrence mensuelle)
+    // 7. seasonal (phase harmonique continue sur la cadence empirique du numéro)
     const cycle = averageCycles.get(num) || 18.0;
     const cyclePos = currentGap / cycle;
-    const seasonalRaw = Math.cos(2 * Math.PI * cyclePos) * 0.5 + 0.5;
-    
-    let finalSeasonal = seasonalRaw;
-    if (monthlyResonanceSignificant) {
-      // Poids plafonné à 0.08 conformément aux instructions (maxSecondaryWeight = 0.08)
-      const resonanceVal = resonanceScores[num] || 0;
-      finalSeasonal = 0.92 * seasonalRaw + 0.08 * (1.0 / (1.0 + Math.exp(-resonanceVal)));
-    }
+    const finalSeasonal = Math.cos(2 * Math.PI * cyclePos) * 0.5 + 0.5;
 
     // 8. structuralCoherence
     const testSetForCoherence = [...lastDrawWinners.slice(0, 4), num];

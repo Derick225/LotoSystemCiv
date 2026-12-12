@@ -9,7 +9,7 @@ import {
   FORENSIC_MODEL_VERSION,
   LEGACY_GENE_KEY_ALIASES,
   projectScoresToCoherentMarginals,
-} from '../../../supabase/functions/_shared/forensic-learning-engine.ts';
+} from '../../shared/forensicLearningCore';
 
 const GRACE_PERIOD_MS = 15 * 60 * 1000;
 const QUANTUM_ROUND = 1_000_000;
