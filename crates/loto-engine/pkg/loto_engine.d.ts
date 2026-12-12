@@ -326,7 +326,7 @@ export class InMemoryDrawStore {
      */
     get_frequencies(draw_name: string): Uint32Array;
     /**
-     * Retourne l'identifiant du réseau ("hebdomadaire" ou "quotidien")
+     * Retourne l'identifiant du réseau ("hebdomadaire", "quotidien" ou "isolated")
      */
     get_network_id(draw_name: string): string;
     constructor();

@@ -2806,7 +2806,7 @@ export class InMemoryDrawStore {
         }
     }
     /**
-     * Retourne l'identifiant du réseau ("hebdomadaire" ou "quotidien")
+     * Retourne l'identifiant du réseau ("hebdomadaire", "quotidien" ou "isolated")
      * @param {string} draw_name
      * @returns {string}
      */
