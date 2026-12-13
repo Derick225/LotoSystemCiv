@@ -938,15 +938,23 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                     )}
                   </div>
 
-                  <div className="px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl flex items-center gap-3 shrink-0">
+                  <div
+                    className="px-4 py-2.5 bg-slate-900 border border-slate-800 rounded-xl flex items-center gap-3 shrink-0"
+                    aria-label={`Moyenne marginale estimée : ${activePrediction.confidence} %. Ce score n'est pas la probabilité de gain du ticket.`}
+                  >
                     <span className="text-[10px] font-mono uppercase tracking-wider text-slate-400">
-                      Confiance Platt
+                      Moyenne marginale estimée
                     </span>
                     <span className="text-2xl font-black font-mono tabular-nums text-indigo-400">
                       {activePrediction.confidence}%
                     </span>
                   </div>
                 </div>
+                <p className="text-xs text-slate-500 leading-relaxed">
+                  Cette valeur résume les scores marginaux moyens des numéros
+                  retenus; elle ne représente pas la probabilité que le ticket
+                  complet gagne.
+                </p>
 
                 {/* Boules MAP Principales (clic -> inspecte dans XAP) */}
                 <div className="flex flex-wrap gap-3 sm:gap-5 justify-center items-center py-4">
@@ -1083,7 +1091,7 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                         {activePrediction.confidence}%
                       </div>
                       <div className="text-[10px] font-mono uppercase text-slate-500">
-                        Confiance Inférence
+                        Moyenne marginale estimée
                       </div>
                     </div>
                     <div className="border-l border-slate-800 pl-3">
