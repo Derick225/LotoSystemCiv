@@ -786,4 +786,161 @@ impl InMemoryDrawStore {
             min_z_score,
         ))
     }
+
+    /// Résout la timeline d'évaluation : utilise prioritairement le store en mémoire Rust,
+    /// ou reconstruit fidèlement l'ordre causal exact depuis `orderedDrawsNewestFirst` si fourni.
+    fn resolve_eval_timeline_owned(
+        &self,
+        draw_name: &str,
+        ordered_draws_newest_first: Option<&[RawEvalDrawInput]>,
+    ) -> Result<std::borrow::Cow<'_, DrawTimeline>, JsValue> {
+        let norm = {
+            let c = canonicalize_draw_name(draw_name);
+            if c.is_empty() {
+                "GLOBAL".to_string()
+            } else {
+                c
+            }
+        };
+
+        if let Some(raw_draws) = ordered_draws_newest_first {
+            if !raw_draws.is_empty() {
+                let network = classify_network_id(&norm).to_string();
+                let mut tl = DrawTimeline::new(norm.clone(), network);
+                let no_machine = is_draw_without_machine(&norm);
+                for (idx, raw) in raw_draws.iter().rev().enumerate() {
+                    if raw.gagnants.len() < NUMBERS_PER_DRAW {
+                        continue;
+                    }
+                    let mut w = [0u8; NUMBERS_PER_DRAW];
+                    w.copy_from_slice(&raw.gagnants[..NUMBERS_PER_DRAW]);
+                    w.sort_unstable();
+
+                    let mut m = [0u8; NUMBERS_PER_DRAW];
+                    if !no_machine {
+                        if let Some(mach) = &raw.machine {
+                            if mach.len() >= NUMBERS_PER_DRAW {
+                                m.copy_from_slice(&mach[..NUMBERS_PER_DRAW]);
+                                m.sort_unstable();
+                            }
+                        }
+                    }
+
+                    let ts = if let Some(t) = raw.timestamp {
+                        if t > 10_000_000_000 { t / 1000 } else { t }
+                    } else if let Some(d_str) = &raw.date {
+                        let parsed = parse_date_to_posix_seconds_for_draw(d_str, &norm);
+                        if parsed > 0 { parsed } else { 1_700_000_000 + (idx as u64) * 86_400 }
+                    } else {
+                        1_700_000_000 + (idx as u64) * 86_400
+                    };
+
+                    if let Ok(draw) = CompactDraw::new(ts, w, m) {
+                        tl.history.push(draw);
+                    }
+                }
+                tl.rebuild_seen_index();
+                return Ok(std::borrow::Cow::Owned(tl));
+            }
+        }
+
+        let timeline = self
+            .timelines
+            .get(&norm)
+            .ok_or_else(|| JsValue::from_str(&format!("Tirage '{}' absent du cache mémoire", draw_name)))?;
+        Ok(std::borrow::Cow::Borrowed(timeline))
+    }
+
+    /// Exécute la boucle Walk-Forward Platinum OOS complète en une seule passe dans la RAM Rust.
+    #[wasm_bindgen]
+    pub fn evaluate_platinum_walk_forward_json(
+        &self,
+        draw_name: &str,
+        config_json: &str,
+    ) -> Result<String, JsValue> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Payload {
+            #[serde(flatten)]
+            config: crate::calibration::PlatinumBatchWalkForwardConfig,
+            #[serde(default)]
+            ordered_draws_newest_first: Option<Vec<RawEvalDrawInput>>,
+        }
+
+        let payload: Payload = serde_json::from_str(config_json)
+            .map_err(|e| JsValue::from_str(&format!("Config Walk-Forward invalide: {}", e)))?;
+        let timeline = self.resolve_eval_timeline_owned(
+            draw_name,
+            payload.ordered_draws_newest_first.as_deref(),
+        )?;
+        let report = crate::calibration::evaluate_platinum_walk_forward_batch(&timeline, &payload.config)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&report)
+            .map_err(|e| JsValue::from_str(&format!("Erreur sérialisation Walk-Forward: {}", e)))
+    }
+
+    /// Exécute l'auto-calibration multi-profils OOS complète en une seule passe dans la RAM Rust.
+    #[wasm_bindgen]
+    pub fn auto_calibrate_platinum_json(
+        &self,
+        draw_name: &str,
+        config_json: &str,
+    ) -> Result<String, JsValue> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Payload {
+            #[serde(flatten)]
+            config: crate::calibration::PlatinumBatchAutoCalibrateConfig,
+            #[serde(default)]
+            ordered_draws_newest_first: Option<Vec<RawEvalDrawInput>>,
+        }
+
+        let payload: Payload = serde_json::from_str(config_json)
+            .map_err(|e| JsValue::from_str(&format!("Config Auto-Calibrateur invalide: {}", e)))?;
+        let timeline = self.resolve_eval_timeline_owned(
+            draw_name,
+            payload.ordered_draws_newest_first.as_deref(),
+        )?;
+        let report = crate::calibration::auto_calibrate_platinum_batch(&timeline, &payload.config)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&report)
+            .map_err(|e| JsValue::from_str(&format!("Erreur sérialisation Auto-Calibrateur: {}", e)))
+    }
+
+    /// Exécute la boucle EpiGenome-SQ Walk-Forward OOS en lot dans la RAM Rust.
+    #[wasm_bindgen]
+    pub fn evaluate_epigenome_walk_forward_json(
+        &self,
+        draw_name: &str,
+        config_json: &str,
+    ) -> Result<String, JsValue> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Payload {
+            #[serde(flatten)]
+            config: crate::calibration::EpigenomeBatchConfig,
+            #[serde(default)]
+            ordered_draws_newest_first: Option<Vec<RawEvalDrawInput>>,
+        }
+
+        let payload: Payload = serde_json::from_str(config_json)
+            .map_err(|e| JsValue::from_str(&format!("Config EpiGenome invalide: {}", e)))?;
+        let timeline = self.resolve_eval_timeline_owned(
+            draw_name,
+            payload.ordered_draws_newest_first.as_deref(),
+        )?;
+        let report = crate::calibration::evaluate_epigenome_walk_forward_batch(&timeline, &payload.config)
+            .map_err(|e| JsValue::from_str(&e))?;
+        serde_json::to_string(&report)
+            .map_err(|e| JsValue::from_str(&format!("Erreur sérialisation EpiGenome: {}", e)))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawEvalDrawInput {
+    date: Option<String>,
+    timestamp: Option<u64>,
+    gagnants: Vec<u8>,
+    machine: Option<Vec<u8>>,
 }

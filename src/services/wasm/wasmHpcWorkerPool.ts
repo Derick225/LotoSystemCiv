@@ -28,6 +28,17 @@ import {
   computeFftPowerSpectrumHpc,
   computeTensorScoreHpc,
   computeTopologicalProximityVectorHpc,
+  clearAndReloadStore,
+  computeWalkForwardCalibrationHpc,
+  evaluatePlatinumWalkForwardWasmBatch,
+  autoCalibratePlatinumWasmBatch,
+  evaluateEpigenomeWalkForwardWasmBatch,
+  type CalibrationReportHpc,
+  type PlatinumBatchWalkForwardConfigInput,
+  type PlatinumBatchWalkForwardWasmResult,
+  type PlatinumBatchPresetInput,
+  type PlatinumBatchAutoCalibrateWasmReport,
+  type EpigenomeBatchWalkForwardWasmResult,
   WasmLyapunovResult,
 } from './lotoEngineBridge';
 import { collectTransferables } from '../workers/zeroCopy';
@@ -195,7 +206,8 @@ class WasmHpcWorkerPool {
   public async executeTask<T>(
     task: string,
     payload: WasmHpcWorkerPayload = {},
-    transferables: Transferable[] = []
+    transferables: Transferable[] = [],
+    timeoutMs: number = 8000
   ): Promise<T> {
     if (!this.isWorkerOperational()) {
       return this.executeSyncFallback<T>(task, payload);
@@ -205,7 +217,7 @@ class WasmHpcWorkerPool {
       this.taskCounter++;
       const taskId = `hpc_${task}_${Date.now()}_${this.taskCounter}`;
 
-      // Timeout de garde-fou (8 secondes)
+      // Timeout de garde-fou configurable (8s par défaut, 30s pour batch OOS)
       const timer = setTimeout(() => {
         if (this.pendingCallbacks.has(taskId)) {
           this.pendingCallbacks.delete(taskId);
@@ -218,7 +230,7 @@ class WasmHpcWorkerPool {
             reject(new Error(`Timeout du Worker WASM pour la tâche ${task}`));
           }
         }
-      }, 8000);
+      }, timeoutMs);
 
       this.pendingCallbacks.set(taskId, {
         resolve: (val: unknown) => resolve(val as T),
@@ -263,6 +275,43 @@ class WasmHpcWorkerPool {
       switch (task) {
         case 'PING':
           return { status: 'PONG_FALLBACK', timestamp: Date.now() };
+
+        case 'SYNC_STORE_DRAWS':
+          return clearAndReloadStore(String(p.jsonPayload || '[]'), String(p.drawName || 'GLOBAL'));
+
+        case 'WALK_FORWARD_CALIBRATION_HPC':
+          return computeWalkForwardCalibrationHpc(
+            String(p.drawName || 'GLOBAL'),
+            Number(p.windowSize) || 15,
+            Array.isArray(p.historyOverride) ? (p.historyOverride as any[]) : undefined,
+            p.channelWeightsOverride as Record<string, number> | undefined
+          );
+
+        case 'PLATINUM_WALK_FORWARD_BATCH_HPC':
+          return evaluatePlatinumWalkForwardWasmBatch({
+            drawName: String(p.drawName || 'GLOBAL'),
+            history: Array.isArray(p.history) ? (p.history as any[]) : undefined,
+            config: p.config as PlatinumBatchWalkForwardConfigInput,
+          });
+
+        case 'PLATINUM_AUTO_CALIBRATE_BATCH_HPC':
+          return autoCalibratePlatinumWasmBatch({
+            drawName: String(p.drawName || 'GLOBAL'),
+            history: Array.isArray(p.history) ? (p.history as any[]) : undefined,
+            config: p.config as {
+              folds: number;
+              temporalDepth: number;
+              priorWeights25?: number[];
+              candidates: PlatinumBatchPresetInput[];
+            },
+          });
+
+        case 'EPIGENOME_WALK_FORWARD_BATCH_HPC':
+          return evaluateEpigenomeWalkForwardWasmBatch({
+            drawName: String(p.drawName || 'GLOBAL'),
+            history: Array.isArray(p.history) ? (p.history as any[]) : undefined,
+            config: p.config as { maxSteps: number; priorWeights25?: number[] },
+          });
 
         case 'SPATIAL_GRID_HPC': {
           const flatDraws = p.flatDraws instanceof Int32Array
@@ -443,6 +492,100 @@ class WasmHpcWorkerPool {
       numNumbers,
       numFeatures,
     });
+  }
+
+  /**
+   * 8. Synchronisation non-bloquante de l'historique d'un tirage dans le store Rust du Worker
+   */
+  public async syncStoreDrawsAsync(drawName: string, jsonPayload: string): Promise<number> {
+    return this.executeTask<number>('SYNC_STORE_DRAWS', { drawName, jsonPayload });
+  }
+
+  /**
+   * 9. Évaluation Walk-Forward OOF + Stacking L2 + Platt hors thread principal
+   */
+  public async computeWalkForwardCalibrationAsync(
+    drawName: string,
+    windowSize: number = 15,
+    historyOverride?: any[],
+    channelWeightsOverride?: Record<string, number>
+  ): Promise<CalibrationReportHpc> {
+    return this.executeTask<CalibrationReportHpc>(
+      'WALK_FORWARD_CALIBRATION_HPC',
+      {
+        drawName,
+        windowSize,
+        historyOverride,
+        channelWeightsOverride,
+      },
+      [],
+      30000
+    );
+  }
+
+  /**
+   * 10. Boucle Walk-Forward Platinum OOS en lot sur le store Rust du Worker
+   */
+  public async evaluatePlatinumWalkForwardBatchAsync(params: {
+    drawName: string;
+    history?: Array<{ date?: string; timestamp?: number; gagnants?: number[]; winners?: number[]; machine?: number[] }>;
+    config: PlatinumBatchWalkForwardConfigInput;
+  }): Promise<PlatinumBatchWalkForwardWasmResult | null> {
+    return this.executeTask<PlatinumBatchWalkForwardWasmResult | null>(
+      'PLATINUM_WALK_FORWARD_BATCH_HPC',
+      {
+        drawName: params.drawName,
+        history: params.history,
+        config: params.config,
+      },
+      [],
+      45000
+    );
+  }
+
+  /**
+   * 11. Auto-calibration multi-profils Platinum en lot sur le store Rust du Worker
+   */
+  public async autoCalibratePlatinumBatchAsync(params: {
+    drawName: string;
+    history?: Array<{ date?: string; timestamp?: number; gagnants?: number[]; winners?: number[]; machine?: number[] }>;
+    config: {
+      folds: number;
+      temporalDepth: number;
+      priorWeights25?: number[];
+      candidates: PlatinumBatchPresetInput[];
+    };
+  }): Promise<PlatinumBatchAutoCalibrateWasmReport | null> {
+    return this.executeTask<PlatinumBatchAutoCalibrateWasmReport | null>(
+      'PLATINUM_AUTO_CALIBRATE_BATCH_HPC',
+      {
+        drawName: params.drawName,
+        history: params.history,
+        config: params.config,
+      },
+      [],
+      60000
+    );
+  }
+
+  /**
+   * 12. Batch EpiGenome-SQ Walk-Forward sur le store Rust du Worker
+   */
+  public async evaluateEpigenomeWalkForwardBatchAsync(params: {
+    drawName: string;
+    history?: Array<{ date?: string; timestamp?: number; gagnants?: number[]; winners?: number[]; machine?: number[] }>;
+    config: { maxSteps: number; priorWeights25?: number[] };
+  }): Promise<EpigenomeBatchWalkForwardWasmResult | null> {
+    return this.executeTask<EpigenomeBatchWalkForwardWasmResult | null>(
+      'EPIGENOME_WALK_FORWARD_BATCH_HPC',
+      {
+        drawName: params.drawName,
+        history: params.history,
+        config: params.config,
+      },
+      [],
+      45000
+    );
   }
 }
 

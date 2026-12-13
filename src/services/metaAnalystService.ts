@@ -12,6 +12,13 @@ import { computeSpatioTemporalHawkes2D } from './prediction/spatioTemporalHawkes
 import { updateEntropyKalmanRegime, clearEntropyKalmanCache } from './prediction/stochasticKalmanRegimeService';
 import { toEngineOutsiderQuota } from './prediction/engineConfig';
 import { binomialUpperTail, benjaminiHochberg } from '../utils/mathUtils';
+import {
+    initializeLotoEngineWasm,
+    clearAndReloadStore,
+    CANONICAL_25_GENE_ORDER,
+    evaluatePlatinumWalkForwardWasmBatch,
+    autoCalibratePlatinumWasmBatch,
+} from './wasm/lotoEngineBridge';
 
 // ═══════════════════════════════════════════════════════════════
 // CONSTANTS & MATHEMATICAL FOUNDATIONS
@@ -1433,6 +1440,7 @@ export interface PlatinumWalkForwardEvaluation {
     brierSkillPct: number;
     bestScenario: string;
     details: PlatinumWalkForwardStepDetail[];
+    engineMode?: 'RUST_WASM_BATCH' | 'WORKER_TS_FALLBACK' | 'DIRECT_TS_FALLBACK';
 }
 
 export interface PlatinumCalibrationCandidateResult {
@@ -1452,6 +1460,7 @@ export interface PlatinumAutoCalibrationReport {
     bestCandidate: PlatinumCalibrationCandidateResult;
     candidates: PlatinumCalibrationCandidateResult[];
     improvedVsBaseline: boolean;
+    engineMode?: 'RUST_WASM_BATCH' | 'WORKER_TS_FALLBACK' | 'DIRECT_TS_FALLBACK';
 }
 
 const NULL_EXPECTED_HITS_5_90 = (DRAW_SIZE * DRAW_SIZE) / MAX_NUM; // 25/90 = 0.2778
@@ -1459,20 +1468,141 @@ const NULL_BRIER_5_90 = (DRAW_SIZE / MAX_NUM) * (1.0 - DRAW_SIZE / MAX_NUM); // 
 // Exact P(X >= 2) under Hypergeometric(90, 5, 5): 1 - P(0) - P(1)
 const NULL_GE2_PROB_5_90 = 0.023003;
 
-/**
- * Évaluateur Walk-Forward OOS strict (zéro fuite temporelle).
- * Pour chaque pas t, seul l'historique strictement antérieur history.slice(j) et les rapports
- * d'autopsie antérieurs à la date du tirage cible sont utilisés.
- */
-export async function evaluatePlatinumWalkForward(params: {
+export interface PlatinumWalkForwardParams {
     drawName: string;
     history: DrawResult[];
     userOptions?: PlatinumUserOptions | null;
     symbioticContext?: SymbioticContext | null;
     runtimeOptions?: PlatinumRuntimeOptions;
     steps?: number;
+    useWorker?: boolean;
+    preferWasmBatch?: boolean;
     onProgress?: (progress: number, message: string) => void;
-}): Promise<PlatinumWalkForwardEvaluation> {
+}
+
+export interface PlatinumAutoCalibrateParams {
+    drawName: string;
+    history: DrawResult[];
+    currentOptions: PlatinumUserOptions;
+    symbioticContext?: SymbioticContext | null;
+    runtimeOptions?: PlatinumRuntimeOptions;
+    folds?: number;
+    useWorker?: boolean;
+    preferWasmBatch?: boolean;
+    onProgress?: (progress: number, message: string) => void;
+}
+
+function toPriorWeights25Vector(weights?: AlgoWeights): number[] {
+    if (!weights || typeof weights !== 'object') return [];
+    return CANONICAL_25_GENE_ORDER.map((k) => {
+        const val = Number(weights[k]);
+        return Number.isFinite(val) && val >= 0 ? val : 0;
+    });
+}
+
+function canUseRustBatchFastPath(
+    symbioticContext?: SymbioticContext | null,
+    runtimeOptions?: PlatinumRuntimeOptions,
+    preferWasmBatch?: boolean
+): boolean {
+    if (preferWasmBatch === false) return false;
+    if (symbioticContext) return false;
+    if (runtimeOptions?.adversarialMode) return false;
+    if (runtimeOptions?.isForensicOptimized) return false;
+    if (runtimeOptions?.forcedOutsiderCount !== undefined && runtimeOptions?.forcedOutsiderCount !== null) {
+        return false;
+    }
+    return true;
+}
+
+function buildAutoCalibrationPresets(
+    currentOptions: PlatinumUserOptions
+): Array<{ label: string; options: PlatinumUserOptions }> {
+    const presets: Array<{ label: string; options: PlatinumUserOptions }> = [
+        { label: "Actuel", options: { ...currentOptions } },
+        { label: "Canonique Équilibré", options: { ...DEFAULT_PLATINUM_OPTIONS } },
+        {
+            label: "Débruitage Shannon",
+            options: { regimePivot: 0.78, forensicGain: 1.0, phaseFrequency: 1.1, shannonEntropyFilter: true },
+        },
+        {
+            label: "Dispersion Orbitale Haute",
+            options: { regimePivot: 0.82, forensicGain: 1.2, phaseFrequency: 1.5, shannonEntropyFilter: false },
+        },
+        {
+            label: "Autopsie Renforcée",
+            options: { regimePivot: 0.76, forensicGain: 1.8, phaseFrequency: 1.2, shannonEntropyFilter: true },
+        },
+        {
+            label: "Conservateur Pivot Bas",
+            options: { regimePivot: 0.70, forensicGain: 0.6, phaseFrequency: 0.8, shannonEntropyFilter: false },
+        },
+    ];
+
+    const uniquePresets: Array<{ label: string; options: PlatinumUserOptions }> = [];
+    const seenKeys = new Set<string>();
+    for (const p of presets) {
+        const key = `${p.options.regimePivot.toFixed(2)}_${p.options.forensicGain.toFixed(1)}_${p.options.phaseFrequency.toFixed(1)}_${p.options.shannonEntropyFilter}`;
+        if (!seenKeys.has(key)) {
+            seenKeys.add(key);
+            uniquePresets.push(p);
+        }
+    }
+    return uniquePresets;
+}
+
+function runPlatinumWorkerTask<T>(
+    taskType: 'platinum_walk_forward' | 'platinum_auto_calibrate',
+    payload: Record<string, unknown>,
+    onProgress?: (progress: number, message: string) => void
+): Promise<T> {
+    return new Promise<T>((resolve, reject) => {
+        const worker = new Worker(
+            new URL('./workers/prediction.worker.ts', import.meta.url),
+            { type: 'module' }
+        );
+
+        const timeoutId = setTimeout(() => {
+            worker.terminate();
+            reject(new Error(`Timeout du Web Worker pour ${taskType}`));
+        }, 90000);
+
+        worker.onmessage = (e: MessageEvent) => {
+            const { success, result, error, isProgress, progress, message } = e.data || {};
+            if (isProgress) {
+                onProgress?.(progress, message);
+                return;
+            }
+            clearTimeout(timeoutId);
+            if (success) {
+                resolve(result as T);
+            } else {
+                reject(new Error(error || `Erreur Web Worker (${taskType})`));
+            }
+            worker.terminate();
+        };
+
+        worker.onerror = (err) => {
+            clearTimeout(timeoutId);
+            reject(err);
+            worker.terminate();
+        };
+
+        worker.postMessage({
+            taskId: `${taskType.toUpperCase()}_${Date.now()}`,
+            type: taskType,
+            ...payload,
+        });
+    });
+}
+
+/**
+ * Noyau Walk-Forward OOS strict (exécuté dans le Worker ou directement en fallback Node/Vitest).
+ * Tente d'abord la boucle complète en une passe sur `InMemoryDrawStore` Rust/WASM si compatible.
+ */
+export async function evaluatePlatinumWalkForwardCore(
+    params: PlatinumWalkForwardParams
+): Promise<PlatinumWalkForwardEvaluation> {
     const {
         drawName,
         history: rawHistory,
@@ -1480,6 +1610,7 @@ export async function evaluatePlatinumWalkForward(params: {
         symbioticContext,
         runtimeOptions,
         steps = 8,
+        preferWasmBatch,
         onProgress,
     } = params;
 
@@ -1488,8 +1619,56 @@ export async function evaluatePlatinumWalkForward(params: {
         throw new Error("Dataset insuffisant pour un Walk-Forward OOS Platinum (min. 15 tirages requis).");
     }
 
+    const opts = {
+        regimePivot: userOptions?.regimePivot ?? DEFAULT_PLATINUM_OPTIONS.regimePivot,
+        forensicGain: userOptions?.forensicGain ?? DEFAULT_PLATINUM_OPTIONS.forensicGain,
+        phaseFrequency: userOptions?.phaseFrequency ?? DEFAULT_PLATINUM_OPTIONS.phaseFrequency,
+        shannonEntropyFilter: userOptions?.shannonEntropyFilter ?? DEFAULT_PLATINUM_OPTIONS.shannonEntropyFilter,
+    };
+
     const maxPossibleTrials = Math.max(1, cleanHistory.length - 10);
     const trialsCount = Math.max(1, Math.min(steps, maxPossibleTrials));
+
+    if (canUseRustBatchFastPath(symbioticContext, runtimeOptions, preferWasmBatch)) {
+        await initializeLotoEngineWasm().catch(() => false);
+        try {
+            clearAndReloadStore(
+                JSON.stringify(
+                    cleanHistory.map((d) => ({
+                        tirage: drawName,
+                        draw_name: drawName,
+                        date: d.date,
+                        gagnants: d.gagnants,
+                        machine: d.machine,
+                    }))
+                ),
+                drawName
+            );
+        } catch {
+            // Ignorer si bootstrap local indisponible
+        }
+        const batchRes = evaluatePlatinumWalkForwardWasmBatch({
+            drawName,
+            history: cleanHistory,
+            config: {
+                steps: trialsCount,
+                regimePivot: opts.regimePivot,
+                forensicGain: opts.forensicGain,
+                phaseFrequency: opts.phaseFrequency,
+                shannonEntropyFilter: opts.shannonEntropyFilter,
+                temporalDepth: runtimeOptions?.temporalDepth ?? 100,
+                priorWeights25: toPriorWeights25Vector(runtimeOptions?.weights),
+            },
+        });
+        if (batchRes) {
+            onProgress?.(100, "Walk-Forward OOS Platinum (Rust/WASM Batch) terminé.");
+            return {
+                ...batchRes,
+                engineMode: 'RUST_WASM_BATCH',
+            };
+        }
+    }
+
     const allForensicReports = await getLocalForensicReports().catch(() => [] as ForensicReport[]);
 
     clearEntropyKalmanCache(drawName);
@@ -1673,24 +1852,45 @@ export async function evaluatePlatinumWalkForward(params: {
         brierSkillPct: Number(brierSkillPct.toFixed(2)),
         bestScenario,
         details,
+        engineMode: typeof WorkerGlobalScope !== 'undefined' ? 'WORKER_TS_FALLBACK' : 'DIRECT_TS_FALLBACK',
     };
 }
 
 /**
- * Auto-calibrateur OOS déterministe des hyperparamètres opérationnels Platinum.
- * Évalue un ensemble structuré de profils continus sur les derniers tirages hors-échantillon
- * sans aucune fuite temporelle, puis sélectionne la configuration maximisant le Brier Skill
- * et la régularité combinée.
+ * Évaluateur Walk-Forward OOS strict délégué au Web Worker + Store Rust en RAM.
  */
-export async function autoCalibratePlatinumOptions(params: {
-    drawName: string;
-    history: DrawResult[];
-    currentOptions: PlatinumUserOptions;
-    symbioticContext?: SymbioticContext | null;
-    runtimeOptions?: PlatinumRuntimeOptions;
-    folds?: number;
-    onProgress?: (progress: number, message: string) => void;
-}): Promise<PlatinumAutoCalibrationReport> {
+export async function evaluatePlatinumWalkForward(
+    params: PlatinumWalkForwardParams
+): Promise<PlatinumWalkForwardEvaluation> {
+    if (typeof Worker !== 'undefined' && params.useWorker !== false) {
+        try {
+            return await runPlatinumWorkerTask<PlatinumWalkForwardEvaluation>(
+                'platinum_walk_forward',
+                {
+                    drawName: params.drawName,
+                    history: params.history,
+                    userOptions: params.userOptions,
+                    symbioticContext: params.symbioticContext,
+                    runtimeOptions: params.runtimeOptions,
+                    steps: params.steps,
+                    preferWasmBatch: params.preferWasmBatch,
+                },
+                params.onProgress
+            );
+        } catch (workerErr) {
+            console.warn("[WORKER WALK-FORWARD] Repli sur le noyau local :", workerErr);
+        }
+    }
+
+    return evaluatePlatinumWalkForwardCore(params);
+}
+
+/**
+ * Noyau d'auto-calibration OOS déterministe (exécuté en lot dans Rust/Worker ou repli local).
+ */
+export async function autoCalibratePlatinumOptionsCore(
+    params: PlatinumAutoCalibrateParams
+): Promise<PlatinumAutoCalibrationReport> {
     const {
         drawName,
         history,
@@ -1698,6 +1898,7 @@ export async function autoCalibratePlatinumOptions(params: {
         symbioticContext,
         runtimeOptions,
         folds = 6,
+        preferWasmBatch,
         onProgress,
     } = params;
 
@@ -1707,36 +1908,54 @@ export async function autoCalibratePlatinumOptions(params: {
     }
 
     const foldsEvaluated = Math.max(3, Math.min(folds, cleanHistory.length - 10));
+    const uniquePresets = buildAutoCalibrationPresets(currentOptions);
 
-    const presets: Array<{ label: string; options: PlatinumUserOptions }> = [
-        { label: "Actuel", options: { ...currentOptions } },
-        { label: "Canonique Équilibré", options: { ...DEFAULT_PLATINUM_OPTIONS } },
-        {
-            label: "Débruitage Shannon",
-            options: { regimePivot: 0.78, forensicGain: 1.0, phaseFrequency: 1.1, shannonEntropyFilter: true },
-        },
-        {
-            label: "Dispersion Orbitale Haute",
-            options: { regimePivot: 0.82, forensicGain: 1.2, phaseFrequency: 1.5, shannonEntropyFilter: false },
-        },
-        {
-            label: "Autopsie Renforcée",
-            options: { regimePivot: 0.76, forensicGain: 1.8, phaseFrequency: 1.2, shannonEntropyFilter: true },
-        },
-        {
-            label: "Conservateur Pivot Bas",
-            options: { regimePivot: 0.70, forensicGain: 0.6, phaseFrequency: 0.8, shannonEntropyFilter: false },
-        },
-    ];
-
-    // Dédupliquer les configurations strictement identiques
-    const uniquePresets: Array<{ label: string; options: PlatinumUserOptions }> = [];
-    const seenKeys = new Set<string>();
-    for (const p of presets) {
-        const key = `${p.options.regimePivot.toFixed(2)}_${p.options.forensicGain.toFixed(1)}_${p.options.phaseFrequency.toFixed(1)}_${p.options.shannonEntropyFilter}`;
-        if (!seenKeys.has(key)) {
-            seenKeys.add(key);
-            uniquePresets.push(p);
+    if (canUseRustBatchFastPath(symbioticContext, runtimeOptions, preferWasmBatch)) {
+        await initializeLotoEngineWasm().catch(() => false);
+        try {
+            clearAndReloadStore(
+                JSON.stringify(
+                    cleanHistory.map((d) => ({
+                        tirage: drawName,
+                        draw_name: drawName,
+                        date: d.date,
+                        gagnants: d.gagnants,
+                        machine: d.machine,
+                    }))
+                ),
+                drawName
+            );
+        } catch {
+            // Ignorer si bootstrap local indisponible
+        }
+        onProgress?.(25, "Auto-calibration OOS multi-profils en lot (Rust/WASM)...");
+        const batchReport = autoCalibratePlatinumWasmBatch({
+            drawName,
+            history: cleanHistory,
+            config: {
+                folds: foldsEvaluated,
+                temporalDepth: runtimeOptions?.temporalDepth ?? 100,
+                priorWeights25: toPriorWeights25Vector(runtimeOptions?.weights),
+                candidates: uniquePresets.map((p) => ({
+                    label: p.label,
+                    regimePivot: p.options.regimePivot,
+                    forensicGain: p.options.forensicGain,
+                    phaseFrequency: p.options.phaseFrequency,
+                    shannonEntropyFilter: p.options.shannonEntropyFilter,
+                })),
+            },
+        });
+        if (batchReport) {
+            onProgress?.(100, "Auto-calibration OOS Platinum (Rust/WASM Batch) terminée.");
+            return {
+                drawName: batchReport.drawName || drawName,
+                foldsEvaluated: batchReport.foldsEvaluated,
+                baselineScore: batchReport.baselineScore,
+                bestCandidate: batchReport.bestCandidate,
+                candidates: batchReport.candidates,
+                improvedVsBaseline: batchReport.improvedVsBaseline,
+                engineMode: 'RUST_WASM_BATCH',
+            };
         }
     }
 
@@ -1744,13 +1963,14 @@ export async function autoCalibratePlatinumOptions(params: {
 
     for (let idx = 0; idx < uniquePresets.length; idx++) {
         const preset = uniquePresets[idx];
-        const evaluation = await evaluatePlatinumWalkForward({
+        const evaluation = await evaluatePlatinumWalkForwardCore({
             drawName,
             history: cleanHistory,
             userOptions: preset.options,
             symbioticContext,
             runtimeOptions,
             steps: foldsEvaluated,
+            preferWasmBatch,
             onProgress: (p, msg) => {
                 const totalPct = Math.round(((idx + p / 100) / uniquePresets.length) * 100);
                 onProgress?.(totalPct, `Auto-calibration [${preset.label}] : ${msg}`);
@@ -1786,5 +2006,36 @@ export async function autoCalibratePlatinumOptions(params: {
         bestCandidate,
         candidates: sorted,
         improvedVsBaseline: bestCandidate.objectiveScore > baselineScore + 1e-6,
+        engineMode: typeof WorkerGlobalScope !== 'undefined' ? 'WORKER_TS_FALLBACK' : 'DIRECT_TS_FALLBACK',
     };
+}
+
+/**
+ * Auto-calibrateur OOS déterministe des hyperparamètres opérationnels Platinum.
+ * Délégué hors thread principal au Web Worker + store Rust en RAM.
+ */
+export async function autoCalibratePlatinumOptions(
+    params: PlatinumAutoCalibrateParams
+): Promise<PlatinumAutoCalibrationReport> {
+    if (typeof Worker !== 'undefined' && params.useWorker !== false) {
+        try {
+            return await runPlatinumWorkerTask<PlatinumAutoCalibrationReport>(
+                'platinum_auto_calibrate',
+                {
+                    drawName: params.drawName,
+                    history: params.history,
+                    currentOptions: params.currentOptions,
+                    symbioticContext: params.symbioticContext,
+                    runtimeOptions: params.runtimeOptions,
+                    folds: params.folds,
+                    preferWasmBatch: params.preferWasmBatch,
+                },
+                params.onProgress
+            );
+        } catch (workerErr) {
+            console.warn("[WORKER AUTO-CALIBRATION] Repli sur le noyau local :", workerErr);
+        }
+    }
+
+    return autoCalibratePlatinumOptionsCore(params);
 }

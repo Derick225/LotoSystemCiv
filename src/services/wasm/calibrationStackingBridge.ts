@@ -932,3 +932,287 @@ export function computeStackedChannelWeightsHpc(
 
   return bestWeights;
 }
+
+export interface PlatinumBatchPresetInput {
+  label: string;
+  regimePivot: number;
+  forensicGain: number;
+  phaseFrequency: number;
+  shannonEntropyFilter: boolean;
+}
+
+export interface PlatinumBatchWalkForwardConfigInput {
+  steps: number;
+  regimePivot: number;
+  forensicGain: number;
+  phaseFrequency: number;
+  shannonEntropyFilter: boolean;
+  temporalDepth: number;
+  priorWeights25?: number[];
+}
+
+export interface PlatinumBatchWalkForwardWasmResult {
+  drawName: string;
+  trials: number;
+  scenariosStats: Record<
+    string,
+    {
+      id: string;
+      name: string;
+      meanHits: number;
+      expectedHits: number;
+      ge2Count: number;
+      ge2Rate: number;
+      nullGe2Rate: number;
+      totalHits: number;
+      pValue: number | null;
+      qValue: number | null;
+    }
+  >;
+  consensusStats: {
+    meanHits: number;
+    expectedHits: number;
+    ge2Count: number;
+    ge2Rate: number;
+    totalHits: number;
+    liftRatio: number;
+  };
+  portfolioUnionStats: {
+    ge2Count: number;
+    ge2Rate: number;
+    avgDistinctCoverage: number;
+  };
+  brierScore: number;
+  nullBrierScore: number;
+  brierSkillPct: number;
+  bestScenario: string;
+  details: Array<{
+    stepIndex: number;
+    drawDate: string;
+    actualWinners: number[];
+    scenarioHits: Record<string, number>;
+    consensusHits: number;
+    bestScenarioHits: number;
+    bestScenarioId: string;
+    brierScore: number;
+    distinctPortfolioBalls: number;
+  }>;
+  engineMode?: string;
+}
+
+export interface PlatinumBatchAutoCalibrateWasmReport {
+  drawName: string;
+  foldsEvaluated: number;
+  baselineScore: number;
+  bestCandidate: {
+    label: string;
+    options: {
+      regimePivot: number;
+      forensicGain: number;
+      phaseFrequency: number;
+      shannonEntropyFilter: boolean;
+    };
+    brierScore: number;
+    brierSkillPct: number;
+    consensusMeanHits: number;
+    portfolioGe2Rate: number;
+    objectiveScore: number;
+  };
+  candidates: Array<{
+    label: string;
+    options: {
+      regimePivot: number;
+      forensicGain: number;
+      phaseFrequency: number;
+      shannonEntropyFilter: boolean;
+    };
+    brierScore: number;
+    brierSkillPct: number;
+    consensusMeanHits: number;
+    portfolioGe2Rate: number;
+    objectiveScore: number;
+  }>;
+  improvedVsBaseline: boolean;
+  engineMode?: string;
+}
+
+export interface EpigenomeBatchWalkForwardWasmResult {
+  drawName: string;
+  evaluatedDrawsCount: number;
+  meanHitsTop5: number;
+  meanHitsTop10: number;
+  atLeastOneHitRate: number;
+  meanBrierEpi: number;
+  meanBrierH0: number;
+  brierSkillVsH0: number;
+  meanLogLossEpi: number;
+  meanLogLossH0: number;
+  calibratedMeanTau: number;
+  steps: Array<{
+    stepIndex: number;
+    drawTimestamp: number;
+    hitsTop5: number;
+    hitsTop10: number;
+    brierScore: number;
+    logLoss: number;
+    bestTauEpi: number;
+  }>;
+  engineMode?: string;
+}
+
+function serializeOrderedEvalDraws(
+  historyNewestFirst?: ReadonlyArray<{
+    date?: string;
+    timestamp?: number;
+    gagnants?: number[];
+    winners?: number[];
+    machine?: number[];
+  }>
+) {
+  if (!Array.isArray(historyNewestFirst) || historyNewestFirst.length === 0) {
+    return undefined;
+  }
+  return historyNewestFirst
+    .filter((d) => {
+      const w = d?.gagnants ?? d?.winners;
+      return Array.isArray(w) && w.length >= 5;
+    })
+    .map((d) => ({
+      date: typeof d.date === 'string' ? d.date : undefined,
+      timestamp: typeof d.timestamp === 'number' && Number.isFinite(d.timestamp) ? d.timestamp : undefined,
+      gagnants: (d.gagnants ?? d.winners ?? []).slice(0, 5),
+      machine: Array.isArray(d.machine) && d.machine.length >= 5 ? d.machine.slice(0, 5) : undefined,
+    }));
+}
+
+/**
+ * Exécute la boucle Walk-Forward Platinum OOS complète en un seul appel vers `InMemoryDrawStore` WASM.
+ * Retourne `null` de façon transparente si le binaire WASM compilé ne contient pas encore l'export batch.
+ */
+export function evaluatePlatinumWalkForwardWasmBatch(params: {
+  drawName: string;
+  history?: ReadonlyArray<{
+    date?: string;
+    timestamp?: number;
+    gagnants?: number[];
+    winners?: number[];
+    machine?: number[];
+  }>;
+  config: PlatinumBatchWalkForwardConfigInput;
+}): PlatinumBatchWalkForwardWasmResult | null {
+  const store = getOrCreateNativeStoreInstance();
+  if (!store || typeof store.evaluate_platinum_walk_forward_json !== 'function') {
+    return null;
+  }
+  try {
+    const orderedDraws = serializeOrderedEvalDraws(params.history);
+    const payloadJson = JSON.stringify({
+      steps: params.config.steps,
+      regimePivot: params.config.regimePivot,
+      forensicGain: params.config.forensicGain,
+      phaseFrequency: params.config.phaseFrequency,
+      shannonEntropyFilter: params.config.shannonEntropyFilter,
+      temporalDepth: params.config.temporalDepth,
+      priorWeights25: params.config.priorWeights25 || [],
+      ...(orderedDraws ? { orderedDrawsNewestFirst: orderedDraws } : {}),
+    });
+    const raw = store.evaluate_platinum_walk_forward_json(params.drawName, payloadJson);
+    const parsed = JSON.parse(String(raw)) as PlatinumBatchWalkForwardWasmResult;
+    if (!parsed || !Array.isArray(parsed.details)) return null;
+
+    if (orderedDraws && orderedDraws.length > 0 && parsed.trials > 0) {
+      parsed.details = parsed.details.map((detail) => {
+        const reverseIdx = parsed.trials - detail.stepIndex;
+        const sourceDate = orderedDraws[reverseIdx]?.date;
+        if (sourceDate && (!detail.drawDate || detail.drawDate.startsWith('posix:'))) {
+          return { ...detail, drawDate: sourceDate };
+        }
+        return detail;
+      });
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exécute l'auto-calibration multi-profils Platinum OOS en une seule passe dans `InMemoryDrawStore` WASM.
+ * Retourne `null` si le binaire WASM compilé doit être régénéré (`npm run build:wasm`).
+ */
+export function autoCalibratePlatinumWasmBatch(params: {
+  drawName: string;
+  history?: ReadonlyArray<{
+    date?: string;
+    timestamp?: number;
+    gagnants?: number[];
+    winners?: number[];
+    machine?: number[];
+  }>;
+  config: {
+    folds: number;
+    temporalDepth: number;
+    priorWeights25?: number[];
+    candidates: PlatinumBatchPresetInput[];
+  };
+}): PlatinumBatchAutoCalibrateWasmReport | null {
+  const store = getOrCreateNativeStoreInstance();
+  if (!store || typeof store.auto_calibrate_platinum_json !== 'function') {
+    return null;
+  }
+  try {
+    const orderedDraws = serializeOrderedEvalDraws(params.history);
+    const payloadJson = JSON.stringify({
+      folds: params.config.folds,
+      temporalDepth: params.config.temporalDepth,
+      priorWeights25: params.config.priorWeights25 || [],
+      candidates: params.config.candidates,
+      ...(orderedDraws ? { orderedDrawsNewestFirst: orderedDraws } : {}),
+    });
+    const raw = store.auto_calibrate_platinum_json(params.drawName, payloadJson);
+    const parsed = JSON.parse(String(raw)) as PlatinumBatchAutoCalibrateWasmReport;
+    if (!parsed || !parsed.bestCandidate) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Exécute le batch Walk-Forward EpiGenome-SQ en une passe sur `InMemoryDrawStore` WASM.
+ * Retourne `null` si l'export natif n'est pas encore compilé dans `.wasm`.
+ */
+export function evaluateEpigenomeWalkForwardWasmBatch(params: {
+  drawName: string;
+  history?: ReadonlyArray<{
+    date?: string;
+    timestamp?: number;
+    gagnants?: number[];
+    winners?: number[];
+    machine?: number[];
+  }>;
+  config: {
+    maxSteps: number;
+    priorWeights25?: number[];
+  };
+}): EpigenomeBatchWalkForwardWasmResult | null {
+  const store = getOrCreateNativeStoreInstance();
+  if (!store || typeof store.evaluate_epigenome_walk_forward_json !== 'function') {
+    return null;
+  }
+  try {
+    const orderedDraws = serializeOrderedEvalDraws(params.history);
+    const payloadJson = JSON.stringify({
+      maxSteps: params.config.maxSteps,
+      priorWeights25: params.config.priorWeights25 || [],
+      ...(orderedDraws ? { orderedDrawsNewestFirst: orderedDraws } : {}),
+    });
+    const raw = store.evaluate_epigenome_walk_forward_json(params.drawName, payloadJson);
+    const parsed = JSON.parse(String(raw)) as EpigenomeBatchWalkForwardWasmResult;
+    if (!parsed || !Array.isArray(parsed.steps)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+

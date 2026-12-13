@@ -1,7 +1,12 @@
 /// <reference lib="webworker" />
 
 import { generateMasterPredictionCore } from "../prediction/predictionFacade";
-import { generatePlatinumPredictionCore } from "../metaAnalystService";
+import {
+  generatePlatinumPredictionCore,
+  evaluatePlatinumWalkForwardCore,
+  autoCalibratePlatinumOptionsCore,
+} from "../metaAnalystService";
+import { initializeLotoEngineWasm } from "../wasm/lotoEngineBridge";
 import { unpackHistory } from "./zeroCopy";
 
 self.onmessage = async (e: MessageEvent) => {
@@ -30,6 +35,11 @@ self.onmessage = async (e: MessageEvent) => {
     preloadedDnaLineage,
     networkHistories,
     userOptions,
+    runtimeOptions,
+    steps,
+    folds,
+    currentOptions,
+    preferWasmBatch,
     _basePrediction,
     predictionStrategy
   } = e.data;
@@ -39,7 +49,37 @@ self.onmessage = async (e: MessageEvent) => {
     : (Array.isArray(rawHistory) ? rawHistory : []);
 
   try {
-    if (type === 'platinum') {
+    await initializeLotoEngineWasm().catch(() => false);
+
+    if (type === 'platinum_walk_forward') {
+      const result = await evaluatePlatinumWalkForwardCore({
+        drawName,
+        history,
+        userOptions,
+        symbioticContext,
+        runtimeOptions,
+        steps,
+        preferWasmBatch,
+        onProgress: (progress: number, message: string) => {
+          self.postMessage({ taskId, isProgress: true, progress, message });
+        },
+      });
+      self.postMessage({ taskId, success: true, result });
+    } else if (type === 'platinum_auto_calibrate') {
+      const result = await autoCalibratePlatinumOptionsCore({
+        drawName,
+        history,
+        currentOptions,
+        symbioticContext,
+        runtimeOptions,
+        folds,
+        preferWasmBatch,
+        onProgress: (progress: number, message: string) => {
+          self.postMessage({ taskId, isProgress: true, progress, message });
+        },
+      });
+      self.postMessage({ taskId, success: true, result });
+    } else if (type === 'platinum') {
       const result = await generatePlatinumPredictionCore(
         drawName,
         history,

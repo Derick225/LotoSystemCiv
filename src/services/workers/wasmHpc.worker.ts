@@ -29,8 +29,13 @@ import {
   computeFftPowerSpectrumHpc,
   computeTensorScoreHpc,
   computeTopologicalProximityVectorHpc,
+  clearAndReloadStore,
+  computeWalkForwardCalibrationHpc,
+  evaluatePlatinumWalkForwardWasmBatch,
+  autoCalibratePlatinumWasmBatch,
+  evaluateEpigenomeWalkForwardWasmBatch,
 } from '../wasm/lotoEngineBridge';
-import { collectTransferables, unpackHistory } from './zeroCopy';
+import { collectTransferables } from './zeroCopy';
 
 const ctx = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -50,7 +55,7 @@ async function ensureWasmInitialized(): Promise<boolean> {
 ensureWasmInitialized();
 
 ctx.onmessage = async (e: MessageEvent) => {
-  const { taskId, task, payload, historyBuffer, drawCount, winningCount, totalCols } = e.data;
+  const { taskId, task, payload } = e.data;
 
   try {
     await ensureWasmInitialized();
@@ -61,6 +66,48 @@ ctx.onmessage = async (e: MessageEvent) => {
     switch (task) {
       case 'PING': {
         result = { status: 'PONG', timestamp: Date.now() };
+        break;
+      }
+
+      case 'SYNC_STORE_DRAWS': {
+        result = clearAndReloadStore(String(p.jsonPayload || '[]'), String(p.drawName || 'GLOBAL'));
+        break;
+      }
+
+      case 'WALK_FORWARD_CALIBRATION_HPC': {
+        result = computeWalkForwardCalibrationHpc(
+          String(p.drawName || 'GLOBAL'),
+          Number(p.windowSize) || 15,
+          Array.isArray(p.historyOverride) ? p.historyOverride : undefined,
+          p.channelWeightsOverride as Record<string, number> | undefined
+        );
+        break;
+      }
+
+      case 'PLATINUM_WALK_FORWARD_BATCH_HPC': {
+        result = evaluatePlatinumWalkForwardWasmBatch({
+          drawName: String(p.drawName || 'GLOBAL'),
+          history: Array.isArray(p.history) ? p.history : undefined,
+          config: p.config,
+        });
+        break;
+      }
+
+      case 'PLATINUM_AUTO_CALIBRATE_BATCH_HPC': {
+        result = autoCalibratePlatinumWasmBatch({
+          drawName: String(p.drawName || 'GLOBAL'),
+          history: Array.isArray(p.history) ? p.history : undefined,
+          config: p.config,
+        });
+        break;
+      }
+
+      case 'EPIGENOME_WALK_FORWARD_BATCH_HPC': {
+        result = evaluateEpigenomeWalkForwardWasmBatch({
+          drawName: String(p.drawName || 'GLOBAL'),
+          history: Array.isArray(p.history) ? p.history : undefined,
+          config: p.config,
+        });
         break;
       }
 

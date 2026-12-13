@@ -44,6 +44,15 @@ import {
 } from './prediction/dnaAuditLogService';
 import { validateDrawRecord } from './storage/hermeticStorageGuard';
 
+const triggerBackgroundAutoCalibrationDeferred = (drawName: string, history?: DrawResult[]) => {
+  if (typeof window === 'undefined' || typeof Worker === 'undefined') return;
+  import('./prediction/backgroundCalibrationService')
+    .then(({ scheduleBackgroundAutoCalibration }) => {
+      scheduleBackgroundAutoCalibration(drawName, history);
+    })
+    .catch(() => {});
+};
+
 /**
  * Constantes fondamentales du système de loterie 5/90.
  * Regroupe et documente toutes les valeurs théoriques et opérationnelles officielles pour éradiquer les nombres magiques.
@@ -947,6 +956,9 @@ const persistFetchedDrawsToLocalCache = async (
     await globalCache.set(cacheKey, merged, CACHE_TTL.HISTORY, dName);
     await globalCache.registerNewDraw(dName, merged.length);
     syncHistoryToRustStore(merged, dName);
+    if (addedForDraw > 0) {
+      triggerBackgroundAutoCalibrationDeferred(dName, merged);
+    }
   }
 
   if (targetDraw === LOTTERY_CONSTANTS.ALL_DRAWS_IDENTIFIER) {
@@ -1501,6 +1513,8 @@ export const triggerAutomationForNewResults = async (drawName: string, date: str
     } else {
        logger.debug(`[Autopsie] Enregistrement d'un nouveau tirage sans autopsie.`);
     }
+
+    triggerBackgroundAutoCalibrationDeferred(drawName, cleanHistory);
   } catch (e) {
     logger.error(
       { error: e instanceof Error ? e.message : String(e) },
@@ -1554,6 +1568,9 @@ export const bulkAddResults = async (drawName: string, results: { date: string, 
       await globalCache.set(cacheKey, combined, CACHE_TTL.HISTORY, dName);
       await globalCache.registerNewDraw(dName, combined.length);
       await invalidateDailySummariesCache();
+      if (newItems.length > 0) {
+        triggerBackgroundAutoCalibrationDeferred(dName, combined);
+      }
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('DRAW_RESULTS_UPDATED', { detail: { drawName: dName } }));
       }
@@ -1616,6 +1633,7 @@ export const addResult = async (drawName: string, result: Omit<DrawResult, 'id'>
       result.gagnants,
       sanitizedMachine
     );
+    triggerBackgroundAutoCalibrationDeferred(targetName, combined);
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('DRAW_RESULTS_UPDATED', { detail: { drawName: targetName } }));
     }

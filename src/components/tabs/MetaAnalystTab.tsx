@@ -169,8 +169,42 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
       }
     };
     fetchHistory();
+
+    const handleBackgroundCalibrationUpdate = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          drawName?: string;
+          options?: PlatinumUserOptions;
+          report?: PlatinumAutoCalibrationReport;
+        }>
+      ).detail;
+      if (
+        !detail?.drawName ||
+        normalizeDrawName(detail.drawName) !== normalizeDrawName(drawName)
+      ) {
+        return;
+      }
+      if (detail.options) {
+        setRegimePivot(detail.options.regimePivot);
+        setForensicGain(detail.options.forensicGain);
+        setPhaseFrequency(detail.options.phaseFrequency);
+        setShannonEntropyFilter(detail.options.shannonEntropyFilter);
+      }
+      if (detail.report) {
+        setAutoCalReport(detail.report);
+      }
+    };
+
+    window.addEventListener(
+      "PLATINUM_CALIBRATION_UPDATED",
+      handleBackgroundCalibrationUpdate
+    );
     return () => {
       isMounted = false;
+      window.removeEventListener(
+        "PLATINUM_CALIBRATION_UPDATED",
+        handleBackgroundCalibrationUpdate
+      );
     };
   }, [drawName]);
 
