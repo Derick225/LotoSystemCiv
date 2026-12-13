@@ -177,31 +177,65 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
     const causalCutoffTs = Number((ctx as any).causalCutoffTs);
     const hasCausalCutoff = Number.isFinite(causalCutoffTs) && causalCutoffTs > 0;
 
-    // 1. Récupération de l'historique réel du prédécesseur direct au sein du réseau étanche (Zéro faux tirage)
+    // 1. Récupération de l'historique réel du prédécesseur direct au sein du réseau étanche
     const predName = relation.predecessor.name;
     if (!areDrawsInSameNetwork(drawName, predName)) {
       ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
       return;
     }
-    const predHistoryKey = globalCache.generateKey('history', predName);
-    const cachedPred = isolateNetworkCache ? [] : globalCache.getSync<any[]>(predHistoryKey, predName);
-    let predHistory = purifyHistoryForDraw(
-      predName,
-      (cachedPred && cachedPred.length > 0 ? cachedPred : []).filter(
-        (d: any) => !d?.id?.startsWith?.('deterministic-')
-      )
-    );
-    if (hasCausalCutoff) {
-      predHistory = predHistory.filter(
-        (d: any) => getDrawFullTimestamp(d.date, d.drawName || predName) < causalCutoffTs
+
+    const ctxNetworkHistories =
+      !isolateNetworkCache && (ctx as any).networkHistories && typeof (ctx as any).networkHistories === 'object'
+        ? ((ctx as any).networkHistories as Record<string, any[]>)
+        : null;
+
+    const readNetworkSiblingHistory = (siblingName: string): any[] => {
+      if (isolateNetworkCache || !areDrawsInSameNetwork(drawName, siblingName)) return [];
+      const siblingNorm = normalizeDrawName(siblingName);
+      let raw: any[] | undefined | null;
+      if (ctxNetworkHistories) {
+        raw =
+          ctxNetworkHistories[siblingName] ??
+          ctxNetworkHistories[siblingNorm] ??
+          Object.entries(ctxNetworkHistories).find(([k]) => normalizeDrawName(k) === siblingNorm)?.[1];
+      }
+      if (!raw || raw.length === 0) {
+        const sibKey = globalCache.generateKey('history', siblingName);
+        raw = globalCache.getSync<any[]>(sibKey, siblingName);
+      }
+      let purified = purifyHistoryForDraw(
+        siblingName,
+        (raw && raw.length > 0 ? raw : []).filter((d: any) => !d?.id?.startsWith?.('deterministic-'))
       );
+      if (hasCausalCutoff) {
+        purified = purified.filter(
+          (d: any) => getDrawFullTimestamp(d.date, d.drawName || siblingName) < causalCutoffTs
+        );
+      }
+      return purified;
+    };
+
+    let activeSourceName = predName;
+    let predHistory = readNetworkSiblingHistory(predName);
+    if (predHistory.length < 2 && !isolateNetworkCache) {
+      // Graphe complet du réseau (AGENTS.md) : si le prédécesseur immédiat manque localement,
+      // utiliser le nœud source le plus riche du même réseau scellé.
+      for (const nodeName of family.drawNames) {
+        if (normalizeDrawName(nodeName) === normalizeDrawName(drawName)) continue;
+        if (!areDrawsInSameNetwork(drawName, nodeName)) continue;
+        const candidate = readNetworkSiblingHistory(nodeName);
+        if (candidate.length > predHistory.length) {
+          predHistory = candidate;
+          activeSourceName = nodeName;
+        }
+      }
     }
 
     const targetHistory = purifyHistoryForDraw(
       drawName,
       (ctx.history || []).filter((d: any) => !d?.id?.startsWith?.('deterministic-'))
     );
-    if (targetHistory.length === 0 || predHistory.length === 0) {
+    if (targetHistory.length === 0) {
       ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
       return;
     }
@@ -210,17 +244,93 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
     const activePredWinners = (predHistory[0]?.gagnants || []).filter(
       (n: number) => Number.isInteger(n) && n >= 1 && n <= N
     );
-    if (activePredWinners.length === 0) {
-      ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
-      return;
-    }
-
-    const activePredSet = new Set<number>(activePredWinners);
 
     // 2. Alignement chronologique strict des couples consécutifs (Zéro fuite look-ahead)
-    const pairedPairs = alignConsecutiveDrawHistories(targetHistory as any, predHistory);
+    const pairedPairs =
+      activePredWinners.length > 0
+        ? alignConsecutiveDrawHistories(targetHistory as any, predHistory)
+        : [];
     const sampleSize = pairedPairs.length;
-    if (sampleSize < 2) {
+
+    if (predHistory.length === 0 || activePredWinners.length === 0 || sampleSize < 2) {
+      // Fallback continu intra-réseau/intra-tirage sans fuite : éviter le signal plat constant 50.0
+      const interVec = ctx.features?.interDrawMap;
+      let hasNonFlatMap = false;
+      if (interVec && interVec.length >= N + 1) {
+        let minV = Infinity;
+        let maxV = -Infinity;
+        for (let i = 1; i <= N; i++) {
+          const v = Number(interVec[i]) || 0;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+        }
+        hasNonFlatMap = Number.isFinite(minV) && Number.isFinite(maxV) && maxV - minV > 1e-6;
+      }
+
+      if (hasNonFlatMap || targetHistory.length >= 2) {
+        const rawPrior = new Float64Array(N + 1);
+        const latestSelfWinners = (targetHistory[0]?.gagnants || []).filter(
+          (n: number) => Number.isInteger(n) && n >= 1 && n <= N
+        );
+        const latestSet = new Set<number>(latestSelfWinners);
+        const alphaP = 1.0 / (1.0 + Math.log(1.0 + Math.max(1, targetHistory.length)));
+        const decayTau = Math.max(2.0, Math.sqrt(targetHistory.length));
+
+        for (let i = 1; i <= N; i++) {
+          let harmonic = 0;
+          for (const lw of latestSelfWinners) {
+            const mir = getMirrorNumber(lw);
+            const comp = getComplement90(lw);
+            if (i === mir) harmonic += 1.0;
+            if (i === comp) harmonic += 1.0;
+            if (i === lw) harmonic += 0.5;
+          }
+          let weightedOcc = 0;
+          for (let t = 0; t < Math.min(18, targetHistory.length); t++) {
+            if (targetHistory[t]?.gagnants?.includes(i)) {
+              weightedOcc += Math.exp(-t / decayTau);
+            }
+          }
+          const mapVal = hasNonFlatMap ? Number(interVec![i]) || p0 : p0;
+          const selfComponent = (weightedOcc + alphaP * p0) / (Math.min(18, targetHistory.length) * 0.25 + 1.0);
+          rawPrior[i] = Math.log(Math.max(1e-6, mapVal / p0)) + 0.5 * Math.log(Math.max(1e-4, selfComponent / p0)) + 0.25 * Math.log(1.0 + harmonic);
+        }
+
+        const { median, mad } = computeRobustDistribution(rawPrior);
+        const denom = mad > 1e-5 ? mad : 1.0;
+        const shrinkConf = clamp(0.35 + 0.25 * Math.tanh(targetHistory.length / 18), 0.3, 0.7);
+        for (let i = 1; i <= N; i++) {
+          const z = (rawPrior[i] - median) / (denom * 1.4826);
+          const sc = clamp(50.0 + 35.0 * Math.tanh(z * shrinkConf), 5.0, 95.0);
+          scores[i] = sc;
+          confidences[i] = shrinkConf;
+          channelDetails[i] = {
+            transitionScore: sc,
+            carryOverScore: latestSet.has(i) ? 62.0 : 48.0,
+            harmonicScore: sc,
+            cohortScore: 50.0,
+            hawkesScore: 50.0,
+            hawkesExcitation: 0.0,
+            flags: []
+          };
+        }
+
+        ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = {
+          ...defaultCache,
+          scores,
+          confidence: confidences,
+          channelDetails,
+          median,
+          mad: denom,
+          familyId: family.id,
+          familyName: family.name,
+          predecessorName: activeSourceName,
+          sampleSize: targetHistory.length,
+          signalDetected: false
+        };
+        return;
+      }
+
       ctx.pluginCache[AlgoKey.INTER_DRAW_RESONANCE] = defaultCache;
       return;
     }
@@ -501,20 +611,7 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
       if (normalizeDrawName(otherDrawName) === normalizeDrawName(predName)) continue;
       if (!areDrawsInSameNetwork(drawName, otherDrawName)) continue;
 
-      const sHistKey = globalCache.generateKey('history', otherDrawName);
-      let sHist = isolateNetworkCache
-        ? []
-        : purifyHistoryForDraw(
-            otherDrawName,
-            (globalCache.getSync<any[]>(sHistKey, otherDrawName) || []).filter(
-              (d: any) => !d?.id?.startsWith?.('deterministic-')
-            )
-          );
-      if (hasCausalCutoff && sHist.length > 0) {
-        sHist = sHist.filter(
-          (d: any) => getDrawFullTimestamp(d.date, d.drawName || otherDrawName) < causalCutoffTs
-        );
-      }
+      let sHist = isolateNetworkCache ? [] : readNetworkSiblingHistory(otherDrawName);
       if (sHist.length === 0) continue;
 
       const coupling = computeContinuousInterDrawCoupling(sHist, targetHistory, networkPairCount);
@@ -547,6 +644,7 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
     const rawHarm = new Float64Array(N + 1);
     const rawCohort = new Float64Array(N + 1);
 
+    const activePredSet = new Set<number>(activePredWinners);
     for (let c = 1; c <= N; c++) {
       const isDirectCandidate = activePredSet.has(c);
       const flags: string[] = [];
@@ -704,7 +802,7 @@ export const interDrawResonancePlugin: AlgorithmPlugin = {
       mad: madLog,
       familyId: family.id,
       familyName: family.name,
-      predecessorName: predName,
+      predecessorName: activeSourceName,
       activePredWinners,
       carryOverLift,
       mirrorLift,

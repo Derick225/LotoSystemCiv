@@ -20,7 +20,7 @@ import { initializeLcgForDraw } from "../../utils/mathUtils";
 import { detectGameRegime, calculateThermodynamicRegime, calculateShannonEntropy, calculateStatisticalBounds } from "../mathService";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { globalCache, CACHE_TTL } from "../cache/CacheService";
-import { getPrimaryInterDrawFamily, drawHasMachineNumbers } from "../../constants";
+import { getPrimaryInterDrawFamily, drawHasMachineNumbers, getDrawNetworkId, INTER_DRAW_NETWORKS, areDrawsInSameNetwork, normalizeDrawName } from "../../constants";
 import { getLocalForensicReports } from "../postPredictionAnalysisService";
 
 // Split module imports
@@ -65,8 +65,100 @@ export interface PredictionRuntimeContext {
   preloadedForensicReports?: ForensicReport[];
   preloadedDnaLineage?: ModelDnaRecord[];
   epigenomeGuidance?: LiveEpigenomeGuidance | null;
+  networkHistories?: Record<string, DrawResult[]>;
   contentHash: string;
 }
+
+const MAX_SIBLING_NETWORK_DRAWS = 60;
+
+/**
+ * Collecte de façon strictement étanche (AGENTS.md) les historiques des tirages frères
+ * du MÊME réseau fermé ('hebdomadaire' ou 'quotidien') déjà disponibles dans rawHistory ou L1/L2 cache.
+ */
+const collectSyncSameNetworkHistories = (
+  drawName: string,
+  rawHistory?: DrawResult[]
+): Record<string, DrawResult[]> | undefined => {
+  const networkId = getDrawNetworkId(drawName);
+  if (!networkId) return undefined;
+  const networkConfig = INTER_DRAW_NETWORKS[networkId];
+  if (!networkConfig) return undefined;
+
+  const targetNorm = normalizeDrawName(drawName);
+  const groupedFromRaw = new Map<string, DrawResult[]>();
+
+  if (Array.isArray(rawHistory) && rawHistory.length > 0) {
+    for (const d of rawHistory) {
+      if (!d?.drawName) continue;
+      if (!areDrawsInSameNetwork(drawName, d.drawName)) continue;
+      const sibNorm = normalizeDrawName(d.drawName);
+      if (!sibNorm || sibNorm === targetNorm) continue;
+      const arr = groupedFromRaw.get(sibNorm) || [];
+      arr.push(d);
+      groupedFromRaw.set(sibNorm, arr);
+    }
+  }
+
+  const out: Record<string, DrawResult[]> = {};
+  for (const sibName of networkConfig.drawNames) {
+    const sibNorm = normalizeDrawName(sibName);
+    if (!sibNorm || sibNorm === targetNorm) continue;
+    let sibHist = groupedFromRaw.get(sibNorm);
+    if (!sibHist || sibHist.length === 0) {
+      const sibKey = globalCache.generateKey('history', sibName);
+      sibHist = globalCache.getSync<DrawResult[]>(sibKey, sibName) || undefined;
+    }
+    if (sibHist && sibHist.length > 0) {
+      const purified = purifyHistoryForDraw(sibName, sibHist).slice(0, MAX_SIBLING_NETWORK_DRAWS);
+      if (purified.length > 0) {
+        out[sibName] = purified;
+      }
+    }
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+};
+
+const preloadAsyncSameNetworkHistories = async (
+  drawName: string,
+  existing?: Record<string, DrawResult[]>
+): Promise<Record<string, DrawResult[]> | undefined> => {
+  const networkId = getDrawNetworkId(drawName);
+  if (!networkId) return existing;
+  const networkConfig = INTER_DRAW_NETWORKS[networkId];
+  if (!networkConfig) return existing;
+
+  const targetNorm = normalizeDrawName(drawName);
+  const out: Record<string, DrawResult[]> = { ...(existing || {}) };
+  const missingNames = networkConfig.drawNames.filter((sibName) => {
+    const sibNorm = normalizeDrawName(sibName);
+    return sibNorm && sibNorm !== targetNorm && (!out[sibName] || out[sibName].length === 0);
+  });
+
+  if (missingNames.length > 0) {
+    const loaded = await Promise.all(
+      missingNames.map(async (sibName) => {
+        try {
+          const sibKey = globalCache.generateKey('history', sibName);
+          const hist = await globalCache.get<DrawResult[]>(sibKey, sibName);
+          if (Array.isArray(hist) && hist.length > 0) {
+            return [sibName, purifyHistoryForDraw(sibName, hist).slice(0, MAX_SIBLING_NETWORK_DRAWS)] as const;
+          }
+        } catch {
+          // Silenced cache miss
+        }
+        return [sibName, [] as DrawResult[]] as const;
+      })
+    );
+    for (const [sibName, purified] of loaded) {
+      if (purified.length > 0 && areDrawsInSameNetwork(drawName, sibName)) {
+        out[sibName] = purified;
+      }
+    }
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+};
 
 /**
  * Mesure continue de l'excursion de régime thermodynamique ∈ [0, 1) à partir de
@@ -107,6 +199,7 @@ export const buildPredictionRequestContext = (
   useCloudEngineOverride?: boolean,
   predictionStrategy: PredictionStrategy = 'optimal_selection',
   preloadedDnaLineage?: ModelDnaRecord[],
+  networkHistories?: Record<string, DrawResult[]>,
 ): PredictionRuntimeContext => {
   const history = purifyHistoryForDraw(drawName, rawHistory);
   const contentHash = hashHistoryContent(history);
@@ -115,6 +208,10 @@ export const buildPredictionRequestContext = (
   const storeDefaults = getStoreStateSafely();
   const useSpatioTemporalHawkes = useSpatioTemporalHawkesOverride ?? storeDefaults.useSpatioTemporalHawkes;
   const useCloudEngine = useCloudEngineOverride ?? storeDefaults.useCloudEngine;
+  const resolvedNetworkHistories =
+    networkHistories && Object.keys(networkHistories).length > 0
+      ? networkHistories
+      : collectSyncSameNetworkHistories(drawName, rawHistory);
 
   return {
     drawName,
@@ -135,6 +232,7 @@ export const buildPredictionRequestContext = (
     onProgress,
     preloadedForensicReports,
     preloadedDnaLineage,
+    networkHistories: resolvedNetworkHistories,
     contentHash,
   };
 };
@@ -230,6 +328,7 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
   
   const advancedMetrics: EnhancedMetrics = {
     statisticalBounds,
+    ...(context.networkHistories ? { networkHistories: context.networkHistories } : {}),
     frequencies: subHistory.reduce((acc, draw) => {
       draw.gagnants.forEach(num => {
         acc[num] = (acc[num] || 0) + 1;
@@ -359,6 +458,9 @@ export const computeAdvancedMetricsBundle = async (context: PredictionRuntimeCon
   );
   if (context.epigenomeGuidance?.scoringContext) {
     computed.epigenomeContext = context.epigenomeGuidance.scoringContext;
+  }
+  if (context.networkHistories && Object.keys(context.networkHistories).length > 0) {
+    computed.networkHistories = context.networkHistories;
   }
   return computed;
 };
@@ -698,7 +800,7 @@ const runLocalPredictionViaWorker = async (
 ): Promise<Prediction> => {
   if (typeof Worker !== "undefined") {
     // Pré-résolution sur le thread principal pour éviter tout accès IDB/Réseau bloquant dans le Web Worker
-    const [resolvedWeights, resolvedReports, resolvedLineage] = await Promise.all([
+    const [resolvedWeights, resolvedReports, resolvedLineage, resolvedNetworkHistories] = await Promise.all([
       context.weightsToUse ? Promise.resolve(context.weightsToUse) : getAlgoWeights(context.drawName),
       context.preloadedForensicReports
         ? Promise.resolve(context.preloadedForensicReports)
@@ -706,6 +808,7 @@ const runLocalPredictionViaWorker = async (
       context.preloadedDnaLineage
         ? Promise.resolve(context.preloadedDnaLineage)
         : getModelDnaHistory(context.drawName, 40).catch(() => [] as ModelDnaRecord[]),
+      preloadAsyncSameNetworkHistories(context.drawName, context.networkHistories),
     ]);
 
     return new Promise<Prediction>((resolve, reject) => {
@@ -754,6 +857,7 @@ const runLocalPredictionViaWorker = async (
           useSpatioTemporalHawkes: context.useSpatioTemporalHawkes ?? true,
           preloadedForensicReports: resolvedReports,
           preloadedDnaLineage: resolvedLineage,
+          networkHistories: resolvedNetworkHistories,
           predictionStrategy: context.predictionStrategy ?? 'optimal_selection'
         };
 
@@ -903,6 +1007,7 @@ export const generateMasterPredictionCore = async (
   preloadedForensicReports?: ForensicReport[],
   predictionStrategy: PredictionStrategy = 'optimal_selection',
   preloadedDnaLineage?: ModelDnaRecord[],
+  networkHistories?: Record<string, DrawResult[]>,
 ): Promise<Prediction> => {
   const context = buildPredictionRequestContext(
     drawName,
@@ -920,7 +1025,8 @@ export const generateMasterPredictionCore = async (
     undefined,
     undefined,
     predictionStrategy,
-    preloadedDnaLineage
+    preloadedDnaLineage,
+    networkHistories
   );
   context.useSpatioTemporalHawkes = useSpatioTemporalHawkes;
 

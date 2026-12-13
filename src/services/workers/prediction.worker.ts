@@ -28,6 +28,7 @@ self.onmessage = async (e: MessageEvent) => {
     useSpatioTemporalHawkes,
     preloadedForensicReports,
     preloadedDnaLineage,
+    networkHistories,
     userOptions,
     _basePrediction,
     predictionStrategy
@@ -76,7 +77,8 @@ self.onmessage = async (e: MessageEvent) => {
         },
         preloadedForensicReports,
         predictionStrategy,
-        preloadedDnaLineage
+        preloadedDnaLineage,
+        networkHistories
       );
       self.postMessage({ taskId, success: true, result });
     }

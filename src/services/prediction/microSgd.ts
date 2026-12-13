@@ -159,21 +159,42 @@ export const applyDeterministicMicroSgd = async (
         probs[s.num] = 1.0 / (1.0 + Math.exp(-z));
       });
 
-      // Gradient de Brier Score vs poids
+      // Standardisation centrée-réduite par canal + filtrage des gènes à variance nulle (C_ia constant)
       const gradients: Record<string, number> = {};
       const algoKeys = Object.keys(adjustedWeights);
-      algoKeys.forEach(algo => { gradients[algo] = 0; });
+      const algoStats: Record<string, { mean: number; std: number }> = {};
+
+      algoKeys.forEach(algo => {
+        gradients[algo] = 0;
+        let sumC = 0;
+        for (let idx = 0; idx < scoredNumbers.length; idx++) {
+          sumC += (scoredNumbers[idx].breakdown?.[algo as AlgoKey] as number) || 0;
+        }
+        const meanC = sumC / Math.max(1, scoredNumbers.length);
+        let varC = 0;
+        for (let idx = 0; idx < scoredNumbers.length; idx++) {
+          const val = (scoredNumbers[idx].breakdown?.[algo as AlgoKey] as number) || 0;
+          const d = val - meanC;
+          varC += d * d;
+        }
+        const stdC = Math.sqrt(varC / Math.max(1, scoredNumbers.length));
+        algoStats[algo] = { mean: meanC, std: stdC };
+      });
 
       scoredNumbers.forEach(s => {
         const isWinner = gagnants.includes(s.num);
         const y_i = isWinner ? 1.0 : 0.0;
-        const diff = probs[s.num] - y_i;
         const p_i = probs[s.num];
-        const ds_factor = (2.0 / 90.0) * diff * p_i * (1.0 - p_i) / (subStd + Number.EPSILON);
+        const diff = p_i - y_i;
+        // Gradient hybride LogLoss + Brier : (p - y) * [1 + p(1-p)] normalisé par 90
+        const ds_factor = (diff * (1.0 + p_i * (1.0 - p_i))) / 90.0;
 
         algoKeys.forEach(algo => {
-          const C_ia = (s.breakdown?.[algo as AlgoKey] as number) || 0;
-          gradients[algo] += ds_factor * C_ia;
+          const st = algoStats[algo];
+          if (!st || st.std <= 1e-6) return; // Aucun apprentissage sur un gène plat constant
+          const rawC = (s.breakdown?.[algo as AlgoKey] as number) || 0;
+          const zAlgo = (rawC - st.mean) / st.std;
+          gradients[algo] += ds_factor * zAlgo;
         });
       });
 

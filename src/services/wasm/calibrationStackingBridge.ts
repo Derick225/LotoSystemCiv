@@ -2,6 +2,7 @@
  * CALIBRATION WALK-FORWARD OOF, HOLDOUT, BLOCK BOOTSTRAP & STACKING L2 (RUST / WASM + FALLBACK C^∞)
  */
 import { parseDateSafely } from '../../utils/dateUtils';
+import { getMirrorNumber, getComplement90 } from '../../constants';
 import {
   getWasmModuleInstance,
   readWasmField,
@@ -71,44 +72,145 @@ function applyLogisticPlattSimplex(probs: Float64Array, alpha: number, beta: num
   projectToMarginalSimplex(probs, 5.0);
 }
 
-/**
- * Ensemble OOF causal à 6 canaux orthogonaux (parité stricte Rust calibration.rs)
- */
-function computeOofEnsembleScores(training: FallbackDraw[]): Float64Array {
-  const nTrain = training.length;
-  const freqs = new Int32Array(91);
-  const gaps = new Int32Array(91);
-  const lastSeen = new Uint8Array(91);
-  const momentum = new Float64Array(91);
-  const markovCounts = new Float64Array(91);
-  const cooccCounts = new Float64Array(91);
-  const spatialResonance = new Float64Array(91);
+const OOF_CHANNEL_NAMES = [
+  'freq',
+  'gap',
+  'mom',
+  'markov',
+  'coocc',
+  'spatial',
+  'harmonic',
+  'machine_bayes',
+] as const;
 
-  if (nTrain === 0) {
-    const uniform = new Float64Array(91);
-    for (let n = 1; n <= 90; n++) uniform[n] = 5.0 / 90.0;
-    return uniform;
+const NUM_OOF_CHANNELS = OOF_CHANNEL_NAMES.length;
+
+function buildPriorChannelWeights(
+  channelWeightsOverride?: Record<string, number>
+): Float64Array {
+  const weights = new Float64Array(NUM_OOF_CHANNELS);
+  const uniform = 1.0 / NUM_OOF_CHANNELS;
+  if (!channelWeightsOverride || typeof channelWeightsOverride !== 'object') {
+    weights.fill(uniform);
+    return weights;
   }
 
+  const getW = (k: string) => Math.max(0, Number(channelWeightsOverride[k]) || 0);
+  // Mappage continu des 25 gènes vers les 8 méta-canaux orthogonaux OOF
+  const raw = [
+    getW('frequency') + getW('poisson') + 0.5 * getW('ai_intuition'),
+    getW('gaps') +
+      getW('gap_cadence') +
+      getW('gap_trend') +
+      getW('gap_pattern') +
+      getW('gap_sequence') +
+      getW('gap_range_sequence') +
+      getW('gap_band_sequence') +
+      getW('gap_velocity'),
+    getW('temporal') + getW('echo_state') + getW('resistance'),
+    getW('markov') + getW('leader_succession') + getW('sequence_pattern') + getW('inter_draw_resonance'),
+    getW('affinity') + getW('derived_neighbor'),
+    getW('spatial') + getW('fractal') + getW('spectral'),
+    getW('digital_root') + getW('quantum_superposition') + getW('anomaly'),
+    getW('bayes') + getW('machine_transfer'),
+  ];
+
+  // Si les clés déjà au niveau méta-canal sont passées directement (ex: tests), les honorer aussi
+  for (let k = 0; k < NUM_OOF_CHANNELS; k++) {
+    raw[k] += getW(OOF_CHANNEL_NAMES[k]);
+  }
+
+  let total = 0;
+  for (let k = 0; k < NUM_OOF_CHANNELS; k++) total += raw[k];
+  if (total <= 1e-9) {
+    weights.fill(uniform);
+    return weights;
+  }
+
+  // Lissage continu vers uniforme (évite qu'un poids à 0 n'éteigne définitivement un canal avant apprentissage OOF)
+  const priorMix = 0.25;
+  for (let k = 0; k < NUM_OOF_CHANNELS; k++) {
+    weights[k] = (1.0 - priorMix) * (raw[k] / total) + priorMix * uniform;
+  }
+  return weights;
+}
+
+/**
+ * Extraction OOF strictement causale sur 8 canaux orthogonaux :
+ * [0] Fréquence Jeffreys, [1] Risque Écart (Weibull-Tanh), [2] Momentum exponentiel,
+ * [3] Transitions Markov ordre 1, [4] Co-occurrence, [5] Résonance circulaire spatiale,
+ * [6] Harmoniques Miroir & Complément-91, [7] Bayésien Beta-Binomial + Transfert Machine pondéré par couverture.
+ */
+function computeOofChannelVectors(training: FallbackDraw[]): Float64Array[] {
+  const nTrain = training.length;
+  const stride = 91;
+  const laplacePrior = 5.0 / 90.0;
+
+  if (nTrain === 0) {
+    return Array.from({ length: NUM_OOF_CHANNELS }, () => {
+      const ch = new Float64Array(stride);
+      for (let n = 1; n <= 90; n++) ch[n] = laplacePrior;
+      return ch;
+    });
+  }
+
+  const freqs = new Int32Array(stride);
+  const gaps = new Int32Array(stride);
+  const lastSeen = new Uint8Array(stride);
+  const momentum = new Float64Array(stride);
+  const markovCounts = new Float64Array(stride);
+  const cooccCounts = new Float64Array(stride);
+  const harmonicCounts = new Float64Array(stride);
+  const machineTransferCounts = new Float64Array(stride);
+
   const tauMomentum = Math.max(2.0, Math.sqrt(nTrain));
+  const tauHarmonic = Math.sqrt(3.0);
   const lastDraw = training[nTrain - 1];
   const lastWinnerSet = new Set<number>();
   for (const w of lastDraw.winners) {
     if (w >= 1 && w <= 90) lastWinnerSet.add(w);
   }
+  const lastMachineSet = new Set<number>();
+  for (const m of lastDraw.machine || []) {
+    if (m >= 1 && m <= 90) lastMachineSet.add(m);
+  }
 
   let totalMomentum = 0.0;
   let totalMarkovHits = 0.0;
   let totalCooccHits = 0.0;
+  let totalHarmonicHits = 0.0;
+  let totalMachineCarry = 0.0;
+  let machinePresentDraws = 0;
 
   for (let d = 0; d < nTrain; d++) {
     const draw = training[nTrain - 1 - d];
     const decay = Math.exp(-d / tauMomentum);
+    if (Array.isArray(draw.machine) && draw.machine.length > 0) {
+      machinePresentDraws++;
+    }
 
     let overlapWithLast = 0;
     if (d >= 1 && lastWinnerSet.size > 0) {
       for (const w of draw.winners) {
         if (lastWinnerSet.has(w)) overlapWithLast++;
+      }
+    }
+
+    if (d < 5) {
+      const hDecay = Math.exp(-d / tauHarmonic);
+      for (const w of draw.winners) {
+        if (w >= 1 && w <= 90) {
+          const mirror = getMirrorNumber(w);
+          const comp = getComplement90(w);
+          if (mirror >= 1 && mirror <= 90) {
+            harmonicCounts[mirror] += hDecay;
+            totalHarmonicHits += hDecay;
+          }
+          if (comp >= 1 && comp <= 90) {
+            harmonicCounts[comp] += hDecay;
+            totalHarmonicHits += hDecay;
+          }
+        }
       }
     }
 
@@ -128,18 +230,34 @@ function computeOofEnsembleScores(training: FallbackDraw[]): Float64Array {
       }
     }
 
-    if (d >= 1 && d < nTrain && lastWinnerSet.size > 0) {
+    if (d >= 1 && d < nTrain) {
       const prevDraw = training[nTrain - 1 - d];
       const nextDraw = training[nTrain - d];
-      let prevOverlap = 0;
-      for (const wPrev of prevDraw.winners) {
-        if (lastWinnerSet.has(wPrev)) prevOverlap++;
+      if (lastWinnerSet.size > 0) {
+        let prevOverlap = 0;
+        for (const wPrev of prevDraw.winners) {
+          if (lastWinnerSet.has(wPrev)) prevOverlap++;
+        }
+        if (prevOverlap > 0) {
+          for (const wNext of nextDraw.winners) {
+            if (wNext >= 1 && wNext <= 90) {
+              markovCounts[wNext] += prevOverlap;
+              totalMarkovHits += prevOverlap;
+            }
+          }
+        }
       }
-      if (prevOverlap > 0) {
-        for (const wNext of nextDraw.winners) {
-          if (wNext >= 1 && wNext <= 90) {
-            markovCounts[wNext] += prevOverlap;
-            totalMarkovHits += prevOverlap;
+      if (lastMachineSet.size > 0 && Array.isArray(prevDraw.machine) && prevDraw.machine.length > 0) {
+        let macOverlap = 0;
+        for (const mPrev of prevDraw.machine) {
+          if (lastMachineSet.has(mPrev)) macOverlap++;
+        }
+        if (macOverlap > 0) {
+          for (const wNext of nextDraw.winners) {
+            if (wNext >= 1 && wNext <= 90) {
+              machineTransferCounts[wNext] += macOverlap;
+              totalMachineCarry += macOverlap;
+            }
           }
         }
       }
@@ -153,14 +271,18 @@ function computeOofEnsembleScores(training: FallbackDraw[]): Float64Array {
   const totalBalls = Math.max(5.0, nTrain * 5.0);
   const expectedGap = 90.0 / 5.0;
   const twoSigmaSq = 2.0 * (90.0 / 25.0);
-  const laplacePrior = 5.0 / 90.0;
+  const machineCoverage = nTrain > 0 ? machinePresentDraws / nTrain : 0.0;
+  const bayesAlpha0 = 5.0;
+  const bayesBeta0 = 85.0;
 
-  const chFreq = new Float64Array(91);
-  const chGap = new Float64Array(91);
-  const chMom = new Float64Array(91);
-  const chMarkov = new Float64Array(91);
-  const chCoocc = new Float64Array(91);
-  const chSpatial = new Float64Array(91);
+  const chFreq = new Float64Array(stride);
+  const chGap = new Float64Array(stride);
+  const chMom = new Float64Array(stride);
+  const chMarkov = new Float64Array(stride);
+  const chCoocc = new Float64Array(stride);
+  const chSpatial = new Float64Array(stride);
+  const chHarmonic = new Float64Array(stride);
+  const chMachineBayes = new Float64Array(stride);
 
   for (let n = 1; n <= 90; n++) {
     chFreq[n] = (freqs[n] + 0.5) / (totalBalls + 45.0);
@@ -176,32 +298,58 @@ function computeOofEnsembleScores(training: FallbackDraw[]): Float64Array {
       const circ = Math.min(diff, 90 - diff);
       spAcc += Math.exp(-(circ * circ) / twoSigmaSq);
     });
-    spatialResonance[n] = spAcc;
     chSpatial[n] = spAcc;
+    chHarmonic[n] = (harmonicCounts[n] + laplacePrior) / (totalHarmonicHits + 5.0);
+
+    const bayesPost = (freqs[n] + bayesAlpha0) / (nTrain + bayesAlpha0 + bayesBeta0);
+    const machHistScore = (machineTransferCounts[n] + laplacePrior) / (totalMachineCarry + 5.0);
+    const directMachEcho = lastMachineSet.has(n) ? 2.0 * laplacePrior : laplacePrior;
+    const machCombined = 0.5 * machHistScore + 0.5 * directMachEcho;
+    chMachineBayes[n] = (1.0 - machineCoverage) * bayesPost + machineCoverage * machCombined;
   }
 
-  projectToMarginalSimplex(chFreq, 5.0);
-  projectToMarginalSimplex(chGap, 5.0);
-  projectToMarginalSimplex(chMom, 5.0);
-  projectToMarginalSimplex(chMarkov, 5.0);
-  projectToMarginalSimplex(chCoocc, 5.0);
-  projectToMarginalSimplex(chSpatial, 5.0);
+  const channels = [chFreq, chGap, chMom, chMarkov, chCoocc, chSpatial, chHarmonic, chMachineBayes];
+  for (const ch of channels) {
+    projectToMarginalSimplex(ch, 5.0);
+  }
+  return channels;
+}
 
+function combineLogLinearChannels(
+  channels: Float64Array[],
+  channelWeights: Float64Array
+): Float64Array {
   const scores = new Float64Array(91);
-  const invChannels = 1.0 / 6.0;
+  let wSum = 0.0;
+  for (let k = 0; k < channels.length; k++) {
+    wSum += Math.max(0.0, channelWeights[k] || 0.0);
+  }
+  const useUniform = wSum <= 1e-12;
+  const uniformW = 1.0 / Math.max(1, channels.length);
+
   for (let n = 1; n <= 90; n++) {
-    const logMix =
-      invChannels *
-      (Math.log(Math.max(1e-9, chFreq[n])) +
-        Math.log(Math.max(1e-9, chGap[n])) +
-        Math.log(Math.max(1e-9, chMom[n])) +
-        Math.log(Math.max(1e-9, chMarkov[n])) +
-        Math.log(Math.max(1e-9, chCoocc[n])) +
-        Math.log(Math.max(1e-9, chSpatial[n])));
+    let logMix = 0.0;
+    for (let k = 0; k < channels.length; k++) {
+      const wk = useUniform ? uniformW : Math.max(0.0, channelWeights[k] || 0.0) / wSum;
+      if (wk <= 0) continue;
+      logMix += wk * Math.log(Math.max(1e-9, channels[k][n]));
+    }
     scores[n] = Math.exp(logMix);
   }
   projectToMarginalSimplex(scores, 5.0);
   return scores;
+}
+
+/**
+ * Ensemble OOF causal à 8 canaux orthogonaux sur le simplexe
+ */
+function computeOofEnsembleScores(
+  training: FallbackDraw[],
+  channelWeights?: Float64Array
+): Float64Array {
+  const channels = computeOofChannelVectors(training);
+  const weights = channelWeights || buildPriorChannelWeights();
+  return combineLogLinearChannels(channels, weights);
 }
 
 /**
@@ -279,7 +427,8 @@ function evaluateHoldoutBrierSkill(
   startIdx: number,
   evalCount: number,
   plattAlpha: number,
-  plattBeta: number
+  plattBeta: number,
+  channelWeights?: Float64Array
 ): number | null {
   const total = history.length;
   if (total < startIdx + 1 || evalCount <= 0) return null;
@@ -290,7 +439,7 @@ function evaluateHoldoutBrierSkill(
   for (let t = startIdx; t < end; t++) {
     const training = history.slice(0, t);
     const actual = history[t];
-    const probs = computeOofEnsembleScores(training);
+    const probs = computeOofEnsembleScores(training, channelWeights);
     applyLogisticPlattSimplex(probs, plattAlpha, plattBeta);
 
     const targetSet = new Set(actual.winners);
@@ -309,10 +458,44 @@ function evaluateHoldoutBrierSkill(
   return Math.max(-1.0, Math.min(1.0, 1.0 - meanBrier / UNIFORM_BRIER_BENCHMARK));
 }
 
+function fitShrunkStackedWeights(
+  prefixChannels: Float64Array[][],
+  prefixTargets: Float64Array[],
+  priorWeights: Float64Array
+): Float64Array {
+  const nPrefix = prefixChannels.length;
+  if (nPrefix < 4) return priorWeights;
+
+  const stride = 91;
+  const oofFlat = new Float64Array(nPrefix * NUM_OOF_CHANNELS * stride);
+  const targetsFlat = new Float64Array(nPrefix * stride);
+  for (let s = 0; s < nPrefix; s++) {
+    for (let k = 0; k < NUM_OOF_CHANNELS; k++) {
+      oofFlat.set(prefixChannels[s][k], s * NUM_OOF_CHANNELS * stride + k * stride);
+    }
+    targetsFlat.set(prefixTargets[s], s * stride);
+  }
+
+  const learned = computeStackedChannelWeightsHpc(oofFlat, targetsFlat, NUM_OOF_CHANNELS, nPrefix);
+  const alphaFit = nPrefix / (nPrefix + 8.0);
+  const blended = new Float64Array(NUM_OOF_CHANNELS);
+  let sum = 0;
+  for (let k = 0; k < NUM_OOF_CHANNELS; k++) {
+    const val = (1.0 - alphaFit) * priorWeights[k] + alphaFit * (Number(learned[k]) || priorWeights[k]);
+    blended[k] = val;
+    sum += val;
+  }
+  if (sum > 1e-12) {
+    for (let k = 0; k < NUM_OOF_CHANNELS; k++) blended[k] /= sum;
+  }
+  return blended;
+}
+
 function evaluateWalkForwardTimeline(
   history: FallbackDraw[],
   wSize: number,
-  computeBootstrap: boolean
+  computeBootstrap: boolean,
+  channelWeightsOverride?: Record<string, number>
 ): CalibrationReportHpc {
   const emptyDeciles: DecileCalibrationBucket[] = Array.from({ length: 10 }, (_, i) => ({
     decile: i + 1,
@@ -356,6 +539,13 @@ function evaluateWalkForwardTimeline(
   const evalWindow = Math.min(wSize, Math.max(1, tuningEnd - 4));
   const startIdx = Math.max(1, tuningEnd - evalWindow);
 
+  const priorWeights = buildPriorChannelWeights(channelWeightsOverride);
+  let activeWeights: Float64Array = new Float64Array(priorWeights);
+  const recomputeStride = Math.max(2, Math.floor(evalWindow / 5));
+
+  const prefixChannels: Float64Array[][] = [];
+  const prefixTargets: Float64Array[] = [];
+
   let totalBrier = 0.0;
   let totalLogLoss = 0.0;
   let totalHits = 0;
@@ -365,15 +555,27 @@ function evaluateWalkForwardTimeline(
   const oofPairs: Array<{ p: number; y: number; seq: number }> = [];
 
   for (let t = startIdx; t < tuningEnd; t++) {
+    // Stacking L2 strictement causal : ajustement sur les fenêtres OOF passées (< t) uniquement
+    if (
+      computeBootstrap &&
+      prefixChannels.length >= 4 &&
+      (prefixChannels.length === 4 || prefixChannels.length % recomputeStride === 0)
+    ) {
+      activeWeights = fitShrunkStackedWeights(prefixChannels, prefixTargets, priorWeights);
+    }
+
     const training = history.slice(0, t);
     const target = history[t];
-    const scores = computeOofEnsembleScores(training);
+    const channels = computeOofChannelVectors(training);
+    const scores = combineLogLinearChannels(channels, activeWeights);
 
     let windowBrier = 0.0;
     const targetSet = new Set(target.winners);
+    const targetVec = new Float64Array(91);
 
     for (let n = 1; n <= 90; n++) {
       const y = targetSet.has(n) ? 1.0 : 0.0;
+      targetVec[n] = y;
       const p = scores[n];
       const err = p - y;
       windowBrier += err * err;
@@ -383,6 +585,9 @@ function evaluateWalkForwardTimeline(
       oofPairs.push({ p: pClamp, y, seq: totalPairs });
       totalPairs++;
     }
+
+    prefixChannels.push(channels);
+    prefixTargets.push(targetVec);
 
     const indexed: { n: number; s: number }[] = [];
     for (let n = 1; n <= 90; n++) indexed.push({ n, s: scores[n] });
@@ -395,6 +600,10 @@ function evaluateWalkForwardTimeline(
     totalBrier += windowBrier / 90.0;
     numSamples++;
   }
+
+  const finalWeights = computeBootstrap
+    ? fitShrunkStackedWeights(prefixChannels, prefixTargets, priorWeights)
+    : activeWeights;
 
   const meanBrier = numSamples > 0 ? totalBrier / numSamples : UNIFORM_BRIER_BENCHMARK;
   const brierSkillScore = Math.max(-1.0, Math.min(1.0, 1.0 - (meanBrier / UNIFORM_BRIER_BENCHMARK)));
@@ -434,7 +643,7 @@ function evaluateWalkForwardTimeline(
   }
 
   const holdoutBss = hSize > 0
-    ? evaluateHoldoutBrierSkill(history, tuningEnd, hSize, plattAlpha, plattBeta)
+    ? evaluateHoldoutBrierSkill(history, tuningEnd, hSize, plattAlpha, plattBeta, finalWeights)
     : null;
 
   let bootstrapMean = 0.0;
@@ -445,7 +654,7 @@ function evaluateWalkForwardTimeline(
     for (const [bStart, bEnd] of ranges) {
       if (tuningEnd - (bEnd - bStart) < 8) continue;
       const subHistory = history.slice(0, bStart).concat(history.slice(bEnd, tuningEnd));
-      const subRep = evaluateWalkForwardTimeline(subHistory, wSize, false);
+      const subRep = evaluateWalkForwardTimeline(subHistory, wSize, false, channelWeightsOverride);
       if (subRep.evaluatedWindows > 0) {
         bssSamples.push(subRep.brierSkillScore);
       }
@@ -477,6 +686,11 @@ function evaluateWalkForwardTimeline(
     ? 'CALIBRATION_STOCHASTIQUE_STABLE'
     : 'DIFFUSION_EQUIPROBABLE_NEUTRE';
 
+  const channelWeightsRecord: Record<string, number> = {};
+  for (let k = 0; k < NUM_OOF_CHANNELS; k++) {
+    channelWeightsRecord[OOF_CHANNEL_NAMES[k]] = Math.round(finalWeights[k] * 10000.0) / 10000.0;
+  }
+
   return {
     brierScore: Math.round(meanBrier * 10000.0) / 10000.0,
     brierSkillScore: Math.round(brierSkillScore * 10000.0) / 10000.0,
@@ -494,6 +708,7 @@ function evaluateWalkForwardTimeline(
     blockBootstrapBssMean: Math.round(bootstrapMean * 10000.0) / 10000.0,
     blockBootstrapBssStd: Math.round(bootstrapStd * 10000.0) / 10000.0,
     decileCalibration: decileBuckets,
+    channelWeights: channelWeightsRecord,
   };
 }
 
@@ -503,7 +718,8 @@ function evaluateWalkForwardTimeline(
 export function computeWalkForwardCalibrationHpc(
   drawName: string,
   windowSize: number = 15,
-  historyOverride?: any[]
+  historyOverride?: any[],
+  channelWeightsOverride?: Record<string, number>
 ): CalibrationReportHpc {
   const normName = drawName.trim().toUpperCase();
   const wSize = Math.max(4, Math.min(30, windowSize));
@@ -560,7 +776,7 @@ export function computeWalkForwardCalibrationHpc(
     history = timeline?.history || [];
   }
 
-  return evaluateWalkForwardTimeline(history, wSize, true);
+  return evaluateWalkForwardTimeline(history, wSize, true, channelWeightsOverride);
 }
 
 /**

@@ -236,6 +236,45 @@ class OfflineQueueService {
     const queueItem = parsedItem.data;
     const storageKey = `${OFFLINE_QUEUE_PREFIX}${type}_${id}`;
     try {
+      if (queueItem.type === 'prediction_snapshot') {
+        const targetDrawKey = String(payloadRecord.draw_name || queueItem.drawName || '')
+          .trim()
+          .toUpperCase();
+        const targetDateKey = String(payloadRecord.target_date || '').trim();
+        const ownerKey = originUserId || '';
+        if (targetDrawKey && targetDateKey) {
+          const existingEntries = await this.readAllQueueEntries();
+          const supersededKeys: string[] = [];
+          for (const [existingKey, existingRaw] of existingEntries) {
+            if (!existingRaw || existingKey === storageKey) continue;
+            try {
+              const existingObj =
+                typeof existingRaw === 'string' ? JSON.parse(existingRaw) : existingRaw;
+              if (existingObj?.type !== 'prediction_snapshot') continue;
+              const existingOwner =
+                (typeof existingObj.originUserId === 'string' && existingObj.originUserId.trim()) ||
+                (typeof existingObj.payload?.user_id === 'string' && existingObj.payload.user_id.trim()) ||
+                '';
+              const existingDraw = String(existingObj.payload?.draw_name || existingObj.drawName || '')
+                .trim()
+                .toUpperCase();
+              const existingDate = String(existingObj.payload?.target_date || '').trim();
+              if (
+                existingOwner === ownerKey &&
+                existingDraw === targetDrawKey &&
+                existingDate === targetDateKey
+              ) {
+                supersededKeys.push(existingKey);
+              }
+            } catch {
+              // Ignore malformed queue entries during dedupe scan
+            }
+          }
+          if (supersededKeys.length > 0) {
+            await this.deleteStorageKeys(supersededKeys);
+          }
+        }
+      }
       await this.writeStorageItem(storageKey, JSON.stringify(queueItem));
     } catch (err: unknown) {
       logger.warn(
@@ -324,7 +363,15 @@ class OfflineQueueService {
 
             const rowData = this.sanitizeSnapshotClientPayload(item.payload, user.id);
             const { error } = await supabase.from('prediction_snapshots').upsert(rowData);
-            if (!error) syncSuccess = true;
+            if (!error) {
+              syncSuccess = true;
+            } else if ((error as { code?: string }).code === '23505') {
+              logger.warn(
+                { id: item.id, drawName: item.drawName },
+                "[OfflineQueue] Snapshot déjà couvert par contrainte d'unicité serveur ; entrée purgée."
+              );
+              syncSuccess = true;
+            }
           } else if (item.type === 'learning_log' || item.type === 'learning_session') {
             // Traitement local considéré comme suffisant
             syncSuccess = true;

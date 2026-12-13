@@ -638,13 +638,46 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       canonicalGeneScores.machine_transfer.fill(0);
     }
 
+    const activeCanonicalGeneWeights: Record<string, number> = {};
+    let activeCanonicalWeightSum = 0;
+    for (const gKey of CANONICAL_GENE_KEYS) {
+      const wGene = canonicalWeights[gKey] ?? 0;
+      const vec = canonicalGeneScores[gKey];
+      if (wGene <= 0 || !vec || vec.length < DOMAIN_SIZE) {
+        activeCanonicalGeneWeights[gKey] = 0;
+        continue;
+      }
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (let idx = 0; idx < DOMAIN_SIZE; idx++) {
+        const v = Number(vec[idx] ?? 0);
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+      if (maxV - minV <= 1e-6) {
+        activeCanonicalGeneWeights[gKey] = 0;
+        continue;
+      }
+      activeCanonicalGeneWeights[gKey] = wGene;
+      activeCanonicalWeightSum += wGene;
+    }
+
     const canonical25Ensemble: Record<number, number> = {};
     for (let num = 1; num <= DOMAIN_SIZE; num++) {
       let s = 0;
-      for (const gKey of CANONICAL_GENE_KEYS) {
-        const wGene = canonicalWeights[gKey] ?? 0;
-        if (wGene > 0) {
-          s += wGene * Number(canonicalGeneScores[gKey]?.[num - 1] ?? 0);
+      if (activeCanonicalWeightSum > 0) {
+        for (const gKey of CANONICAL_GENE_KEYS) {
+          const wGene = activeCanonicalGeneWeights[gKey] ?? 0;
+          if (wGene > 0) {
+            s += (wGene / activeCanonicalWeightSum) * Number(canonicalGeneScores[gKey]?.[num - 1] ?? 0);
+          }
+        }
+      } else {
+        for (const gKey of CANONICAL_GENE_KEYS) {
+          const wGene = canonicalWeights[gKey] ?? 0;
+          if (wGene > 0) {
+            s += wGene * Number(canonicalGeneScores[gKey]?.[num - 1] ?? 0);
+          }
         }
       }
       canonical25Ensemble[num] = s;

@@ -13,7 +13,7 @@ import { logger } from "../../utils/logger";
 import { calculateCyclicPhaseProfileMatrix } from "./dynamicProfileMatrix";
 import { parseDateSafely } from "../../utils/dateUtils";
 import { deriveSeedFromHistory } from "../../utils/deterministicSeed";
-import { drawHasMachineNumbers } from "../../constants";
+import { drawHasMachineNumbers, computeMachineCoverage } from "../../constants";
 import { computeTensorFusion25DHpc } from "../wasm/lotoEngineBridge";
 import type { EpigenomeScoringContext } from "./epigenomeLiveAdapter";
 
@@ -105,11 +105,12 @@ export const computeOrthogonalUniquenessWeights = (
     }
   }
 
-  if (validSignalKeys.length <= 1) {
+  if (validSignalKeys.length === 0) {
     return { ...weights };
   }
 
   // Calcul de la pénalité continue de colinéarité positive pour chaque algorithme
+  // Tout gène à variance nulle (std <= 1e-6, ex: 50.0 constant sur 90 boules) reçoit un poids effectif strictement nul.
   const rawAdjusted: AlgoWeights = { ...weights };
   let totalOriginalMass = 0;
   let totalAdjustedMass = 0;
@@ -119,8 +120,7 @@ export const computeOrthogonalUniquenessWeights = (
     totalOriginalMass += wK;
     const vecK = standardized[keyK];
     if (!vecK) {
-      rawAdjusted[keyK] = wK;
-      totalAdjustedMass += wK;
+      rawAdjusted[keyK] = 0;
       continue;
     }
 
@@ -464,8 +464,11 @@ export const calculateScores = (
     deterministicSeed: deriveSeedFromHistory(history),
     maxFreq: Math.max(1, ...Array.from(features.freqMap || [])),
     maxMarkov: Math.max(0.001, ...Array.from(features.markovMap || [])),
-    maxMachineTransfer: Math.max(0.001, ...Array.from(features.machineTransferMap || []))
-  };
+    maxMachineTransfer: Math.max(0.001, ...Array.from(features.machineTransferMap || [])),
+    ...((advancedMetrics as any)?.networkHistories
+      ? { networkHistories: (advancedMetrics as any).networkHistories }
+      : {}),
+  } as AlgorithmContext;
 
   // Filtrage strict : les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"
   const hasMachine = drawHasMachineNumbers(context.drawName, history);
@@ -492,9 +495,15 @@ export const calculateScores = (
   );
   let effectiveWeights = { ...resolvedWeights };
 
-  // Exclusion absolue de MACHINE_TRANSFER si le tirage est sans machine
-  if (!hasMachine) {
+  // Exclusion absolue de MACHINE_TRANSFER si le tirage est sans machine,
+  // et modulation continue par le taux réel de couverture machine de l'historique.
+  const machineCoverage = computeMachineCoverage(context.drawName, history);
+  if (!hasMachine || machineCoverage <= 0) {
     effectiveWeights[AlgoKey.MACHINE_TRANSFER] = 0;
+    effectiveWeights = normalizeWeights(effectiveWeights);
+  } else if (machineCoverage < 1) {
+    effectiveWeights[AlgoKey.MACHINE_TRANSFER] =
+      (Number(effectiveWeights[AlgoKey.MACHINE_TRANSFER]) || 0) * machineCoverage;
     effectiveWeights = normalizeWeights(effectiveWeights);
   }
 

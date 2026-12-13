@@ -14,6 +14,8 @@ import {
   computeHypergeometricTailPValue,
   deriveCoherentMarginalsFromSnapshot,
   evaluateMarginalPredictions,
+  getCanonicalNetworkIdServer,
+  getSameNetworkDrawNamesServer,
   normalizeWeightsSimplex,
   reconstructDeterministicGeneScores,
   sanitizeTop5Numbers,
@@ -118,6 +120,12 @@ export interface ForensicAutopsyDeps {
     modelVersion: string,
     limit: number
   ): Promise<PriorPostMortemRecord[]>;
+  getPriorNetworkPostMortemReviews?(
+    networkDrawNames: string[],
+    beforeDateIso: string,
+    modelVersion: string,
+    limit: number
+  ): Promise<Array<PriorPostMortemRecord & { draw_name?: string | null }>>;
   getCurrentWeightsConfig(drawName: string): Promise<ModelWeightsConfigRecord | null>;
   applyAtomicPersistence(params: {
     p_snapshot_id: string;
@@ -494,7 +502,9 @@ export async function runForensicAutopsyCore(
   const continuousTopologicalLoss = computeCanonicalTopologicalLoss(predicted, actual);
 
   // 5. Contexte chronologique sans fuite temporelle (< resultDateIso, tirages distincts uniquement) (A.3 / A.4)
-  const [priorDraws, rawPriorReviews, currentConfig, alreadyLearnedGlobally] = await Promise.all([
+  const targetNetworkId = getCanonicalNetworkIdServer(snapData.draw_name);
+  const sameNetworkDrawNames = getSameNetworkDrawNamesServer(snapData.draw_name);
+  const [priorDraws, rawPriorReviews, rawNetworkReviews, currentConfig, alreadyLearnedGlobally] = await Promise.all([
     deps.getPriorDrawResults(snapData.draw_name, resultDateIso, 120),
     deps.getPriorPostMortemReviews(
       snapData.draw_name,
@@ -502,6 +512,14 @@ export async function runForensicAutopsyCore(
       FORENSIC_MODEL_VERSION,
       SAMPLE_CYCLE_SCALE * 3
     ),
+    deps.getPriorNetworkPostMortemReviews && sameNetworkDrawNames.length > 0
+      ? deps.getPriorNetworkPostMortemReviews(
+          sameNetworkDrawNames,
+          resultDateIso,
+          FORENSIC_MODEL_VERSION,
+          SAMPLE_CYCLE_SCALE * 4
+        )
+      : Promise.resolve([]),
     deps.getCurrentWeightsConfig(snapData.draw_name),
     deps.hasGlobalDrawLearned
       ? deps.hasGlobalDrawLearned(drawResultId, FORENSIC_MODEL_VERSION)
@@ -514,6 +532,36 @@ export async function runForensicAutopsyCore(
     resultDateIso,
     SAMPLE_CYCLE_SCALE - 1
   );
+
+  // Pool hiérarchique intra-réseau strictement étanche (même réseau hebdomadaire ou quotidien uniquement, hors tirage courant)
+  const targetDrawNorm = normalizeDrawName(snapData.draw_name);
+  const networkPoolSeen = new Set<string>();
+  const networkPoolMetrics: Array<{ exactHits: number; brierScore: number; logLoss: number; ece?: number }> = [];
+  if (targetNetworkId && rawNetworkReviews.length > 0) {
+    for (const rev of rawNetworkReviews) {
+      if (getCanonicalNetworkIdServer(rev.draw_name) !== targetNetworkId) continue;
+      if (normalizeDrawName(rev.draw_name) === targetDrawNorm) continue;
+      const revDateIso = parseIsoDayUtc(rev.draw_date) ?? rev.draw_date;
+      if (rev.draw_result_id && rev.draw_result_id === drawResultId) continue;
+      if (revDateIso === resultDateIso) continue;
+      const poolKey = `${normalizeDrawName(rev.draw_name)}::${rev.draw_result_id || revDateIso}`;
+      if (!poolKey || networkPoolSeen.has(poolKey)) continue;
+      networkPoolSeen.add(poolKey);
+      networkPoolMetrics.push({
+        exactHits: Math.max(0, Math.min(DRAW_PICK_SIZE, Number(rev.exact_hits) || 0)),
+        brierScore: Number(rev.brier_score),
+        logLoss:
+          typeof rev.log_loss === 'number' && Number.isFinite(rev.log_loss)
+            ? rev.log_loss
+            : UNIFORM_LOG_LOSS_BASELINE,
+        ece:
+          typeof rev.calibration_ece === 'number' && Number.isFinite(rev.calibration_ece)
+            ? rev.calibration_ece
+            : 0,
+      });
+      if (networkPoolMetrics.length >= SAMPLE_CYCLE_SCALE * 3) break;
+    }
+  }
 
   const canMutateGlobalWeights =
     (actor.kind === 'system' || actor.kind === 'admin') && !alreadyLearnedGlobally;
@@ -680,6 +728,7 @@ export async function runForensicAutopsyCore(
     currentWeights: updateTargetWeights,
     drawAttributionsWindow,
     windowMetrics,
+    networkPoolMetrics: networkPoolMetrics.length > 0 ? networkPoolMetrics : undefined,
     entropyNormalized: currentEntropy,
     hurstExponent: currentHurst,
     baseSigmoidSlope: typeof baseSlope === 'number' ? baseSlope : undefined,

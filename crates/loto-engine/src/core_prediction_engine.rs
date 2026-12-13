@@ -295,7 +295,7 @@ pub fn generate_multi_ticket_portfolio(
             gap_signal[n] * (-persistence_weight)
         };
     }
-    let (_w_f, w_g, w_h) = hyperparams::channel_weights(&freq_signal, &gap_signal, &hurst_signal);
+    let (w_f, w_g, w_h) = hyperparams::channel_weights(&freq_signal, &gap_signal, &hurst_signal);
     let winners_timeline: Vec<[u8; NUMBERS_PER_DRAW]> =
         timeline.history.iter().map(|d| d.winners).collect();
     let domino_w = hyperparams::domino_weight(&winners_timeline);
@@ -316,11 +316,30 @@ pub fn generate_multi_ticket_portfolio(
     let effective_has_machine =
         has_any_machine && !crate::in_memory_store::is_draw_without_machine(&canonical_upper);
 
+    // Dérivation des 25 poids a priori à partir des 3 axes statistiques orthogonaux (w_f, w_g, w_h) et domino_w
+    let mut prior_weights_25 = vec![1.0 / (crate::prediction_pipeline::CANONICAL_GENE_COUNT as f64); crate::prediction_pipeline::CANONICAL_GENE_COUNT];
+    let axis_scale = 3.0f64;
+    for idx in [0usize, 4, 5, 6, 8, 11, 24] {
+        prior_weights_25[idx] *= (w_f * axis_scale).max(1e-4);
+    }
+    for idx in [1usize, 13, 15, 17, 18, 20, 21] {
+        prior_weights_25[idx] *= (w_g * axis_scale).max(1e-4);
+    }
+    for idx in [2usize, 3, 7, 9, 10, 12, 14, 16, 19, 23] {
+        prior_weights_25[idx] *= (w_h * axis_scale).max(1e-4);
+    }
+    for idx in [7usize, 10, 14] {
+        prior_weights_25[idx] *= 1.0 + domino_w;
+    }
+    if !effective_has_machine {
+        prior_weights_25[crate::prediction_pipeline::MACHINE_TRANSFER_GENE_INDEX] = 0.0;
+    }
+
     let pipeline_25 = crate::prediction_pipeline::run_native_25_gene_prediction_pipeline(
         &flat_winners,
         &flat_machine,
         history_len,
-        &[],
+        &prior_weights_25,
         effective_has_machine,
     );
     let pipeline_scores = pipeline_25.scores();

@@ -100,7 +100,7 @@ export const gapTrendPlugin: AlgorithmPlugin = {
 
       const currentOpenGap = appearanceIndices.length > 0 ? appearanceIndices[0] : history.length;
 
-      if (appearanceIndices.length < MIN_GAPS_FOR_TREND + 1) {
+      if (appearanceIndices.length < 2) {
         perNumberAnalysis[num] = {
           hasPattern: false, currentOpenGap, projectedNextGap: 0,
           volatility: 0, trendDirection: 0, numGaps: 0, fitQuality: 0
@@ -113,6 +113,27 @@ export const gapTrendPlugin: AlgorithmPlugin = {
       const gapSeq: number[] = [];
       for (let i = 1; i < chronoAppearances.length; i++) {
         gapSeq.push(chronoAppearances[i - 1] - chronoAppearances[i]);
+      }
+
+      if (gapSeq.length < MIN_GAPS_FOR_TREND) {
+        const expectedGapT0 = N / 5.0; // 18.0
+        const empMeanGap = gapSeq.reduce((a, b) => a + b, 0) / gapSeq.length;
+        const shrinkW = gapSeq.length / (gapSeq.length + MIN_GAPS_FOR_TREND);
+        const projectedNextGap = Math.max(1.0, shrinkW * empMeanGap + (1.0 - shrinkW) * expectedGapT0);
+        const empVar = gapSeq.reduce((a, b) => a + Math.pow(b - empMeanGap, 2), 0) / gapSeq.length;
+        const volatility = Math.max(1.0, shrinkW * Math.sqrt(empVar) + (1.0 - shrinkW) * Math.sqrt(expectedGapT0));
+        const recentSlope = gapSeq.length >= 2 ? gapSeq[gapSeq.length - 1] - gapSeq[gapSeq.length - 2] : 0;
+
+        perNumberAnalysis[num] = {
+          hasPattern: true,
+          currentOpenGap,
+          projectedNextGap,
+          volatility,
+          trendDirection: recentSlope * shrinkW,
+          numGaps: gapSeq.length,
+          fitQuality: shrinkW * 0.5
+        };
+        continue;
       }
 
       // Séquence explicite des "écarts des écarts" (différences premières)

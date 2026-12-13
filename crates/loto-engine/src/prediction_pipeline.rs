@@ -106,21 +106,6 @@ fn grid_dist_9x10(a: usize, b: usize) -> f64 {
     (dr * dr + dc * dc).sqrt()
 }
 
-#[inline]
-fn gap_band_index(g: usize) -> usize {
-    if g <= 5 {
-        0
-    } else if g <= 14 {
-        1
-    } else if g <= 24 {
-        2
-    } else if g <= 39 {
-        3
-    } else {
-        4
-    }
-}
-
 fn canonicalize_weights_25(raw_weights: &[f64], has_machine: bool) -> Vec<f64> {
     let mut out = vec![0.0f64; CANONICAL_GENE_COUNT];
     let active_count = if has_machine {
@@ -191,7 +176,7 @@ fn canonicalize_weights_25(raw_weights: &[f64], has_machine: bool) -> Vec<f64> {
     out
 }
 
-fn normalize_gene_column_inplace(gene_matrix: &mut [f64], gene_idx: usize) {
+fn normalize_gene_column_inplace(gene_matrix: &mut [f64], gene_idx: usize) -> bool {
     let mut sum = 0.0f64;
     for b in 0..TOTAL_NUMBERS {
         let v = gene_matrix[b * CANONICAL_GENE_COUNT + gene_idx];
@@ -206,15 +191,18 @@ fn normalize_gene_column_inplace(gene_matrix: &mut [f64], gene_idx: usize) {
         var_sum += d * d;
     }
     let std = (var_sum / (TOTAL_NUMBERS as f64)).sqrt();
+    if std <= 1e-12 {
+        for b in 0..TOTAL_NUMBERS {
+            gene_matrix[b * CANONICAL_GENE_COUNT + gene_idx] = 0.5;
+        }
+        return false;
+    }
     for b in 0..TOTAL_NUMBERS {
         let idx = b * CANONICAL_GENE_COUNT + gene_idx;
-        if std <= 1e-12 {
-            gene_matrix[idx] = 0.5;
-        } else {
-            let z = (gene_matrix[idx] - mean) / std;
-            gene_matrix[idx] = 1.0 / (1.0 + (-z).clamp(-30.0, 30.0).exp());
-        }
+        let z = (gene_matrix[idx] - mean) / std;
+        gene_matrix[idx] = 1.0 / (1.0 + (-z).clamp(-30.0, 30.0).exp());
     }
+    true
 }
 
 /// Pipeline natif complet à 25 gènes canoniques exécuté en mémoire contiguë.
@@ -234,7 +222,7 @@ pub fn run_native_25_gene_prediction_pipeline(
         0
     };
     let effective_has_machine = has_machine && machine_draws > 0;
-    let applied_weights = canonicalize_weights_25(weights_25, effective_has_machine);
+    let mut applied_weights = canonicalize_weights_25(weights_25, effective_has_machine);
 
     let mut scores = vec![0.0f64; TOTAL_NUMBERS + 1];
     let mut gene_matrix_flat = vec![0.0f64; TOTAL_NUMBERS * CANONICAL_GENE_COUNT];
@@ -381,8 +369,9 @@ pub fn run_native_25_gene_prediction_pipeline(
 
     // 3. Remplissage des 25 gènes pour chaque boule 1..=90
     let spectral_period_2pi = std::f64::consts::TAU / t0;
+    let spectral_harmonics = [spectral_period_2pi, 2.0 * spectral_period_2pi, 0.5 * spectral_period_2pi];
+    let spectral_weights = [1.0f64, 0.5, 0.5];
     let max_spectral_len = actual_draws.min(64);
-    let ricker_sigma = (t0 / 4.0).max(1.0);
 
     for n in 1..=TOTAL_NUMBERS {
         let row = (n - 1) * CANONICAL_GENE_COUNT;
@@ -397,16 +386,21 @@ pub fn run_native_25_gene_prediction_pipeline(
         let gap_ratio = g_n / t0;
         gene_matrix_flat[row + 1] = (gap_ratio.min(3.0) / 3.0).tanh();
 
-        // [2] spectral : amplitude DFT à la fréquence physique fondamentale 2π / T₀
-        let mut cos_sum = 0.0f64;
-        let mut sin_sum = 0.0f64;
-        for d in 0..max_spectral_len {
-            let x = if draw_masks[d][n] { 1.0 } else { 0.0 };
-            let angle = spectral_period_2pi * (d as f64);
-            cos_sum += x * angle.cos();
-            sin_sum += x * angle.sin();
+        // [2] spectral : banc d'harmoniques DFT autour de 2π / T₀ ([2π/T₀, 4π/T₀, π/T₀])
+        let mut spectral_power = 0.0f64;
+        for (h_idx, &omega_h) in spectral_harmonics.iter().enumerate() {
+            let mut cos_sum = 0.0f64;
+            let mut sin_sum = 0.0f64;
+            for d in 0..max_spectral_len {
+                let x = if draw_masks[d][n] { 1.0 } else { 0.0 };
+                let angle = omega_h * (d as f64);
+                cos_sum += x * angle.cos();
+                sin_sum += x * angle.sin();
+            }
+            let amp = (cos_sum * cos_sum + sin_sum * sin_sum).sqrt() / (max_spectral_len as f64);
+            spectral_power += spectral_weights[h_idx] * amp;
         }
-        gene_matrix_flat[row + 2] = (cos_sum * cos_sum + sin_sum * sin_sum).sqrt() / (max_spectral_len as f64);
+        gene_matrix_flat[row + 2] = spectral_power * 0.5;
 
         // [3] markov : probabilité de transition lissée depuis le dernier tirage
         let mut markov_score = 0.0f64;
@@ -474,13 +468,18 @@ pub fn run_native_25_gene_prediction_pipeline(
         }
         gene_matrix_flat[row + 11] = net_deg / ((TOTAL_NUMBERS * actual_draws) as f64);
 
-        // [12] echo_state : projection déterministe de réservoir circulaire
+        // [12] echo_state : projection déterministe de réservoir circulaire pilotée par Hurst & Φ
+        let phi_inv = (5.0_f64.sqrt() - 1.0) * 0.5;
+        let esn_rho = (0.5 + 0.5 * (hurst - 0.5)).clamp(0.25, 0.9);
+        let esn_in_gain = 1.0 - esn_rho;
+        let esn_phase_gain = (1.0 / t0.sqrt()).min(0.25);
+        let baseline_absent = -(cols as f64) / ((TOTAL_NUMBERS - cols) as f64);
         let mut reservoir = 0.0f64;
         let esn_len = actual_draws.min(24);
         for d in (0..esn_len).rev() {
-            let input = if draw_masks[d][n] { 1.0 } else { -0.05 };
-            let phase = ((n + d) as f64 * 0.61803398875).sin();
-            reservoir = (0.75 * reservoir + 0.35 * input + 0.1 * phase).tanh();
+            let input = if draw_masks[d][n] { 1.0 } else { baseline_absent };
+            let phase = ((n + d) as f64 * phi_inv).sin();
+            reservoir = (esn_rho * reservoir + esn_in_gain * input + esn_phase_gain * phase).tanh();
         }
         gene_matrix_flat[row + 12] = 0.5 * (reservoir + 1.0);
 
@@ -598,16 +597,19 @@ pub fn run_native_25_gene_prediction_pipeline(
         let anomaly_val = ((gap_ratio - 1.0) - z_freq).abs();
         gene_matrix_flat[row + 20] = (anomaly_val / 3.0).tanh();
 
-        // [21] gap_band_sequence : probabilité d'occurrence dans la tranche d'écart courante
-        let cur_band = gap_band_index(current_gaps[n] as usize);
-        let same_band = inter_gaps
-            .iter()
-            .filter(|&&ig| gap_band_index(ig) == cur_band)
-            .count();
+        // [21] gap_band_sequence : densité par noyau gaussien continu C^∞ autour de l'écart courant
+        let band_sigma = (t0 / (cols as f64)).max(1.0);
+        let two_band_var = 2.0 * band_sigma * band_sigma;
+        let uniform_band_prior = 1.0 / (cols as f64);
         gene_matrix_flat[row + 21] = if inter_gaps.is_empty() {
-            0.2
+            uniform_band_prior
         } else {
-            (same_band as f64 + 0.5) / (inter_gaps.len() as f64 + 2.5)
+            let mut kernel_sum = uniform_band_prior;
+            for &ig in &inter_gaps {
+                let diff = (ig as f64) - g_n;
+                kernel_sum += (-(diff * diff) / two_band_var).exp();
+            }
+            kernel_sum / (inter_gaps.len() as f64 + 1.0)
         };
 
         // [22] machine_transfer : strictement 0.0 sans signal machine (Fortune Thursday)
@@ -641,23 +643,42 @@ pub fn run_native_25_gene_prediction_pipeline(
     }
 
     // 4. Normalisation par colonne (25 gènes) sur [0, 1] ; colonne machine = 0 si désactivée
+    let mut active_genes = [false; CANONICAL_GENE_COUNT];
+    let mut active_weight_sum = 0.0f64;
     for k in 0..CANONICAL_GENE_COUNT {
         if !effective_has_machine && k == MACHINE_TRANSFER_GENE_INDEX {
             for b in 0..TOTAL_NUMBERS {
                 gene_matrix_flat[b * CANONICAL_GENE_COUNT + k] = 0.0;
             }
+            applied_weights[k] = 0.0;
         } else {
-            normalize_gene_column_inplace(&mut gene_matrix_flat, k);
+            let has_var = normalize_gene_column_inplace(&mut gene_matrix_flat, k);
+            active_genes[k] = has_var;
+            if has_var {
+                active_weight_sum += applied_weights[k];
+            } else {
+                applied_weights[k] = 0.0;
+            }
         }
     }
 
-    // 5. Combinaison linéaire pondérée des 25 gènes + Calibration simplexe exacte (Σ q_n = 5.0)
+    if active_weight_sum > 1e-12 {
+        for k in 0..CANONICAL_GENE_COUNT {
+            if active_genes[k] {
+                applied_weights[k] /= active_weight_sum;
+            }
+        }
+    }
+
+    // 5. Combinaison linéaire pondérée des gènes actifs + Calibration simplexe exacte (Σ q_n = 5.0)
     let mut raw_logits = vec![0.0f64; TOTAL_NUMBERS];
     for b in 0..TOTAL_NUMBERS {
         let mut s = 0.0f64;
         let row = b * CANONICAL_GENE_COUNT;
         for k in 0..CANONICAL_GENE_COUNT {
-            s += applied_weights[k] * gene_matrix_flat[row + k];
+            if active_weight_sum <= 1e-12 || active_genes[k] {
+                s += applied_weights[k] * gene_matrix_flat[row + k];
+            }
         }
         raw_logits[b] = s;
     }

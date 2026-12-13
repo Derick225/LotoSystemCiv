@@ -1338,12 +1338,27 @@ export const DEFAULT_PLATINUM_OPTIONS: PlatinumUserOptions = {
 const calibrationStorageKey = (drawName: string) =>
     `nexus_platinum_cal_${drawName.trim().toLowerCase()}`;
 
+const fallbackPlatinumCalStore = new Map<string, string>();
+
+const getPlatinumCalibrationStorage = (): {
+    getItem: (k: string) => string | null;
+    setItem: (k: string, v: string) => void;
+} => {
+    if (typeof window !== 'undefined' && window.localStorage) {
+        return window.localStorage;
+    }
+    if (typeof globalThis !== 'undefined' && (globalThis as { localStorage?: Storage }).localStorage) {
+        return (globalThis as { localStorage: Storage }).localStorage;
+    }
+    return {
+        getItem: (k: string) => fallbackPlatinumCalStore.get(k) ?? null,
+        setItem: (k: string, v: string) => { fallbackPlatinumCalStore.set(k, v); },
+    };
+};
+
 export const loadPlatinumCalibration = (drawName: string): PlatinumUserOptions => {
     try {
-        if (typeof window === 'undefined' || !window.localStorage) {
-            return { ...DEFAULT_PLATINUM_OPTIONS };
-        }
-        const raw = window.localStorage.getItem(calibrationStorageKey(drawName));
+        const raw = getPlatinumCalibrationStorage().getItem(calibrationStorageKey(drawName));
         if (!raw) return { ...DEFAULT_PLATINUM_OPTIONS };
         const parsed = JSON.parse(raw) as Partial<PlatinumUserOptions>;
         return {
@@ -1365,8 +1380,7 @@ export const loadPlatinumCalibration = (drawName: string): PlatinumUserOptions =
 
 export const savePlatinumCalibration = (drawName: string, options: PlatinumUserOptions): void => {
     try {
-        if (typeof window === 'undefined' || !window.localStorage) return;
-        window.localStorage.setItem(calibrationStorageKey(drawName), JSON.stringify(options));
+        getPlatinumCalibrationStorage().setItem(calibrationStorageKey(drawName), JSON.stringify(options));
     } catch {
         // Non-blocking storage fallback
     }

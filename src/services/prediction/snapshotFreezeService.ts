@@ -78,9 +78,25 @@ export interface FrozenBallGeneSnapshot {
 const round6 = (v: number): number =>
   Number.isFinite(v) ? Math.round(v * QUANTUM_ROUND) / QUANTUM_ROUND : 0;
 
+const isIsoCausallyValidForTs = (isoDate: string, tsMs: number): boolean => {
+  const m = isoDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return false;
+  const endOfUtcDayMs = Date.UTC(
+    Number(m[1]),
+    Number(m[2]) - 1,
+    Number(m[3]),
+    23,
+    59,
+    59,
+    999
+  );
+  return tsMs <= endOfUtcDayMs;
+};
+
 /**
  * Résout la date cible officielle (YYYY-MM-DD) du prochain créneau planifié
- * pour `drawName` à partir de `timestampMs`, afin d'éviter le biais UTC du jour courant.
+ * pour `drawName` à partir de `timestampMs`, afin d'éviter le biais UTC du jour courant
+ * et de garantir systématiquement created_at <= (target_date + 1 day UTC).
  */
 export const resolveTargetDrawDateIso = (
   drawName: string,
@@ -88,9 +104,11 @@ export const resolveTargetDrawDateIso = (
 ): string => {
   const safeTs = Number.isFinite(timestampMs) ? timestampMs : Date.now();
   const baseDate = new Date(safeTs);
+  const utcFallbackIso = new Date(safeTs).toISOString().slice(0, 10);
   const scheduled = getScheduledWeekdaysForDraw(drawName || '');
   if (scheduled.length === 0) {
-    return toCanonicalIsoDate(baseDate);
+    const localIso = toCanonicalIsoDate(baseDate);
+    return isIsoCausallyValidForTs(localIso, safeTs) ? localIso : utcFallbackIso;
   }
 
   for (let dayOffset = 0; dayOffset <= 7; dayOffset++) {
@@ -111,12 +129,14 @@ export const resolveTargetDrawDateIso = (
       0,
       0
     ).getTime();
-    if (slotTs >= safeTs - GRACE_PERIOD_MS) {
-      return toCanonicalIsoDate(candidate);
+    const candidateIso = toCanonicalIsoDate(candidate);
+    if (slotTs >= safeTs - GRACE_PERIOD_MS && isIsoCausallyValidForTs(candidateIso, safeTs)) {
+      return candidateIso;
     }
   }
 
-  return toCanonicalIsoDate(baseDate);
+  const localIso = toCanonicalIsoDate(baseDate);
+  return isIsoCausallyValidForTs(localIso, safeTs) ? localIso : utcFallbackIso;
 };
 
 /**

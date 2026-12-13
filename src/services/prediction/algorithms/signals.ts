@@ -60,21 +60,58 @@ export const spectralPlugin: AlgorithmPlugin = {
 
   precompute(ctx: AlgorithmContext) {
     const metrics = ctx.advancedMetrics?.spectral as Array<{ number: number; energy: number }> | undefined;
-    const energies = metrics?.map(s => s.energy).filter((v): v is number => typeof v === 'number') || [];
+    let computedEnergyMap: Record<number, number> | undefined;
+    let energies: number[] = [];
+
+    if (metrics && metrics.length > 0) {
+      energies = metrics.map(s => s.energy).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
+    } else if (Array.isArray(ctx.history) && ctx.history.length >= 2) {
+      const DOMAIN = 90;
+      const T0 = DOMAIN / 5.0; // 18.0
+      const harmonics = [(2 * Math.PI) / T0, (4 * Math.PI) / T0, Math.PI / T0];
+      const hWeights = [1.0, 0.5, 0.5];
+      const windowLen = Math.min(ctx.history.length, 64);
+      computedEnergyMap = {};
+      for (let n = 1; n <= DOMAIN; n++) {
+        let power = 0;
+        for (let h = 0; h < harmonics.length; h++) {
+          const omega = harmonics[h];
+          let cosSum = 0;
+          let sinSum = 0;
+          for (let d = 0; d < windowLen; d++) {
+            const x = ctx.history[d]?.gagnants?.includes(n) ? 1.0 : 0.0;
+            const angle = omega * d;
+            cosSum += x * Math.cos(angle);
+            sinSum += x * Math.sin(angle);
+          }
+          power += hWeights[h] * (Math.hypot(cosSum, sinSum) / windowLen);
+        }
+        const eVal = power * 0.5;
+        computedEnergyMap[n] = eVal;
+        energies.push(eVal);
+      }
+    }
+
     const robustStats = energies.length > 0 ? getRobustStats(energies) : { median: 0.0, iqr: 1.0 };
     ctx.pluginCache = ctx.pluginCache || {};
-    ctx.pluginCache[AlgoKey.SPECTRAL] = { robustStats };
+    ctx.pluginCache[AlgoKey.SPECTRAL] = { robustStats, computedEnergyMap };
   },
 
   evaluate(num: number, ctx: AlgorithmContext) {
     if (!ctx.pluginCache?.[AlgoKey.SPECTRAL]) {
       this.precompute(ctx);
     }
-    const cache = ctx.pluginCache![AlgoKey.SPECTRAL] as { robustStats: RobustStats };
+    const cache = ctx.pluginCache![AlgoKey.SPECTRAL] as {
+      robustStats: RobustStats;
+      computedEnergyMap?: Record<number, number>;
+    };
     
-    // 1. Énergie spectrale brute
+    // 1. Énergie spectrale brute (précalculée ou DFT directe sur ctx.history)
     const metrics = ctx.advancedMetrics?.spectral as Array<{ number: number; energy: number }> | undefined;
-    const energy = metrics?.find(s => s.number === num)?.energy || 0.0;
+    const energy =
+      (metrics && metrics.length > 0 ? metrics.find(s => s.number === num)?.energy : undefined) ??
+      cache.computedEnergyMap?.[num] ??
+      0.0;
     
     const { median, iqr } = cache.robustStats;
     const normSpectral = Math.max(0.0, Math.min(100.0, sigmoidNormalize(energy, median, iqr)));

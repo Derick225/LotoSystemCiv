@@ -50,6 +50,7 @@ export interface EnhancedMetrics {
   // NOUVEAU : Bornes statistiques dynamiques pour remplacer les nombres magiques
   statisticalBounds?: StatisticalBounds;
   epigenomeContext?: EpigenomeScoringContext | null;
-  
+  networkHistories?: Record<string, unknown[]>;
+
   [key: string]: unknown;
 }

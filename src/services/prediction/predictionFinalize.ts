@@ -205,7 +205,12 @@ export const finalizePredictionPayload = async (
   // le shrinkage λ appliqué plus bas. Aucune probabilité n'est publiée sans ce contrôle.
   // Utilisation de l'historique causal borné pour éliminer toute fuite de données futures.
   const boundedHistory = context.history.slice(0, context.validTemporalDepth);
-  const walkForwardCalibration = computeWalkForwardCalibrationHpc(context.drawName, 15, boundedHistory);
+  const walkForwardCalibration = computeWalkForwardCalibrationHpc(
+    context.drawName,
+    15,
+    boundedHistory,
+    weights as Record<string, number>
+  );
   const skillEstimate = deriveSkillShrinkage(walkForwardCalibration);
   
   const calibratedParams = await getCalibratedHyperparameters(context.drawName, currentEntropy);

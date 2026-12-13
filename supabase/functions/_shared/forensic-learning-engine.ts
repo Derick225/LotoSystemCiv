@@ -90,6 +90,65 @@ export function isDrawWithoutMachineCanonical(drawName?: string | null): boolean
   return normalizeDrawKeyForMachineCheck(drawName) === 'fortune thursday';
 }
 
+export type CanonicalNetworkIdServer = 'hebdomadaire' | 'quotidien';
+
+export const CANONICAL_NETWORK_DRAWS: Record<CanonicalNetworkIdServer, readonly string[]> = {
+  hebdomadaire: [
+    'MONDAY SPECIAL',
+    'LUCKY TUESDAY',
+    'MIDWEEK',
+    'FORTUNE THURSDAY',
+    'FRIDAY BONANZA',
+    'NATIONAL',
+  ],
+  quotidien: [
+    'REVEIL',
+    'ETOILE',
+    'AKWABA',
+    'LA MATINALE',
+    'EMERGENCE',
+    'SIKA',
+    'PREMIERE HEURE',
+    'FORTUNE',
+    'BARAKA',
+    'KADO',
+    'PRIVILEGE',
+    'MONNI',
+    'CASH',
+    'SOLUTION',
+    'WARI',
+    'SOUTRA',
+    'DIAMANT',
+    'MOAYE',
+    'BENEDICTION',
+    'PRESTIGE',
+    'AWALE',
+    'ESPOIR',
+  ],
+};
+
+const NETWORK_LOOKUP_MAP: Record<string, CanonicalNetworkIdServer> = (() => {
+  const map: Record<string, CanonicalNetworkIdServer> = {};
+  (Object.keys(CANONICAL_NETWORK_DRAWS) as CanonicalNetworkIdServer[]).forEach((netId) => {
+    for (const d of CANONICAL_NETWORK_DRAWS[netId]) {
+      map[normalizeDrawKeyForMachineCheck(d)] = netId;
+    }
+  });
+  return map;
+})();
+
+export function getCanonicalNetworkIdServer(drawName?: string | null): CanonicalNetworkIdServer | null {
+  const norm = normalizeDrawKeyForMachineCheck(drawName);
+  if (!norm) return null;
+  return NETWORK_LOOKUP_MAP[norm] ?? null;
+}
+
+export function getSameNetworkDrawNamesServer(drawName?: string | null): string[] {
+  const netId = getCanonicalNetworkIdServer(drawName);
+  if (!netId) return [];
+  return [...CANONICAL_NETWORK_DRAWS[netId]];
+}
+
 export function buildForcedZeroGeneKeys(options?: {
   drawName?: string | null;
   history?: Array<{ machine?: unknown[] | null }> | null;
@@ -401,6 +460,9 @@ export interface LearningAuditPayload {
   prudenceBarrierEnforced?: boolean;
   isSingleDrawEceUninformative?: boolean;
   nearMissesExcludedFromLearning: boolean;
+  networkPoolingActive?: boolean;
+  networkPoolSize?: number;
+  effectiveSampleSize?: number;
   baselines: {
     uniformBrier: number;
     uniformLogLoss: number;
@@ -855,11 +917,25 @@ export function computeCounterfactualGeneAttributions(params: {
   const nonWinnerCount = Math.max(1, DOMAIN_SIZE - K);
 
   const normalizedScores: Record<string, number[]> = {};
+  const isFlatGene: Record<string, boolean> = {};
   for (const key of channelKeys) {
     if (geneScores[key]) {
-      normalizedScores[key] = toScores90Array(geneScores[key]);
+      const vec = toScores90Array(geneScores[key]);
+      normalizedScores[key] = vec;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      for (let i = 0; i < vec.length; i++) {
+        if (vec[i] < minV) minV = vec[i];
+        if (vec[i] > maxV) maxV = vec[i];
+      }
+      isFlatGene[key] = maxV - minV <= 1e-6;
     }
   }
+
+  const hasNonFlatActiveGene = channelKeys.some((k) => {
+    const v = weights[k];
+    return typeof v === 'number' && Number.isFinite(v) && v > 0 && normalizedScores[k] && !isFlatGene[k];
+  });
 
   const getWeight = (k: string): number => {
     const v = weights[k];
@@ -872,6 +948,7 @@ export function computeCounterfactualGeneAttributions(params: {
 
     for (const key of channelKeys) {
       if (key === skipKey) continue;
+      if (hasNonFlatActiveGene && isFlatGene[key]) continue;
       const w = getWeight(key);
       const vec = normalizedScores[key];
       if (!vec || w <= 0) continue;
@@ -917,7 +994,7 @@ export function computeCounterfactualGeneAttributions(params: {
   return channelKeys.map((key) => {
     const w = getWeight(key);
     const vec = normalizedScores[key];
-    if (w <= 0 || !vec) {
+    if (w <= 0 || !vec || isFlatGene[key]) {
       return {
         key,
         weight: w,
@@ -1097,6 +1174,12 @@ export function computeCautiousAggregatedWeightUpdate(params: {
     historicalLogLoss?: number | null;
     historicalHits?: number | null;
   }>;
+  networkPoolMetrics?: Array<{
+    exactHits: number;
+    brierScore: number;
+    logLoss: number;
+    ece?: number;
+  }>;
   entropyNormalized?: number;
   hurstExponent?: number;
   baseLearningRate?: number;
@@ -1114,6 +1197,7 @@ export function computeCautiousAggregatedWeightUpdate(params: {
     currentWeights,
     drawAttributionsWindow,
     windowMetrics,
+    networkPoolMetrics,
     entropyNormalized = 0.7,
     hurstExponent = 0.5,
     baseLearningRate,
@@ -1130,11 +1214,26 @@ export function computeCautiousAggregatedWeightUpdate(params: {
   const activeCount = Math.max(1, keys.filter((k) => !forcedZeroKeys.has(k) && (currentNorm[k] ?? 0) > 0).length);
 
   const N = Math.max(1, windowMetrics.length);
-  const isSingleDrawEceUninformative = N < SAMPLE_CYCLE_SCALE;
+  const validPool = Array.isArray(networkPoolMetrics)
+    ? networkPoolMetrics.filter(
+        (m) =>
+          typeof m.brierScore === 'number' &&
+          Number.isFinite(m.brierScore) &&
+          typeof m.logLoss === 'number' &&
+          Number.isFinite(m.logLoss)
+      )
+    : [];
+  const nPool = validPool.length;
+  const hasPool = nPool > 0;
+  // Shrinkage hiérarchique Empirical-Bayes intra-réseau (strictement borné au réseau scellé)
+  const poolWeight = hasPool ? nPool / (nPool + SAMPLE_CYCLE_SCALE) : 0;
+  const effectiveN = N + poolWeight * nPool;
+  const isSingleDrawEceUninformative = N < SAMPLE_CYCLE_SCALE && effectiveN < SAMPLE_CYCLE_SCALE;
   // Atténuation continue issue de l'échelle naturelle du jeu (90/5 = 18 tirages)
-  const sampleAttenuation = Math.tanh(N / SAMPLE_CYCLE_SCALE);
+  const sampleAttenuation = Math.tanh(effectiveN / SAMPLE_CYCLE_SCALE);
+  const localTrustFactor = hasPool && N < SAMPLE_CYCLE_SCALE ? N / (N + SAMPLE_CYCLE_SCALE) : 1.0;
 
-  // Métriques agrégées & incertitudes sur la fenêtre
+  // Métriques agrégées & incertitudes sur la fenêtre locale
   const hitsArr = windowMetrics.map((m) => m.exactHits);
   const brierArr = windowMetrics.map((m) => m.brierScore);
   const logLossArr = windowMetrics.map((m) => m.logLoss);
@@ -1158,6 +1257,28 @@ export function computeCautiousAggregatedWeightUpdate(params: {
 
   const meanLogLossSkill = 1.0 - meanLogLoss / UNIFORM_LOG_LOSS_BASELINE;
 
+  // Validation statistique hiérarchique sur le pool intra-réseau lorsque N local < 18
+  let meanHitsPooled = meanHits;
+  let meanBrierSkillPooled = meanBrierSkill;
+  let skillSEPooled = skillSE;
+  let zSkillBrierPooled = zSkillBrier;
+  let meanLogLossSkillPooled = meanLogLossSkill;
+  if (hasPool) {
+    const pooledHits = [...hitsArr, ...validPool.map((m) => m.exactHits)];
+    const pooledBrier = [...brierArr, ...validPool.map((m) => m.brierScore)];
+    const pooledLL = [...logLossArr, ...validPool.map((m) => m.logLoss)];
+    const totalP = pooledBrier.length;
+    meanHitsPooled = pooledHits.reduce((a, b) => a + b, 0) / totalP;
+    const pSkills = pooledBrier.map((b) => 1.0 - b / UNIFORM_BRIER_BASELINE);
+    meanBrierSkillPooled = pSkills.reduce((a, s) => a + s, 0) / totalP;
+    const pVar = pSkills.reduce((a, s) => a + (s - meanBrierSkillPooled) ** 2, 0) / Math.max(1, totalP - 1);
+    const pFloor = UNIFORM_BRIER_BASELINE / Math.sqrt(totalP * DOMAIN_SIZE);
+    skillSEPooled = Math.max(pFloor, Math.sqrt(pVar / totalP));
+    zSkillBrierPooled = meanBrierSkillPooled / Math.max(1e-6, skillSEPooled);
+    const meanLLPooled = pooledLL.reduce((a, b) => a + b, 0) / totalP;
+    meanLogLossSkillPooled = 1.0 - meanLLPooled / UNIFORM_LOG_LOSS_BASELINE;
+  }
+
   const histBrierValues = windowMetrics.map((m) => m.historicalBrier).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   const histLogLossValues = windowMetrics.map((m) => m.historicalLogLoss).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
   const histHitsValues = windowMetrics.map((m) => m.historicalHits).filter((v): v is number => typeof v === 'number' && Number.isFinite(v));
@@ -1167,14 +1288,20 @@ export function computeCautiousAggregatedWeightUpdate(params: {
   const meanHistHits = histHitsValues.length > 0 ? histHitsValues.reduce((a, b) => a + b, 0) / histHitsValues.length : null;
 
   // Barrière Prudence statistique réelle (A.7) :
-  // Active si mise à jour mono-tirage isolée, échantillon insuffisant (N < 18), test z unilatéral < 1.645,
-  // perte Log-Loss sous l'uniforme ou rendement Top-5 <= 25/90.
-  const prudenceModeActive =
-    singleDrawOnlineUpdate ||
-    N < SAMPLE_CYCLE_SCALE ||
-    zSkillBrier < Z_95_ONE_SIDED ||
-    meanLogLossSkill <= 0 ||
-    meanHits <= UNIFORM_EXPECTED_HITS_TOP5;
+  // Active si mise à jour mono-tirage isolée, échantillon insuffisant (N < 18 sans pool intra-réseau suffisant),
+  // test z unilatéral < 1.645, perte Log-Loss sous l'uniforme ou rendement Top-5 <= 25/90.
+  const localPassed =
+    N >= SAMPLE_CYCLE_SCALE &&
+    zSkillBrier >= Z_95_ONE_SIDED &&
+    meanLogLossSkill > 0 &&
+    meanHits > UNIFORM_EXPECTED_HITS_TOP5;
+  const pooledPassed =
+    hasPool &&
+    effectiveN >= SAMPLE_CYCLE_SCALE &&
+    zSkillBrierPooled >= Z_95_ONE_SIDED &&
+    meanLogLossSkillPooled > 0 &&
+    meanHitsPooled > UNIFORM_EXPECTED_HITS_TOP5;
+  const prudenceModeActive = singleDrawOnlineUpdate || !(localPassed || pooledPassed);
 
   // Taux d'apprentissage effectif continu : 0 strict quand la barrière Prudence est active !
   const eta0 = baseLearningRate ?? 1.0 / Math.sqrt(activeCount);
@@ -1182,13 +1309,23 @@ export function computeCautiousAggregatedWeightUpdate(params: {
   const hurstModulator = 1.0 / (1.0 + Math.exp(-4.0 * (normH - 0.5))); // 0.5 en marche aléatoire H=0.5
   const ent = clamp(entropyNormalized, 0, 1);
   const entropyDampener = Math.exp(-ent);
-  const skillConfidence = N >= 2 ? 0.5 * (1.0 + Math.tanh(meanBrierSkill / Math.max(1e-4, skillSE))) : sampleAttenuation;
+  const activeMeanBrierSkill = !localPassed && pooledPassed ? meanBrierSkillPooled : meanBrierSkill;
+  const activeSkillSE = !localPassed && pooledPassed ? skillSEPooled : skillSE;
+  const skillConfidence =
+    N >= 2 || pooledPassed
+      ? 0.5 * (1.0 + Math.tanh(activeMeanBrierSkill / Math.max(1e-4, activeSkillSE)))
+      : sampleAttenuation;
 
   const effectiveLearningRate = prudenceModeActive
     ? 0
     : clamp(
-        eta0 * sampleAttenuation * (0.5 + hurstModulator) * entropyDampener * Math.max(0.1, skillConfidence),
-        1e-4,
+        eta0 *
+          sampleAttenuation *
+          localTrustFactor *
+          (0.5 + hurstModulator) *
+          entropyDampener *
+          Math.max(0.1, skillConfidence),
+        1e-4 * localTrustFactor,
         1.0 / Math.sqrt(activeCount)
       );
 
@@ -1331,8 +1468,9 @@ export function computeCautiousAggregatedWeightUpdate(params: {
   const slopeDelta = prudenceModeActive
     ? 0
     : sampleAttenuation *
+      localTrustFactor *
       (1.0 / Math.sqrt(activeCount)) *
-      Math.tanh(meanBrierSkill / Math.max(1e-4, skillSE + UNIFORM_BRIER_BASELINE));
+      Math.tanh(activeMeanBrierSkill / Math.max(1e-4, activeSkillSE + UNIFORM_BRIER_BASELINE));
   const newSigmoidSlope = clamp(defaultSlope + slopeDelta, MIN_PLAUSIBLE_SLOPE, MAX_PLAUSIBLE_SLOPE);
   // Ancrage logistique au prior 5/90 : delta_intercept maintient p(logit_prior) centré
   const interceptDelta = prudenceModeActive ? 0 : -slopeDelta * LOGIT_UNIFORM_PRIOR;
@@ -1343,12 +1481,15 @@ export function computeCautiousAggregatedWeightUpdate(params: {
     sampleSize: N,
     sampleAttenuation: parseFloat(sampleAttenuation.toFixed(6)),
     effectiveLearningRate: parseFloat(effectiveLearningRate.toFixed(6)),
-    uncertaintySE: parseFloat(skillSE.toFixed(6)),
-    zSkillBrier: parseFloat(zSkillBrier.toFixed(4)),
+    uncertaintySE: parseFloat(activeSkillSE.toFixed(6)),
+    zSkillBrier: parseFloat((!localPassed && pooledPassed ? zSkillBrierPooled : zSkillBrier).toFixed(4)),
     prudenceModeActive,
     prudenceBarrierEnforced: prudenceModeActive,
     isSingleDrawEceUninformative,
     nearMissesExcludedFromLearning: true,
+    networkPoolingActive: hasPool && !localPassed,
+    networkPoolSize: nPool,
+    effectiveSampleSize: parseFloat(effectiveN.toFixed(4)),
     baselines: {
       uniformBrier: UNIFORM_BRIER_BASELINE,
       uniformLogLoss: UNIFORM_LOG_LOSS_BASELINE,
@@ -1377,11 +1518,11 @@ export function computeCautiousAggregatedWeightUpdate(params: {
     aggregatedAttributions,
     weightDeltas,
     justificationSummary:
-      `Fenêtre N=${N} tirages distincts (atténuation ${(sampleAttenuation * 100).toFixed(1)}%, gènes=${attrWindowN}) : ` +
+      `Fenêtre N=${N} tirages distincts${hasPool ? ` (+pool intra-réseau=${nPool}, N_eff=${effectiveN.toFixed(1)})` : ''} (atténuation ${(sampleAttenuation * 100).toFixed(1)}%, gènes=${attrWindowN}) : ` +
       `Hits moyens ${meanHits.toFixed(3)}±${hitsSE.toFixed(3)} vs uniforme ${UNIFORM_EXPECTED_HITS_TOP5.toFixed(3)}, ` +
       `Brier ${meanBrier.toFixed(5)} (BSS ${(meanBrierSkill * 100).toFixed(2)}%, z=${zSkillBrier.toFixed(2)}), ` +
       `LogLoss ${meanLogLoss.toFixed(5)} (LLSS ${(meanLogLossSkill * 100).toFixed(2)}%). ` +
-      `Prudence=${prudenceModeActive ? 'ACTIVE (mutation bloquée)' : 'STANDARD'}.`,
+      `Prudence=${prudenceModeActive ? 'ACTIVE (mutation bloquée)' : !localPassed && pooledPassed ? 'INTRA-RÉSEAU (shrinkage bayésien)' : 'STANDARD'}.`,
   };
 
   return { updatedWeights, audit };

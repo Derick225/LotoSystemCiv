@@ -5,7 +5,7 @@ import { packHistory } from '../workers/zeroCopy';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { get, set } from 'idb-keyval';
 import { logger } from '../../utils/logger';
-import { drawHasMachineNumbers, getMirrorNumber, getComplement90, getDrawNetworkId, getDrawFullTimestamp, normalizeDrawName, resolveCanonicalOfficialDrawName } from '../../constants';
+import { drawHasMachineNumbers, computeMachineCoverage, getMirrorNumber, getComplement90, getDrawNetworkId, getDrawFullTimestamp, normalizeDrawName, resolveCanonicalOfficialDrawName } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { algorithmRegistry, type AlgorithmContext } from './algorithmRegistry';
 import { calculateStatisticalBounds } from '../mathService';
@@ -1000,11 +1000,12 @@ export const enforceStrictWeightsProof = (
   const baseW = weights ? { ...weights } : getDefaultWeights();
   const proofMap = evaluateAlgoEmpiricalProof(drawName, cleanHistory);
   const hasMachine = drawHasMachineNumbers(drawName, cleanHistory);
+  const machineCoverage = computeMachineCoverage(drawName, cleanHistory);
 
   const adjusted: Record<string, number> = {};
 
   validKeys.forEach(k => {
-    if (k === AlgoKey.MACHINE_TRANSFER && !hasMachine) {
+    if (k === AlgoKey.MACHINE_TRANSFER && (!hasMachine || machineCoverage <= 0)) {
       adjusted[k] = 0.0;
       return;
     }
@@ -1015,11 +1016,17 @@ export const enforceStrictWeightsProof = (
     const z = proof
       ? (Number.isFinite(proof.rankZScore) ? (proof.rankZScore as number) : proof.proofScore)
       : -1.0;
-    const dampener = 1.0 / (1.0 + Math.exp(-2.5 * z)); // <= 0.5 quand z <= 0
+    const aucMean = proof && Number.isFinite(proof.aucMean) ? (proof.aucMean as number) : 0.5;
+    const aucPenalty = aucMean < 0.5 ? Math.exp(4.0 * (aucMean - 0.5)) : 1.0;
+    const dampener = (1.0 / (1.0 + Math.exp(-2.5 * z))) * aucPenalty; // <= 0.5 quand z <= 0
     const unprovenTarget = Math.min(baselineWeight, currentVal) * dampener;
     const boost = 1.0 + Math.tanh(Math.max(0, z));
     const provenTarget = Math.max(baselineWeight, currentVal * boost);
-    adjusted[k] = unprovenTarget + cred * (provenTarget - unprovenTarget);
+    let targetW = unprovenTarget + cred * (provenTarget - unprovenTarget);
+    if (k === AlgoKey.MACHINE_TRANSFER) {
+      targetW *= machineCoverage;
+    }
+    adjusted[k] = targetW;
   });
 
   return normalizeWeights(adjusted as AlgoWeights);
@@ -1051,11 +1058,12 @@ export const computeChronologicalAlgoReinforcement = (
   const T = sample.length;
   const sampleConfidence = Math.tanh(T / 30.0);
 
-  // 2. Application de la règle : AUCUNE priorité sans preuve & Zéro Transfert Machine si tirage sans machine
+  // 2. Application de la règle : AUCUNE priorité sans preuve & Zéro/Couverture Transfert Machine
   const hasMachine = drawHasMachineNumbers(drawName, sample);
+  const machineCoverage = computeMachineCoverage(drawName, sample);
   const reinforced: Record<string, number> = {};
   validKeys.forEach(k => {
-    if (k === AlgoKey.MACHINE_TRANSFER && !hasMachine) {
+    if (k === AlgoKey.MACHINE_TRANSFER && (!hasMachine || machineCoverage <= 0)) {
       reinforced[k] = 0.0; // Poids nul si aucune donnée machine enregistrée sur ce tirage
       return;
     }
@@ -1066,12 +1074,18 @@ export const computeChronologicalAlgoReinforcement = (
     const z = proof
       ? (Number.isFinite(proof.rankZScore) ? (proof.rankZScore as number) : proof.proofScore)
       : -1.0;
+    const aucMean = proof && Number.isFinite(proof.aucMean) ? (proof.aucMean as number) : 0.5;
+    const aucPenalty = aucMean < 0.5 ? Math.exp(4.0 * (aucMean - 0.5)) : 1.0;
     // Transition différentiable C^∞ : sans preuve (cred → 0), amortissement continu <= 0.5 ;
     // avec crédibilité croissante, élévation progressive proportionnelle à sampleConfidence.
-    const unprovenMultiplier = 1.0 / (1.0 + Math.exp(-2.5 * z));
+    const unprovenMultiplier = (1.0 / (1.0 + Math.exp(-2.5 * z))) * aucPenalty;
     const provenMultiplier = 1.0 + Math.tanh(Math.max(0, z)) * sampleConfidence;
     const multiplier = unprovenMultiplier + cred * (provenMultiplier - unprovenMultiplier);
-    reinforced[k] = Math.max(1e-4, baseW * multiplier);
+    let nextW = Math.max(1e-4, baseW * multiplier);
+    if (k === AlgoKey.MACHINE_TRANSFER) {
+      nextW *= machineCoverage;
+    }
+    reinforced[k] = nextW;
   });
 
   return normalizeWeights(reinforced as AlgoWeights);

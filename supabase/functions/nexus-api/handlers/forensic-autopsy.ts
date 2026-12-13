@@ -158,6 +158,22 @@ export async function handleForensicAutopsy(
         return data || [];
       },
 
+      async getPriorNetworkPostMortemReviews(networkDrawNames, beforeDateIso, modelVersion, limit) {
+        if (!networkDrawNames || networkDrawNames.length === 0) return [];
+        const { data } = await supabase
+          .from('post_mortem_reviews')
+          .select(
+            'draw_name, draw_result_id, draw_date, exact_hits, brier_score, log_loss, calibration_ece, is_global_learning_applied'
+          )
+          .in('draw_name', networkDrawNames)
+          .eq('model_version', modelVersion)
+          .lt('draw_date', beforeDateIso)
+          .order('is_global_learning_applied', { ascending: false })
+          .order('draw_date', { ascending: false })
+          .limit(limit);
+        return data || [];
+      },
+
       async getCurrentWeightsConfig(drawName) {
         const { data } = await supabase
           .from('model_weights_config')

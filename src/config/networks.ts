@@ -100,6 +100,32 @@ export const drawHasMachineNumbers = (
   return !isDrawWithoutMachine(drawName);
 };
 
+/**
+ * Mesure la couverture continue [0, 1] des données machine sur l'historique isolé du tirage.
+ * Permet d'atténuer continûment MACHINE_TRANSFER lorsque le taux de tirages machine disponibles est partiel
+ * (et retourne strictement 0 pour les tirages sans machine comme Fortune Thursday).
+ */
+export const computeMachineCoverage = (
+  drawName?: string | null,
+  history?: Array<{ drawName?: string; machine?: number[] | string[] }> | null
+): number => {
+  if (drawName && isDrawWithoutMachine(drawName)) return 0;
+  if (!history || history.length === 0) {
+    return drawName && isDrawWithoutMachine(drawName) ? 0 : 1;
+  }
+  const normTarget = drawName ? normalizeDrawName(drawName) : '';
+  const isolated = normTarget
+    ? history.filter(d => !d.drawName || normalizeDrawName(d.drawName) === normTarget)
+    : history;
+  if (isolated.length === 0) {
+    return drawHasMachineNumbers(drawName, history) ? 1 : 0;
+  }
+  const validMachineCount = isolated.filter(
+    d => Array.isArray(d.machine) && d.machine.length > 0
+  ).length;
+  return validMachineCount / isolated.length;
+};
+
 // Liste plate pour les itérations rapides et les sélecteurs
 export const ALL_DRAWS = Object.entries(DRAW_SCHEDULE).flatMap(([day, times]) => 
     Object.entries(times).map(([time, name]) => ({

@@ -60,7 +60,7 @@ fn apply_logistic_platt_simplex(probs: &mut [f64; TOTAL_NUMBERS + 1], alpha: f64
     crate::scoring::project_to_marginal_simplex(probs, NUMBERS_PER_DRAW as f64);
 }
 
-/// Scores OOF d'ensemble causal à 6 canaux orthogonaux (parité stricte TS bridge)
+/// Scores OOF d'ensemble causal à 8 canaux orthogonaux (parité stricte TS bridge)
 fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64; TOTAL_NUMBERS + 1] {
     let n_train = training.len();
     if n_train == 0 {
@@ -77,6 +77,7 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
     let mut momentum = [0.0f64; TOTAL_NUMBERS + 1];
     let mut markov_counts = [0.0f64; TOTAL_NUMBERS + 1];
     let mut coocc_counts = [0.0f64; TOTAL_NUMBERS + 1];
+    let mut machine_carry = [0.0f64; TOTAL_NUMBERS + 1];
 
     let tau_momentum = (n_train as f64).sqrt().max(2.0);
     let last_draw = &training[n_train - 1];
@@ -93,6 +94,7 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
     let mut total_momentum = 0.0f64;
     let mut total_markov_hits = 0.0f64;
     let mut total_coocc_hits = 0.0f64;
+    let mut draws_with_machine = 0usize;
 
     for (d_idx, d) in training.iter().rev().enumerate() {
         let decay = (-(d_idx as f64) / tau_momentum).exp();
@@ -104,6 +106,18 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
                     overlap_with_last += 1;
                 }
             }
+        }
+
+        let mut has_mac = false;
+        for &m in &d.machine {
+            let nm = m as usize;
+            if nm >= 1 && nm <= TOTAL_NUMBERS {
+                machine_carry[nm] += decay;
+                has_mac = true;
+            }
+        }
+        if has_mac {
+            draws_with_machine += 1;
         }
 
         for &w in &d.winners {
@@ -155,6 +169,8 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
     let expected_gap = TOTAL_NUMBERS as f64 / NUMBERS_PER_DRAW as f64;
     let two_sigma_sq = 2.0 * (TOTAL_NUMBERS as f64 / 25.0);
     let laplace_prior = NUMBERS_PER_DRAW as f64 / TOTAL_NUMBERS as f64;
+    let machine_cov = (draws_with_machine as f64) / (n_train.max(1) as f64);
+    let total_mac_carry: f64 = machine_carry.iter().skip(1).sum();
 
     let mut ch_freq = [0.0f64; TOTAL_NUMBERS + 1];
     let mut ch_gap = [0.0f64; TOTAL_NUMBERS + 1];
@@ -162,6 +178,8 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
     let mut ch_markov = [0.0f64; TOTAL_NUMBERS + 1];
     let mut ch_coocc = [0.0f64; TOTAL_NUMBERS + 1];
     let mut ch_spatial = [0.0f64; TOTAL_NUMBERS + 1];
+    let mut ch_harmonic = [0.0f64; TOTAL_NUMBERS + 1];
+    let mut ch_machine_bayes = [0.0f64; TOTAL_NUMBERS + 1];
 
     for n in 1..=TOTAL_NUMBERS {
         ch_freq[n] = (freqs[n] as f64 + 0.5) / (total_balls + 45.0);
@@ -180,6 +198,29 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
             }
         }
         ch_spatial[n] = sp_acc;
+
+        // Canal harmonique : miroir décimal & complément 91 pondérés par les derniers gagnants
+        let comp = (TOTAL_NUMBERS + 1) - n;
+        let mirror = ((n % 10) * 10 + (n / 10)).clamp(1, TOTAL_NUMBERS);
+        let mut harm = laplace_prior;
+        if comp >= 1 && comp <= TOTAL_NUMBERS && last_winner_mask[comp] {
+            harm += 1.0;
+        }
+        if mirror >= 1 && mirror <= TOTAL_NUMBERS && last_winner_mask[mirror] {
+            harm += 1.0;
+        }
+        ch_harmonic[n] = harm;
+
+        // Canal bayésien Beta-Binomial conjugué + transfert machine lissé
+        let alpha_post = 1.0 + (freqs[n] as f64);
+        let beta_post = (expected_gap - 1.0) + ((n_train as f64) - (freqs[n] as f64)).max(0.0);
+        let bayes_post = alpha_post / (alpha_post + beta_post);
+        let mac_post = if machine_cov > 0.0 && total_mac_carry > 0.0 {
+            (machine_carry[n] + laplace_prior) / (total_mac_carry + 5.0)
+        } else {
+            laplace_prior
+        };
+        ch_machine_bayes[n] = (1.0 - 0.5 * machine_cov) * bayes_post + (0.5 * machine_cov) * mac_post;
     }
 
     crate::scoring::project_to_marginal_simplex(&mut ch_freq, NUMBERS_PER_DRAW as f64);
@@ -188,9 +229,11 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
     crate::scoring::project_to_marginal_simplex(&mut ch_markov, NUMBERS_PER_DRAW as f64);
     crate::scoring::project_to_marginal_simplex(&mut ch_coocc, NUMBERS_PER_DRAW as f64);
     crate::scoring::project_to_marginal_simplex(&mut ch_spatial, NUMBERS_PER_DRAW as f64);
+    crate::scoring::project_to_marginal_simplex(&mut ch_harmonic, NUMBERS_PER_DRAW as f64);
+    crate::scoring::project_to_marginal_simplex(&mut ch_machine_bayes, NUMBERS_PER_DRAW as f64);
 
     let mut pred = [0.0f64; TOTAL_NUMBERS + 1];
-    let inv_channels = 1.0 / 6.0;
+    let inv_channels = 1.0 / 8.0;
     for n in 1..=TOTAL_NUMBERS {
         let log_mix = inv_channels
             * (ch_freq[n].max(1e-9).ln()
@@ -198,7 +241,9 @@ fn compute_oof_scores(training: &[crate::in_memory_store::CompactDraw]) -> [f64;
                 + ch_mom[n].max(1e-9).ln()
                 + ch_markov[n].max(1e-9).ln()
                 + ch_coocc[n].max(1e-9).ln()
-                + ch_spatial[n].max(1e-9).ln());
+                + ch_spatial[n].max(1e-9).ln()
+                + ch_harmonic[n].max(1e-9).ln()
+                + ch_machine_bayes[n].max(1e-9).ln());
         pred[n] = log_mix.exp();
     }
     crate::scoring::project_to_marginal_simplex(&mut pred, NUMBERS_PER_DRAW as f64);
