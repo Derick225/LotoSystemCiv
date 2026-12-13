@@ -1,44 +1,48 @@
-# Méthodologie de Scoring et Justifications Statistiques
+# Méthodologie de scoring et limites d'interprétation
 
-La présente documentation explique les composants de l'algorithme de calcul des probabilités et d'analyse comportementale de l'application. Elle explicite comment les scores temporels, fréquentiels, et spatiaux sont générés et combinés pour formuler des hypothèses de recommandations.
+Ce document décrit les calculs effectivement présents dans le moteur de prédiction et dans son évaluation. Les noms de méthodes indiquent des familles d'outils ou des heuristiques; ils ne démontrent pas, à eux seuls, qu'un tirage est prévisible ni qu'un mécanisme physique crée un biais. Pour un tirage équitable, chaque combinaison valide conserve la probabilité prescrite par les règles du jeu. Les scores de l'application sont des estimations expérimentales fondées sur l'historique, et ne garantissent ni résultat ni gain.
 
-## 1. Moteur PCA (Principal Component Analysis)
-**Objectif :** Réduire le bruit dimensionnel.
-*Pourquoi ?* 
-Dans un jeu de tirage, chaque numéro a des dizaines de caractéristiques (fréquence, écart depuis le dernier tirage, affinités avec la machine...). Beaucoup de ces 'features' sont corrélées. 
-- *Justification statistique :* L'application de la décomposition en valeurs propres (Eigen-decomposition) sur la matrice de covariance isole les vecteurs dominants (les combinaisons de variables qui expliquent 95% de la variance). On 'lisse' ainsi les faux signaux (bruit). L'estimateur garantit ainsi que les probabilités se basent sur des macro-tendances et non des fluctuations isolées.
+## 1. Données et représentation
 
-## 2. Modèle de Poisson & Loi Binomiale Négative
-**Objectif :** Modéliser les événements rares.
-*Pourquoi ?*
-Le loto n'est pas une loi normale, car les occurrences des tirages obéissent à des probabilités discrètes indépendantes initialement, mais l'analyse locale temporelle se modélise bien via un processus de M/M/1. 
-- *Loi de Poisson :* On calcule le paramètre Lambda ($\lambda$) qui est le taux moyen d'apparition sur K tirages. La probabilité d'une absence prolongée (P(k=0)) ou d'un réveil subit est comparée aux attentes mathématiques pures. Tout écart significatif engendre un signal de "Rupture de Poisson".
+Le pipeline natif traite des tirages de cinq numéros parmi 90. Il calcule, pour chaque numéro, un vecteur de 25 caractéristiques, par exemple la fréquence lissée, l'écart depuis la dernière apparition, des statistiques de cooccurrence et de transition, des mesures spectrales, des motifs d'écarts et, lorsqu'elle est disponible, une caractéristique liée aux numéros machine. Les caractéristiques sans variation dans l'historique sont désactivées; la caractéristique machine est neutralisée lorsqu'aucun signal machine exploitable n'est présent.
 
-## 3. Dynamique de Markov et Graphes de Transition
-**Objectif :** Détecter la force des chaînes séquentielles (N implique N+1).
-*Pourquoi ?*
-- L'algorithme regarde comment l'état T influence l'état T+1.
-- *Justification :* Les machines mécaniques (bien que pseudo-isolées) souffrent de microrugosités ou de biais magnétiques/thermiques infimes au fil des sphères. En analysant la matrice de transition stochastique, en observant que `P(B | A)` est statistiquement supérieur à l'événement indépendant `P(B)`, notre heuristique `AffinityMap` confère un boost additif à `B` lorsque `A` se présente. 
+Ces caractéristiques sont des transformations descriptives de l'historique. Plusieurs peuvent être corrélées ou représenter des idées voisines. Leur présence ne signifie pas qu'elles contiennent chacune une information prédictive indépendante.
 
-## 4. Thermodynamique et Entropie
-**Objectif :** Diagnostiquer les 'Cycles'.
-*Pourquoi ?* 
-Le "Collapsus Entropique" (Entropy Collapse) détecte un phénomène d'hypo-dispersion.
-- *Modélisation :* L'entropie de Shannon de la distribution empirique est H. Lorsque H normalisé approche 1, aucun modèle ne peut prédire l'événement. Si H < 0.85, la distribution se contracte de façon anormale, signalant que le hasard est temporairement bridé et que certains numéros focalisent toute l'énergie du système de tirage (détection des biais mécaniques profonds).
+## 2. Construction des scores
 
-## 5. Régression Ridge (Pénalité L2)
-**Objectif :** Machine learning "White Box".
-*Pourquoi ?*
-- *Justification ML :* Pour associer les variables prédictives au résultat final sans tomber dans le surapprentissage (overfitting) souvent inévitable lors de petits échantillons, le moteur utilise la régression multivariée Ridge. La pénalité Lambda (`λ=0.1`) permet de ne pas accorder trop de poids à une anomalie passagère et "shrink" les coefficients, assurant d'avoir un comportement robuste sur la prédiction (Walk-Forward).
+Les caractéristiques actives sont normalisées par colonne, puis combinées à l'aide des poids fournis au moteur. Le résultat est transformé en scores marginaux et calibré pour que leur somme soit égale à cinq, conformément au nombre de numéros tirés. Cette contrainte est une cohérence arithmétique : elle ne prouve pas que chaque score individuel est une probabilité exacte, et ne définit pas la probabilité d'une combinaison complète de cinq numéros.
 
-## 6. Analyse Spectrale
-**Objectif :** Analyse du cycle temps/fréquence via Transformée de Fourier.
-*Pourquoi ?*
-Certaines boules obéissent à des cycles harmoniques (par exemple, retour toutes les 14 semaines suite au remplacement d'un lot). Les algorithmes FFT ou la Décomposition en ondelettes de Haar extraient "l'énergie" du signal.
+Le classement `top-5` correspond aux cinq scores marginaux les plus élevés. Il ne tient pas compte, à lui seul, de toutes les dépendances possibles entre numéros ni ne signifie que ces cinq numéros forment le meilleur ticket selon une probabilité jointe validée.
 
-## Architecture de Combinaison de la "Chambre de Fusion"
-1. **Extraction (Feature Extractor) :** 40 micro-scores (ex: Gap Velocity, Resistance).
-2. **Standardisation :** Z-Score ou MinMax pour mettre tout sur le même pied d'égalité. 
-3. **Pondération (Nexus) :** Poids dynamiques selon le profil de risque. 
-4. **Denoising (PCA) :** Le score hybride est lissé avec les composantes principales.
-5. **Thermodynamique de Laplace (Chaos) :** Pour forcer l'exploration, injecte du bruit probabiliste (Noise) pour explorer des zones de recherche inexplorées.
+## 3. Familles de caractéristiques
+
+- **Fréquence et lissage :** les comptes observés sont stabilisés par des constantes de lissage. Ils décrivent les fréquences historiques; une différence passée peut être du bruit d'échantillonnage.
+- **Écarts et cadence :** le temps depuis la dernière apparition et les intervalles historiques entre apparitions sont transformés en scores continus. Un numéro qui n'est pas sorti depuis longtemps n'est pas, de ce seul fait, « dû » à sortir.
+- **Transitions et cooccurrences :** les associations entre numéros d'un même tirage ou de tirages successifs sont estimées à partir de l'historique et lissées. Elles décrivent des associations empiriques, pas une causalité ni un mécanisme physique établi.
+- **Spectre, ondelettes et mémoire :** les transformations fréquentielles, multi-échelles et l'exposant de Hurst explorent des structures temporelles possibles. Avec des séries finies et de nombreux paramètres explorés, des motifs apparents peuvent survenir par hasard; ils doivent être confirmés hors échantillon.
+- **Géométrie, voisinage et symétries :** ces scores codent des relations définies par l'application (par exemple la proximité sur une grille ou des transformations arithmétiques). Leur choix est une hypothèse de modélisation, pas une propriété connue du mécanisme de tirage.
+- **Signal machine :** cette caractéristique est conditionnelle à la disponibilité des données correspondantes. Elle ne doit être interprétée que sur un historique correctement aligné et une période où cette donnée est effectivement collectée.
+
+## 4. Calibration et validation historique
+
+Le module de calibration distinct évalue un modèle causal en walk-forward : à chaque étape, il construit les scores avec les tirages antérieurs, puis les compare au tirage suivant. Une partie finale est réservée au holdout et les paramètres de calibration de Platt sont estimés sur les données de tuning. Le rapport inclut notamment le Brier score, le Brier Skill Score (BSS) face à une référence uniforme 5/90, le log-loss, l'ECE, le nombre moyen de résultats dans le top-5 et une estimation de stabilité par blocs.
+
+Ces indicateurs répondent à des questions différentes. Un BSS positif indique une amélioration mesurée sur l'échantillon évalué par rapport à la référence retenue; il ne prouve pas que l'avantage persistera. Le lift top-5 est une mesure de classement historique, pas une garantie de performance future. L'ECE dépend du découpage en groupes et de la taille de l'échantillon. Le holdout et le bootstrap réduisent certains risques d'optimisme, mais leur portée dépend du nombre de tirages, de la séparation temporelle et des choix de protocole.
+
+Les résultats doivent être lus avec les tailles d'échantillon et les incertitudes. Il est préférable de répéter les évaluations sur plusieurs périodes et réseaux, de comparer chaque variante à la même baseline uniforme et de ne jamais régler les paramètres en fonction du holdout final.
+
+## 5. Mesures descriptives et indicateur de confiance
+
+L'entropie de Shannon et l'exposant de Hurst résument certains aspects de la distribution des scores et de la série observée. Une entropie élevée ou basse ne suffit pas à déterminer si la prochaine issue est prédictible; elle ne constitue pas un test de biais mécanique.
+
+Le `confidence_score` du pipeline natif est calculé à partir de la saturation liée au nombre de tirages, de la concentration des scores (via l'entropie) et de l'écart de Hurst à 0,5. Cette formule est un indicateur heuristique de concentration/stabilité, et non une probabilité calibrée de gagner ou une mesure d'exactitude prédictive. L'interface devrait le présenter avec cette réserve explicite et ne pas le confondre avec le BSS ou la calibration mesurée en walk-forward.
+
+## 6. Interprétation et améliorations de validation
+
+Les familles de caractéristiques nombreuses augmentent le risque de surapprentissage et de découverte fortuite de motifs. Pour évaluer leur utilité, comparer le modèle complet à des baselines simples et effectuer des ablations : retirer un canal ou une famille à la fois, puis mesurer le changement des métriques sur des fenêtres temporelles qui n'ont pas servi au réglage. Si de nombreuses variantes sont essayées, tenir compte des comparaisons multiples et rapporter les essais, pas seulement le meilleur résultat.
+
+Enfin, contrôler la qualité des données avant l'analyse : doublons, dates et ordre temporel, tirages manquants, cinq numéros distincts dans l'intervalle prévu, réseau associé et couverture des données machine. Une anomalie de données peut ressembler à un signal statistique.
+
+## 7. Portée des affirmations
+
+Les formulations comme « biais mécanique », « cycle », « rupture » ou « numéro favorisé » doivent être comprises comme des hypothèses exploratoires tant qu'elles ne sont pas étayées par un protocole préenregistré, des données indépendantes et une amélioration reproductible face à une baseline appropriée. Aucune méthode présentée ici ne permet d'affirmer qu'un tirage aléatoire est temporairement « bridé » ou qu'une caractéristique historique cause le résultat suivant.
