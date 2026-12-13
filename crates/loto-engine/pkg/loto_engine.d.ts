@@ -278,6 +278,10 @@ export class InMemoryDrawStore {
      */
     append_single_draw(draw_name: string, timestamp: bigint, winners: Uint8Array, machine: Uint8Array): boolean;
     /**
+     * Exécute l'auto-calibration multi-profils OOS complète en une seule passe dans la RAM Rust.
+     */
+    auto_calibrate_platinum_json(draw_name: string, config_json: string): string;
+    /**
      * Amorce (Bootstrap) le cache depuis un payload JSON compact reçu de Supabase
      * Trie chronologiquement et dédoublonne strictement chaque tirage.
      */
@@ -309,6 +313,14 @@ export class InMemoryDrawStore {
      * Évalue la calibration empirique out-of-fold et la performance Walk-Forward
      */
     compute_walk_forward_calibration(draw_name: string, window_size: number): WalkForwardReport;
+    /**
+     * Exécute la boucle EpiGenome-SQ Walk-Forward OOS en lot dans la RAM Rust.
+     */
+    evaluate_epigenome_walk_forward_json(draw_name: string, config_json: string): string;
+    /**
+     * Exécute la boucle Walk-Forward Platinum OOS complète en une seule passe dans la RAM Rust.
+     */
+    evaluate_platinum_walk_forward_json(draw_name: string, config_json: string): string;
     /**
      * Génère un portefeuille de tickets diversifiés (100% calculé en RAM Wasm locale, zéro réseau)
      */
@@ -1341,6 +1353,7 @@ export interface InitOutput {
     readonly init_engine: () => void;
     readonly inmemorydrawstore_analyze_draw: (a: number, b: number, c: number, d: number) => void;
     readonly inmemorydrawstore_append_single_draw: (a: number, b: number, c: number, d: number, e: bigint, f: number, g: number, h: number, i: number) => void;
+    readonly inmemorydrawstore_auto_calibrate_platinum_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly inmemorydrawstore_bootstrap_json: (a: number, b: number, c: number, d: number) => void;
     readonly inmemorydrawstore_clear_and_reload: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly inmemorydrawstore_clear_draw: (a: number, b: number, c: number) => void;
@@ -1348,6 +1361,8 @@ export interface InitOutput {
     readonly inmemorydrawstore_compute_interdraw_coupling: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly inmemorydrawstore_compute_network_domino_wasm: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly inmemorydrawstore_compute_walk_forward_calibration: (a: number, b: number, c: number, d: number, e: number) => void;
+    readonly inmemorydrawstore_evaluate_epigenome_walk_forward_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+    readonly inmemorydrawstore_evaluate_platinum_walk_forward_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
     readonly inmemorydrawstore_generate_portfolio: (a: number, b: number, c: number, d: number, e: number) => void;
     readonly inmemorydrawstore_get_current_gaps: (a: number, b: number, c: number, d: number) => void;
     readonly inmemorydrawstore_get_draw_count: (a: number, b: number, c: number) => number;

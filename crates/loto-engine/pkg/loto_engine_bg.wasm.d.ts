@@ -448,6 +448,7 @@ export const hybridregimeoptimizationhpc_optimized_weights: (a: number, b: numbe
 export const init_engine: () => void;
 export const inmemorydrawstore_analyze_draw: (a: number, b: number, c: number, d: number) => void;
 export const inmemorydrawstore_append_single_draw: (a: number, b: number, c: number, d: number, e: bigint, f: number, g: number, h: number, i: number) => void;
+export const inmemorydrawstore_auto_calibrate_platinum_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const inmemorydrawstore_bootstrap_json: (a: number, b: number, c: number, d: number) => void;
 export const inmemorydrawstore_clear_and_reload: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const inmemorydrawstore_clear_draw: (a: number, b: number, c: number) => void;
@@ -455,6 +456,8 @@ export const inmemorydrawstore_compute_bivariate_dyads_wasm: (a: number, b: numb
 export const inmemorydrawstore_compute_interdraw_coupling: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const inmemorydrawstore_compute_network_domino_wasm: (a: number, b: number, c: number, d: number, e: number) => void;
 export const inmemorydrawstore_compute_walk_forward_calibration: (a: number, b: number, c: number, d: number, e: number) => void;
+export const inmemorydrawstore_evaluate_epigenome_walk_forward_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
+export const inmemorydrawstore_evaluate_platinum_walk_forward_json: (a: number, b: number, c: number, d: number, e: number, f: number) => void;
 export const inmemorydrawstore_generate_portfolio: (a: number, b: number, c: number, d: number, e: number) => void;
 export const inmemorydrawstore_get_current_gaps: (a: number, b: number, c: number, d: number) => void;
 export const inmemorydrawstore_get_draw_count: (a: number, b: number, c: number) => number;
