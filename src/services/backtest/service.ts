@@ -1,7 +1,7 @@
 import { fetchResults } from "../lotteryService";
 import { LCG } from "../../utils/mathUtils";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
-import { generateMasterPrediction } from "../prediction/predictionFacade";
+import { generateMasterPredictionCore } from "../prediction/predictionOrchestratorCore";
 import { detectGameRegime } from "../mathService";
 import { getAlgoWeights, normalizeWeights } from "../prediction/weightsManager";
 import { toEngineOutsiderQuota } from "../prediction/engineConfig";
@@ -235,7 +235,7 @@ export const runBacktestTraining = async (
 
     const historyAtThatTime = allResults.slice(trainDataStart);
 
-    const prediction = await generateMasterPrediction(
+    const prediction = await generateMasterPredictionCore(
       drawName,
       historyAtThatTime,
       temporalDepth,
@@ -246,8 +246,6 @@ export const runBacktestTraining = async (
       adversarialMode,
       forcedOutsiderQuota,
       isForensicOptimized,
-      undefined,
-      undefined,
       useSpatioTemporalHawkes
     );
 

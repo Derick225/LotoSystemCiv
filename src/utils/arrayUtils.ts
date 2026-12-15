@@ -1,5 +1,5 @@
 
-import { LOTTERY_CONSTANTS } from "../services/lotteryService";
+import { LOTTERY_CONSTANTS } from "../config/engine";
 import { isDrawWithoutMachine, INTER_DRAW_FAMILIES, InterDrawFamilyId, normalizeDrawName } from "../constants";
 
 /**

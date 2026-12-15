@@ -719,6 +719,15 @@ export const getTunedHyperparameters = async (drawName: string): Promise<Predict
   return { ...DEFAULT_HYPERPARAMETERS };
 };
 
+export const seedTunedHyperparametersCache = (
+  drawName: string,
+  params?: PredictiveHyperparameters | null
+): void => {
+  if (!params || typeof params.hawkesDecay !== 'number') return;
+  const canonicalDraw = resolveCanonicalOfficialDrawName(drawName) ?? drawName;
+  HYPERPARAMS_CACHE.set(canonicalDraw, params);
+};
+
 /**
  * Enregistre les hyperparamètres calibrés de façon isolée et persistante par tirage.
  */

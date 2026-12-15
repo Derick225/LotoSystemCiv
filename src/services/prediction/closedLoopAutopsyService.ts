@@ -4,7 +4,7 @@ import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { drawHasMachineNumbers, resolveCanonicalOfficialDrawName } from '../../constants';
 import { logger } from '../../utils/logger';
 import { extractFeatures, extractDrawNumbers } from './featureExtractor';
-import { computeAdvancedMetrics } from './predictionOrchestrator';
+import { computeAdvancedMetrics } from './advancedMetricsCalculator';
 import { algorithmRegistry, AlgorithmContext } from './algorithmRegistry';
 import {
   calculateStatisticalBounds,
@@ -30,7 +30,7 @@ import {
   calculateWeightDriftMetrics,
 } from './optimizationController';
 import { computeDrawCriticalThreshold } from './dnaAuditService';
-import { LABELS_MAP } from '../../hooks/useAlgorithmSync';
+import { CANONICAL_GENE_LABELS as LABELS_MAP } from '../../shared/geneRegistry';
 import {
   calculateCyclicPhaseProfileMatrix,
   CyclicPhaseProfileResult,

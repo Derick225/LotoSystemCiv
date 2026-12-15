@@ -2,7 +2,7 @@ import { DrawResult } from '../../types';
 import { drawHasMachineNumbers } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { benjaminiHochberg } from '../../utils/mathUtils';
-import { LOTTERY_CONSTANTS } from '../lotteryService';
+import { LOTTERY_CONSTANTS } from '../../config/engine';
 import { mineCyclePatternsHpc } from '../wasm/lotoEngineBridge';
 
 export type PatternType = 'PAIR' | 'TRIPLET' | 'TRANSITION_CHAIN' | 'PHASE_MOTIF' | 'QUAD';
@@ -376,6 +376,16 @@ const normalInvCdf = (p: number): number => {
   return clamped < 0.5 ? -z : z;
 };
 
+const LOG_FACT_CACHE: number[] = [0, 0];
+
+const getLogFactorial = (n: number): number => {
+  const m = Math.max(0, Math.floor(n));
+  for (let i = LOG_FACT_CACHE.length; i <= m; i++) {
+    LOG_FACT_CACHE[i] = LOG_FACT_CACHE[i - 1] + Math.log(i);
+  }
+  return LOG_FACT_CACHE[m];
+};
+
 /**
  * Probabilité exacte de queue supérieure P(X >= k) pour X ~ Poisson(lambda),
  * numériquement stable même pour des lambda très faibles et convertie en Z-score équivalent.
@@ -385,17 +395,15 @@ const computePoissonUpperTailZScore = (k: number, lambda: number): number => {
   if (k <= lambda) {
     // Queue inférieure ou centrale : somme directe depuis 0
     let cdfLess = 0;
-    let logFact = 0;
+    const logLambda = Math.log(lambda);
     for (let j = 0; j < k; j++) {
-      if (j > 0) logFact += Math.log(j);
-      cdfLess += Math.exp(-lambda + j * Math.log(lambda) - logFact);
+      cdfLess += Math.exp(-lambda + j * logLambda - getLogFactorial(j));
     }
     const pUpper = Math.max(1e-15, Math.min(1 - 1e-15, 1 - cdfLess));
     return normalInvCdf(1 - pUpper);
   }
   // Queue supérieure : somme directe depuis k pour éviter toute perte de précision
-  let logFactK = 0;
-  for (let i = 2; i <= k; i++) logFactK += Math.log(i);
+  const logFactK = getLogFactorial(k);
   const logTermK = -lambda + k * Math.log(lambda) - logFactK;
   let term = Math.exp(Math.max(-700, logTermK));
   let sumUpper = term;
@@ -426,19 +434,13 @@ const computeBinomialUpperTailZScore = (k: number, n: number, p: number): number
     return m + Math.log1p(Math.exp(-Math.abs(a - b)));
   };
 
-  // log(n!) - log(j!) - log((n-j)!) via somme logarithmique directe (n <= ~500)
-  const logFact = (m: number): number => {
-    let s = 0;
-    for (let i = 2; i <= m; i++) s += Math.log(i);
-    return s;
-  };
-  const logFactN = logFact(n);
+  const logFactN = getLogFactorial(n);
   const logP = Math.log(clampedP);
   const log1mP = Math.log(1 - clampedP);
 
   if (k >= n * clampedP) {
     for (let j = k; j <= n; j++) {
-      const logC = logFactN - logFact(j) - logFact(n - j);
+      const logC = logFactN - getLogFactorial(j) - getLogFactorial(n - j);
       const logTerm = logC + j * logP + (n - j) * log1mP;
       logSum = logAdd(logSum, logTerm);
     }
@@ -447,7 +449,7 @@ const computeBinomialUpperTailZScore = (k: number, n: number, p: number): number
   }
 
   for (let j = 0; j < k; j++) {
-    const logC = logFactN - logFact(j) - logFact(n - j);
+    const logC = logFactN - getLogFactorial(j) - getLogFactorial(n - j);
     const logTerm = logC + j * logP + (n - j) * log1mP;
     logSum = logAdd(logSum, logTerm);
   }
@@ -2634,6 +2636,29 @@ export function evaluatePatternDiscoveryWalkForward(
   };
 }
 
+const PATTERN_CONVERGENCE_CACHE = new Map<string, PatternConvergenceSignal>();
+const MAX_PATTERN_CONVERGENCE_CACHE = 100;
+
+const hashPurifiedHistoryForPattern = (purified: DrawResult[]): string => {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < purified.length; i++) {
+    const d = purified[i];
+    const g = d.gagnants || [];
+    for (let k = 0; k < g.length; k++) {
+      h ^= g[k] | 0;
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    const m = d.machine || [];
+    for (let k = 0; k < m.length; k++) {
+      h ^= (m[k] | 0) + 128;
+      h = Math.imul(h, 16777619) >>> 0;
+    }
+    h ^= 255;
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h.toString(36);
+};
+
 /**
  * Pont léger et déterministe vers le moteur principal (Orchestrateur / Scorer / EpiGenome).
  * Retourne des modulateurs continus strictement rétractés par maxCredibility (Empirical-Bayes FDR) :
@@ -2662,6 +2687,19 @@ export function computePatternConvergenceSignal(
     };
   }
 
+  const cacheKey = `${purified[0]?.drawName || drawName}::${cycleLength}::${purified.length}::${hashPurifiedHistoryForPattern(purified)}`;
+  const cached = PATTERN_CONVERGENCE_CACHE.get(cacheKey);
+  if (cached) {
+    PATTERN_CONVERGENCE_CACHE.delete(cacheKey);
+    PATTERN_CONVERGENCE_CACHE.set(cacheKey, cached);
+    return {
+      ...cached,
+      drawName,
+      zScoresByBall: { ...cached.zScoresByBall },
+      modifiersByBall: { ...cached.modifiersByBall },
+    };
+  }
+
   const ms = discoverMultiScalePatterns(drawName, purified, { maxPatternsPerCategory: 40 });
   const maxCredibility = Math.max(
     0,
@@ -2676,11 +2714,25 @@ export function computePatternConvergenceSignal(
     modifiersByBall[cand.number] = parseFloat((gate * Math.tanh(z / Math.sqrt(BALLS_PER_DRAW))).toFixed(6));
   }
 
-  return {
+  const result: PatternConvergenceSignal = {
     drawName,
     optimalCycleLength: ms.optimalCycleLength,
     maxCredibility: parseFloat(maxCredibility.toFixed(4)),
     zScoresByBall,
     modifiersByBall,
   };
+
+  if (PATTERN_CONVERGENCE_CACHE.size >= MAX_PATTERN_CONVERGENCE_CACHE) {
+    const oldestKey = PATTERN_CONVERGENCE_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      PATTERN_CONVERGENCE_CACHE.delete(oldestKey);
+    }
+  }
+  PATTERN_CONVERGENCE_CACHE.set(cacheKey, {
+    ...result,
+    zScoresByBall: { ...zScoresByBall },
+    modifiersByBall: { ...modifiersByBall },
+  });
+
+  return result;
 }

@@ -84,6 +84,20 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     initializeStore();
+    let cancelled = false;
+    Promise.all([
+      import('./services/lotteryService'),
+      import('./services/prediction/backgroundCalibrationService'),
+    ])
+      .then(([{ registerBackgroundAutoCalibrationHandler }, { scheduleBackgroundAutoCalibration }]) => {
+        if (!cancelled) {
+          registerBackgroundAutoCalibrationHandler(scheduleBackgroundAutoCalibration);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [initializeStore]);
 
   const [viewMode, setViewMode] = useState<ViewMode>('home');

@@ -44,41 +44,22 @@ import {
 } from './prediction/dnaAuditLogService';
 import { validateDrawRecord } from './storage/hermeticStorageGuard';
 
-const triggerBackgroundAutoCalibrationDeferred = (drawName: string, history?: DrawResult[]) => {
-  if (typeof window === 'undefined' || typeof Worker === 'undefined') return;
-  import('./prediction/backgroundCalibrationService')
-    .then(({ scheduleBackgroundAutoCalibration }) => {
-      scheduleBackgroundAutoCalibration(drawName, history);
-    })
-    .catch(() => {});
+type BackgroundAutoCalibrationHandler = (drawName: string, history?: DrawResult[]) => void;
+let backgroundAutoCalibrationHandler: BackgroundAutoCalibrationHandler | null = null;
+
+export const registerBackgroundAutoCalibrationHandler = (
+  handler: BackgroundAutoCalibrationHandler | null
+): void => {
+  backgroundAutoCalibrationHandler = handler;
 };
 
-/**
- * Constantes fondamentales du système de loterie 5/90.
- * Regroupe et documente toutes les valeurs théoriques et opérationnelles officielles pour éradiquer les nombres magiques.
- */
-export const LOTTERY_CONSTANTS = {
-  /** Nombre total de boules dans l'urne pour les tirages 5/90 (Source officielle: Loto Civil/National) */
-  TOTAL_NUMBERS: 90,
-  
-  /** Nombre de numéros tirés par tirage (gagnants / machine) (Source officielle: Loto Civil 5/90) */
-  NUMBERS_PER_DRAW: 5,
-  
-  /** Taille par défaut de l'historique de secours déterministe pour assurer une convergence statistique */
-  FALLBACK_HISTORY_DEPTH: 250,
-  
-  /** Graine première de grand ordre pour l'initialisation du générateur congruentiel linéaire (LCG) déterministe */
-  SEED_PRIME: 99991,
-  
-  /** Nombre de jours par défaut pour l'agrégation statistique récente (fenêtre d'observation standard) */
-  DEFAULT_STATS_DAYS: 7,
-  
-  /** Limite de lecture maximale des tirages de l'historique pour préserver l'occupation mémoire en client */
-  MAX_HISTORY_LIMIT: 2000,
-  
-  /** Identifiant global représentant l'agrégation de tous les tirages */
-  ALL_DRAWS_IDENTIFIER: 'ALL',
+const triggerBackgroundAutoCalibrationDeferred = (drawName: string, history?: DrawResult[]) => {
+  if (typeof window === 'undefined' || typeof Worker === 'undefined') return;
+  backgroundAutoCalibrationHandler?.(drawName, history);
 };
+
+import { LOTTERY_CONSTANTS } from '../config/engine';
+export { LOTTERY_CONSTANTS };
 
 const CACHE_PREFIX = 'nexus_cache_history_';
 

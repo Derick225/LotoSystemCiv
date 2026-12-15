@@ -11,7 +11,7 @@ import {
   evaluateAlgoEmpiricalProof,
   computeEmpiricalBayesProofCredibility,
 } from './weightsManager';
-import { LABELS_MAP, ALGO_CATEGORIES } from '../../hooks/useAlgorithmSync';
+import { CANONICAL_GENE_LABELS as LABELS_MAP, CANONICAL_GENE_CATEGORIES as ALGO_CATEGORIES } from '../../shared/geneRegistry';
 import { drawHasMachineNumbers, normalizeDrawName } from '../../constants';
 
 export const getAlgoCategoryName = (algoKey: AlgoKey): string => {

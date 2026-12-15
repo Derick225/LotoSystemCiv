@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import {
   generatePlatinumPrediction,
   savePlatinumHistory,
@@ -144,6 +144,8 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
   const [autoCalReport, setAutoCalReport] =
     useState<PlatinumAutoCalibrationReport | null>(null);
 
+  const syncedDrawRef = useRef<string>(drawName);
+
   // Recharger calibration & historique Platinum quand drawName change
   useEffect(() => {
     const saved = loadPlatinumCalibration(drawName);
@@ -151,6 +153,7 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
     setForensicGain(saved.forensicGain);
     setPhaseFrequency(saved.phaseFrequency);
     setShannonEntropyFilter(saved.shannonEntropyFilter);
+    syncedDrawRef.current = drawName;
     setBacktestResults(null);
     setAutoCalReport(null);
     setMorphPairOverride(null);
@@ -208,8 +211,11 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
     };
   }, [drawName]);
 
-  // Persister les ajustements de calibration en localStorage + FusionConfig
+  // Persister les ajustements de calibration en localStorage + FusionConfig (uniquement après synchronisation du tirage)
   useEffect(() => {
+    if (normalizeDrawName(syncedDrawRef.current) !== normalizeDrawName(drawName)) {
+      return;
+    }
     const opts: PlatinumUserOptions = {
       regimePivot,
       forensicGain,
@@ -416,7 +422,6 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
           phaseFrequency,
           shannonEntropyFilter,
         },
-        symbioticContext,
         steps: walkForwardSteps,
         runtimeOptions: {
           temporalDepth: effectiveDepth,
@@ -478,7 +483,6 @@ export const MetaAnalystTab: React.FC<MetaAnalystTabProps> = ({ drawName }) => {
           phaseFrequency,
           shannonEntropyFilter,
         },
-        symbioticContext,
         folds: Math.min(6, walkForwardSteps),
         runtimeOptions: {
           temporalDepth: effectiveDepth,

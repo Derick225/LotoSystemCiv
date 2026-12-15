@@ -22,9 +22,7 @@ import {
   getMirrorNumber,
   computeContinuousInterDrawCoupling
 } from '../../interDrawService';
-import {
-  LOTTERY_CONSTANTS
-} from '../../lotteryService';
+import { LOTTERY_CONSTANTS } from '../../../config/engine';
 import { globalCache, CACHE_TTL } from '../../cache/CacheService';
 import { wasmMatrixEngine } from '../../wasm/wasmMatrixCore';
 import { computeCrossHawkesKernelHpc } from '../../wasm/lotoEngineBridge';

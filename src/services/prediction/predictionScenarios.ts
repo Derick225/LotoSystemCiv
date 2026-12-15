@@ -3,7 +3,7 @@ import { logger } from "../../utils/logger";
 import { isSupabaseConfigured } from "../supabaseClient";
 import { apiClient } from "../../core/api/apiClient";
 import { TUNING } from "./microSgd";
-import type { PredictionRuntimeContext } from "./predictionOrchestrator";
+import type { PredictionRuntimeContext } from "./predictionOrchestratorCore";
 import { calculateShannonEntropy } from "../mathService";
 import { LCG } from "../../utils/mathUtils";
 import { ScoredNumber } from "./scoringEngine";

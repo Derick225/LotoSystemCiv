@@ -76,6 +76,7 @@ export const applyDeterministicMicroSgd = async (
   learningRateOverride: number | undefined,
   useSpatioTemporalHawkes: boolean,
   hurstOverride?: number,
+  networkHistories?: Record<string, DrawResult[]>,
 ): Promise<AlgoWeights> => {
   let adjustedWeights = { ...weights };
 
@@ -146,7 +147,14 @@ export const applyDeterministicMicroSgd = async (
       }
 
       const subFeatures = await extractFeatures(drawName, subHistory);
-      const scoredNumbers = calculateScores(subFeatures, adjustedWeights, subMetrics, subHistory);
+      const metricsForStep: EnhancedMetrics = {
+        ...subMetrics,
+        ...(proofMap ? { empiricalProofMap: proofMap } : {}),
+        ...(networkHistories && Object.keys(networkHistories).length > 0
+          ? { networkHistories }
+          : {}),
+      };
+      const scoredNumbers = calculateScores(subFeatures, adjustedWeights, metricsForStep, subHistory, 0.90, drawName);
 
       // Normalisation Z-score
       const subScores = scoredNumbers.map(s => s.score);

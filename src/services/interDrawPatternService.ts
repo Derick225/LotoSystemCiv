@@ -15,7 +15,7 @@
  *    - Traitement exclusif sur les historiques appariés au sein du même réseau fermé.
  */
 
-import { LOTTERY_CONSTANTS } from './lotteryService';
+import { LOTTERY_CONSTANTS } from '../config/engine';
 import { computeCooccurrenceTensorHpc } from './wasm/lotoEngineBridge';
 
 // ============================================================================

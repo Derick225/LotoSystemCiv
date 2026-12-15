@@ -777,8 +777,9 @@ export const NexusEngine: React.FC = () => {
     const hasDrawNameMismatch =
       history.length > 0 &&
       storeHistory.length > 0 &&
-      (history[0].drawName !== storeHistory[0].drawName ||
-        history[0].draw_name !== storeHistory[0].draw_name);
+      (normalizeDrawName(history[0].drawName || history[0].draw_name || drawName) !==
+        normalizeDrawName(storeHistory[0].drawName || storeHistory[0].draw_name || "") ||
+        history[0].date !== storeHistory[0].date);
 
     if (
       storeHistory.length !== history.length ||

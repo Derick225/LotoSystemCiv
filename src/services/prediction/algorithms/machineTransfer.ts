@@ -87,10 +87,13 @@ export const machineTransferPlugin: AlgorithmPlugin = {
   },
 
   evaluate(num, ctx) {
+    if (!ctx.pluginCache?.[AlgoKey.MACHINE_TRANSFER]) {
+      this.precompute(ctx);
+    }
     const cache = ctx.pluginCache?.[AlgoKey.MACHINE_TRANSFER];
     const rawVal = ctx.features.machineTransferMap?.[num] || 0;
 
-    if (!cache || !cache.hasMachineData || !drawHasMachineNumbers(ctx.drawName, ctx.history)) {
+    if (!cache || !cache.hasMachineData) {
       // Score nul et confiance nulle si le tirage ne possède pas de données machine
       return { score: 0.0, confidence: 0.0 };
     }

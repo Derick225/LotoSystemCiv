@@ -1,6 +1,6 @@
 import { AlgoWeights } from "../types";
 import { DrawResult } from "../types";
-import { generateMasterPrediction } from "./prediction/predictionFacade";
+import { generateMasterPredictionCore } from "./prediction/predictionOrchestratorCore";
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
 import { getPayoutMultiplier, drawHasMachineNumbers } from "../constants";
 import { AlgoKey } from "../shared/prediction.types";
@@ -140,7 +140,7 @@ export async function runSimulationCore(config: SimulationConfig) {
     const originalIndex = depth - 1 - i;
     const context = history.slice(originalIndex + 1);
 
-    const predictionResult = await generateMasterPrediction(
+    const predictionResult = await generateMasterPredictionCore(
       config.drawName,
       context,
       temporalDepth,
@@ -151,8 +151,6 @@ export async function runSimulationCore(config: SimulationConfig) {
       adversarialMode,
       forcedOutsiderQuota,
       isForensicOptimized,
-      undefined,
-      undefined,
       useSpatioTemporalHawkes
     );
     const prediction = predictionResult.suggestedNumbers;

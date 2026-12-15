@@ -14,6 +14,7 @@ import { resolveCanonicalOfficialDrawName } from '../../constants';
 import { logger } from '../../utils/logger';
 import {
   autoCalibratePlatinumOptions,
+  hasPlatinumCalibration,
   loadPlatinumCalibration,
   savePlatinumCalibration,
   type PlatinumAutoCalibrationReport,
@@ -45,20 +46,7 @@ function canonicalizeKey(drawName: string): string {
   return (resolveCanonicalOfficialDrawName(trimmed) ?? trimmed).toUpperCase();
 }
 
-function hasStoredPlatinumCalibration(drawName: string): boolean {
-  try {
-    const key = `nexus_platinum_cal_${drawName.trim().toLowerCase()}`;
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage.getItem(key) !== null;
-    }
-    if (typeof globalThis !== 'undefined' && (globalThis as { localStorage?: Storage }).localStorage) {
-      return (globalThis as { localStorage: Storage }).localStorage.getItem(key) !== null;
-    }
-  } catch {
-    // Ignore storage inspection issues
-  }
-  return false;
-}
+
 
 export function computeLatestDrawSignature(drawName: string, cleanHistory: DrawResult[]): string {
   const norm = canonicalizeKey(drawName);
@@ -128,7 +116,7 @@ export async function runBackgroundAutoCalibrationForDraw(params: {
   const task = (async (): Promise<BackgroundAutoCalibrationResult> => {
     try {
       const currentOptions = loadPlatinumCalibration(drawName);
-      const alreadyHasSavedProfile = hasStoredPlatinumCalibration(drawName);
+      const alreadyHasSavedProfile = hasPlatinumCalibration(drawName);
 
       const [report, walkForwardReport] = await Promise.all([
         autoCalibratePlatinumOptions({

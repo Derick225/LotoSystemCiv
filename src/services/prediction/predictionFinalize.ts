@@ -12,7 +12,7 @@ import { TUNING } from "./microSgd";
 import { HONEST_NOTE, generateProbabilisticScenarioMatrix, type ScenarioCoherenceCalibration } from "./predictionScenarios";
 import { STABILITY_POLYHARMONIC_WEIGHTS, REALITY_ALIGNMENT_WEIGHTS, PLATT_SCORE_STANDARDIZATION } from "./calibrationConstants";
 import { logger } from "../../utils/logger";
-import type { PredictionRuntimeContext } from "./predictionOrchestrator";
+import type { PredictionRuntimeContext } from "./predictionOrchestratorCore";
 import { generateXAPNarratives } from "./xapExplainabilityService";
 import { computeWalkForwardCalibrationHpc } from "../wasm/lotoEngineBridge";
 import {
@@ -218,9 +218,12 @@ export const finalizePredictionPayload = async (
   const plattB = calibratedParams.sigmoid_intercept;
   
   // Matrice de Confiance Dynamique par Profil Cyclique (Attracteur de Lyapunov vs Dispersion Stochastique)
+  const canReuseBoundedProof = context.history.length === boundedHistory.length;
   const cyclicPhaseProfile = calculateCyclicPhaseProfileMatrix(
     context.history,
-    enhancedMetrics?.topologicalLyapunov as Record<number, number>
+    enhancedMetrics?.topologicalLyapunov as Record<number, number>,
+    canReuseBoundedProof ? enhancedMetrics?.empiricalProofMap : undefined,
+    context.drawName
   );
 
   // Calcul du diagnostic de dérive temporelle du taux d'apprentissage

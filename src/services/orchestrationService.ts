@@ -2,7 +2,7 @@ import { EmpiricalCalibration, FALLBACK_CALIBRATION, AlgoKey } from "../shared/p
 import { DrawResult, DetectedPattern, PatternType, OrchestrationMetrics, MimicryMetric, ScoreComposition, AlgoWeights, FeatureVector } from '../types';
 import { calculateACValue, calculateShannonEntropy, calculateFractalIndex } from './mathService';
 import { normalizeWeights, getDefaultWeights } from './prediction/weightsManager';
-import { LOTTERY_CONSTANTS } from './lotteryService';
+import { LOTTERY_CONSTANTS } from '../config/engine';
 import { drawHasMachineNumbers } from '../constants';
 import { getComplement90, getMirrorNumber } from '../config/networks';
 

@@ -17,7 +17,7 @@ import { getDeterministicUUID } from '../../utils/mathUtils';
 import { drawHasMachineNumbers } from '../../config/networks';
 import { DOMAIN_SIZE, T0_CYCLE } from '../workers/sharedOptimizerCore';
 import { get, set } from 'idb-keyval';
-import { LABELS_MAP } from '../../hooks/useAlgorithmSync';
+import { CANONICAL_GENE_LABELS as LABELS_MAP } from '../../shared/geneRegistry';
 
 export type CausalDnaCategory =
   | 'DIRECT_HIT'

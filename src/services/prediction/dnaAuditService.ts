@@ -6,7 +6,7 @@ import { calculateMicroDNAPerNumber } from './microDnaService';
 import { calculateStatisticalBounds } from '../mathService';
 import { calculateShannonEntropy, calculateVariance } from './deterministicCore';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
-import { LABELS_MAP } from '../../hooks/useAlgorithmSync';
+import { CANONICAL_GENE_LABELS as LABELS_MAP } from '../../shared/geneRegistry';
 import { computeAdvancedMetrics } from './advancedMetricsCalculator';
 import { extractFeatures } from './featureExtractor';
 import { logger } from '../../utils/logger';

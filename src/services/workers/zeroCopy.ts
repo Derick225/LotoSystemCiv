@@ -51,9 +51,16 @@ export function packHistory(
   }
 
   const drawCount = history.length;
-  const sample = history[0];
-  const winningCount = sample.gagnants ? sample.gagnants.length : 5;
-  const machineCount = sample.machine ? sample.machine.length : 0;
+  let maxWinningCount = 0;
+  let maxMachineCount = 0;
+  for (let i = 0; i < drawCount; i++) {
+    const gLen = history[i].gagnants ? history[i].gagnants.length : 0;
+    if (gLen > maxWinningCount) maxWinningCount = gLen;
+    const mLen = history[i].machine ? history[i].machine!.length : 0;
+    if (mLen > maxMachineCount) maxMachineCount = mLen;
+  }
+  const winningCount = maxWinningCount > 0 ? maxWinningCount : 5;
+  const machineCount = maxMachineCount;
   const totalCols = winningCount + machineCount;
 
   const dates: string[] = new Array(drawCount);
@@ -118,16 +125,25 @@ export function unpackHistory(
 
   for (let i = 0; i < count; i++) {
     const offset = i * totalCols;
-    const gagnants: number[] = new Array(winningCount);
+    const gagnants: number[] = [];
     for (let k = 0; k < winningCount; k++) {
-      gagnants[k] = arr[offset + k];
+      const val = arr[offset + k];
+      if (val > 0) {
+        gagnants.push(val);
+      }
     }
     let machine: number[] | undefined;
     if (totalCols > winningCount) {
       const mCount = totalCols - winningCount;
-      machine = new Array(mCount);
+      const mVals: number[] = [];
       for (let k = 0; k < mCount; k++) {
-        machine[k] = arr[offset + winningCount + k];
+        const val = arr[offset + winningCount + k];
+        if (val > 0) {
+          mVals.push(val);
+        }
+      }
+      if (mVals.length > 0) {
+        machine = mVals;
       }
     }
     draws[i] = {

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { runSimulationCore } from './simulationCore';
-import * as predictionEngine from './prediction/predictionFacade';
+import * as predictionEngine from './prediction/predictionOrchestratorCore';
 import { DrawResult } from '../types';
 import { AlgoWeights } from '../types';
 import { getDefaultWeights } from './prediction/weightsManager';
@@ -8,7 +8,7 @@ import { getDefaultWeights } from './prediction/weightsManager';
 describe('SimulationCore - Zéro Interférence & Stabilité', () => {
   it('doit garantir une isolation stricte (Zéro Interférence) en ne passant que l\'historique passé à l\'oracle', async () => {
     // Espionner l'oracle pour vérifier l'exactitude des slices d'historique
-    const mockGenerateMaster = vi.spyOn(predictionEngine, 'generateMasterPrediction')
+    const mockGenerateMaster = vi.spyOn(predictionEngine, 'generateMasterPredictionCore')
       .mockResolvedValue({
         suggestedNumbers: [1, 2, 3, 4, 5],
         candidates: [1, 2, 3, 4, 5, 6, 7],

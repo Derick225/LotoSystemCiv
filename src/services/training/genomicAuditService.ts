@@ -1,9 +1,9 @@
 import { DrawResult, AlgoWeights } from '../../types';
 import { AlgoKey } from '../../shared/prediction.types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
-import { LABELS_MAP } from '../../hooks/useAlgorithmSync';
+import { CANONICAL_GENE_LABELS as LABELS_MAP } from '../../shared/geneRegistry';
 import { extractFeatures } from '../prediction/featureExtractor';
-import { computeAdvancedMetrics } from '../prediction/predictionOrchestrator';
+import { computeAdvancedMetrics } from '../prediction/predictionOrchestratorCore';
 import { algorithmRegistry, AlgorithmContext } from '../prediction/algorithmRegistry';
 import { calculateStatisticalBounds } from '../mathService';
 import { normalizeWeights } from '../prediction/weightsManager';

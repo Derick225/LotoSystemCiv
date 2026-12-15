@@ -14,7 +14,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { LocalErrorBoundary } from "../ui/LocalErrorBoundary";
-import { calculateGapEfficiency } from "../../services/mathService";
+import { calculateGapEfficiency } from "../../services/mathWorkerService";
 import { GapEfficiencyMeter } from "../GapEfficiencyMeter";
 import type { GapEfficiency } from "../../types";
 import { audioEngine } from "../../utils/audioEngine";

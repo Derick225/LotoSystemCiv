@@ -14,8 +14,7 @@ import type {
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
 import { drawHasMachineNumbers, resolveCanonicalOfficialDrawName } from "../../config/networks";
 import { toCanonicalIsoDate } from "../drawScheduleExceptionService";
-import { getAlgoWeights } from "../prediction/predictionFacade";
-import { normalizeWeights, getDefaultWeights } from "../prediction/weightsManager";
+import { getAlgoWeights, normalizeWeights, getDefaultWeights } from "../prediction/weightsManager";
 import {
   isSyntheticBreakdownKey,
   verifyFrozenBallGeneSnapshotHash,

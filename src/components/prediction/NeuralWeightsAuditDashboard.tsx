@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useNexusStore } from "../../store/useNexusStore";
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS } from "../../shared/prediction.types";
+import { AlgoKey, AlgoWeights, DEFAULT_ALGO_WEIGHTS } from "../../shared/prediction.types";
 import {
   evaluateAlgoEmpiricalProof,
   computeChronologicalAlgoReinforcement,
@@ -39,7 +39,7 @@ import {
 
 interface NeuralWeightsAuditDashboardProps {
   onClose?: () => void;
-  onApplySuccess?: () => void;
+  onApplySuccess?: (appliedWeights?: AlgoWeights) => void;
   isModal?: boolean;
 }
 
@@ -513,7 +513,7 @@ export const NeuralWeightsAuditDashboard: React.FC<NeuralWeightsAuditDashboardPr
         `Poids neuronaux appliqués et persistés pour "${drawName}" (${optRes.fingerprint}).`,
         "success"
       );
-      if (onApplySuccess) onApplySuccess();
+      if (onApplySuccess) onApplySuccess(normalized as AlgoWeights);
       if (onClose && isModal) onClose();
     } catch (e) {
       console.error(e);

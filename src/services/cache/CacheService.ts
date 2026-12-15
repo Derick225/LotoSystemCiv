@@ -174,6 +174,34 @@ class CacheService {
   }
 
   /**
+   * Peuple uniquement le cache L1 en mémoire vive (synchrone, sans accès IDB).
+   * Idéal pour hydrater un Web Worker avec des historiques pré-résolus par le thread principal.
+   */
+  public seedMemoryCache<T>(
+    key: string,
+    data: T,
+    ttlMs: number,
+    drawName?: string,
+  ): void {
+    if (!CACHE_FLAGS.ENABLE_MEMORY) return;
+    const entry: CacheEntry<T> = {
+      data,
+      expiry: Date.now() + ttlMs,
+    };
+    if (drawName && this.recentDrawCounts.has(drawName)) {
+      entry.drawCountRef = this.recentDrawCounts.get(drawName);
+    }
+    const dynamicLimit = getDynamicMemoryCacheLimit();
+    if (this.memoryCache.size >= dynamicLimit) {
+      const oldestKey = this.memoryCache.keys().next().value;
+      if (oldestKey) {
+        this.memoryCache.delete(oldestKey);
+      }
+    }
+    this.memoryCache.set(key, entry);
+  }
+
+  /**
    * Enregistre un élément dans le cache à double niveau (Mémoire + IDB).
    */
   public async set<T>(

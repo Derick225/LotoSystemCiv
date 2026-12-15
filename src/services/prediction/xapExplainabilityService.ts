@@ -1,5 +1,5 @@
 import { AlgoKey } from "../../shared/prediction.types";
-import { LABELS_MAP } from "../../hooks/useAlgorithmSync";
+import { CANONICAL_GENE_LABELS as LABELS_MAP } from "../../shared/geneRegistry";
 
 export interface NumberXAPExplanation {
   num: number;

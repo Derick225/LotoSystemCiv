@@ -69,36 +69,36 @@ export const usePredictionGenerator = (drawName: string) => {
     }, [drawName, storeDrawName]);
 
     const activeSpectral = useMemo(() => {
-        return spectral;
-    }, [spectral]);
+        return isIsolated ? spectral : [];
+    }, [isIsolated, spectral]);
 
     const activeCorrelationMatrix = useMemo(() => {
-        return correlationMatrix;
-    }, [correlationMatrix]);
+        return isIsolated ? correlationMatrix : {};
+    }, [isIsolated, correlationMatrix]);
 
     const activeRegularity = useMemo(() => {
-        return regularity;
-    }, [regularity]);
+        return isIsolated ? regularity : [];
+    }, [isIsolated, regularity]);
 
-    // Volatilité : métrique analytics si chargée, sinon MESURÉE localement sur l'historique isolé
+    // Volatilité : métrique analytics si chargée et isolée au tirage, sinon MESURÉE localement sur l'historique isolé
     // du tirage (écart-type des sommes ramené à son espérance théorique exacte
     // Var = k(N²−1)/12 · (N−k)/(N−1)). Aucune valeur de repli inventée : historique vide ⇒ score 0.
     const activeVolatility = useMemo(() => {
-        if (volatility) return volatility;
+        if (isIsolated && volatility) return volatility;
         return calculateVolatility(activeHistory);
-    }, [volatility, activeHistory]);
+    }, [isIsolated, volatility, activeHistory]);
 
     const activeSymbioticContext = useMemo(() => {
-        return symbioticContext;
-    }, [symbioticContext]);
+        return isIsolated ? symbioticContext : null;
+    }, [isIsolated, symbioticContext]);
 
     const activeFractal = useMemo(() => {
-        return fractal;
-    }, [fractal]);
+        return isIsolated ? fractal : [];
+    }, [isIsolated, fractal]);
 
     const activeRegime = useMemo(() => {
-        return regime;
-    }, [regime]);
+        return isIsolated ? regime : null;
+    }, [isIsolated, regime]);
 
     const currentEntropy = useMemo(() => {
         return activeRegime?.entropy || (activeHistory.length > 0 ? calculateShannonEntropy(activeHistory.slice(0, 10)).normalized : 0);
@@ -129,7 +129,10 @@ export const usePredictionGenerator = (drawName: string) => {
             try {
                 const rawReports = await getLocalForensicReports();
                 if (!rawReports || !active) return;
-                const reports = rawReports.filter(r => r.drawName === drawName);
+                const targetNorm = normalizeDrawName(drawName);
+                const reports = rawReports.filter(
+                    r => r.drawName && normalizeDrawName(r.drawName) === targetNorm
+                );
                 if (reports.length > 0) {
                     const windowSize = Math.min(10, reports.length);
                     const swans = reports.slice(0, windowSize).filter(r => r.isBlackSwan).length;
@@ -200,7 +203,7 @@ export const usePredictionGenerator = (drawName: string) => {
     // Synchronisation automatique de la calibration empirique temporelle du tirage actif
     useEffect(() => {
         if (activeHistory && activeHistory.length >= 5) {
-            const hurstValues = fractal
+            const hurstValues = activeFractal
                 .map((f) => f.hurst)
                 .filter((h) => Number.isFinite(h));
             // Hurst moyen des seules mesures valides ; absent ⇒ la fonction applique
@@ -212,7 +215,7 @@ export const usePredictionGenerator = (drawName: string) => {
             const calibration = generateEmpiricalCalibration(activeHistory, hurst, currentEntropy);
             setEmpiricalCalibration(calibration);
         }
-    }, [activeHistory, fractal, currentEntropy, setEmpiricalCalibration]);
+    }, [activeHistory, activeFractal, currentEntropy, setEmpiricalCalibration]);
 
     useEffect(() => {
         if (globalWeights) setActiveDNA(getStrategyName(globalWeights));
@@ -250,7 +253,12 @@ export const usePredictionGenerator = (drawName: string) => {
     }, [liveEpigenomeGuidance, globalWeights, drawName, activeHistory]);
 
     const resolveWeights = useCallback(async (forcedWeights?: AlgoWeights | null): Promise<AlgoWeights> => {
-        let specificWeights = forcedWeights || (Object.keys(globalWeights || {}).length > 0 ? { ...globalWeights } as AlgoWeights : null);
+        const latestStoreState = useNexusStore.getState();
+        const storeWeights =
+            !latestStoreState.drawName || normalizeDrawName(latestStoreState.drawName) === normalizeDrawName(drawName)
+                ? latestStoreState.globalWeights
+                : globalWeights;
+        let specificWeights = forcedWeights || (Object.keys(storeWeights || {}).length > 0 ? { ...storeWeights } as AlgoWeights : null);
         if (!specificWeights) {
             try {
                 specificWeights = await getAlgoWeights(drawName);
@@ -280,6 +288,7 @@ export const usePredictionGenerator = (drawName: string) => {
             return;
         }
         audioEngine.play('loading');
+        setComputingProgress(0);
         setIsComputing(true);
         setComputingStep("Convergence Vectorielle en cours...");
 
@@ -306,7 +315,7 @@ export const usePredictionGenerator = (drawName: string) => {
         if (!forcedWeights) {
             setPreviousWeights(null);
             setOptimizedWeights(null);
-            setActiveDNA(quantumMode ? `Quantum ${getStrategyName(specificWeights!)}` : getStrategyName(globalWeights as AlgoWeights));
+            setActiveDNA(quantumMode ? `Quantum ${getStrategyName(specificWeights!)}` : getStrategyName(specificWeights!));
         }
 
         try {
@@ -373,6 +382,7 @@ export const usePredictionGenerator = (drawName: string) => {
         } finally {
             setIsComputing(false);
             setComputingStep("");
+            setComputingProgress(0);
         }
     }, [isIsolated, storeDrawName, drawName, activeHistory, temporalDepth, isForensicOptimized, useSpatioTemporalHawkes, adversarialMode, forcedOutsiderCount, activeSpectral, activeCorrelationMatrix, activeRegularity, activeVolatility, activeFractal, activeSymbioticContext, globalWeights, quantumMode, resolvedNoiseLevel, resolveWeights, setActivePrediction, showToast]);
 

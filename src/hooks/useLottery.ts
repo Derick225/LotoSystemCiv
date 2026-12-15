@@ -13,12 +13,14 @@ import {
 } from '../services/lotteryService';
 import { globalCache } from '../services/cache/CacheService';
 import { DRAW_SCHEDULE, isDrawWithoutMachine } from '../constants';
-import { 
-    calculateSpectralMetricsAsync, 
-    calculateWaveletMetricsAsync, 
-    calculateFractalMetricsAsync, 
-    calculateRegularity, 
-    calculateCorrelationMatrixAsync, 
+import {
+    calculateSpectralMetricsAsync,
+    calculateWaveletMetricsAsync,
+    calculateFractalMetricsAsync,
+} from '../services/mathWorkerService';
+import {
+    calculateRegularity,
+    calculateCorrelationMatrixAsync,
     calculateVolatility,
     detectGameRegime
 } from '../services/mathService';

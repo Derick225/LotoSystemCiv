@@ -1,7 +1,7 @@
 import {
   runNeuralSelfOptimization,
   type NeuralHyperparameters,
-} from '../prediction/neuralSelfOptimizationService';
+} from '../prediction/neuralSelfOptimizationCore';
 import type { AlgoWeights, DrawResult } from '../../types';
 
 interface NeuralWorkerRequest {

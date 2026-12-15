@@ -1,6 +1,6 @@
 import { DrawResult } from '../../types';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
-import { LOTTERY_CONSTANTS } from '../lotteryService';
+import { LOTTERY_CONSTANTS } from '../../config/engine';
 import { computeGapRangeWalkForwardHpc } from '../wasm/lotoEngineBridge';
 
 export type GapBinId =

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { runSimulationCore } from '../src/services/simulationCore';
-import * as predictionEngine from '../src/services/prediction/predictionFacade';
+import * as predictionEngine from '../src/services/prediction/predictionOrchestratorCore';
 import { getDefaultWeights } from '../src/services/prediction/weightsManager';
 import { echoStateNetworkPlugin } from '../src/services/prediction/algorithms/echoState';
 import {
@@ -61,7 +61,7 @@ describe('Services Store-Decoupling & Worker Purity Contract', () => {
   });
 
   it('2. runSimulationCore propage explicitement temporalDepth, isForensicOptimized et useSpatioTemporalHawkes', async () => {
-    const spy = vi.spyOn(predictionEngine, 'generateMasterPrediction').mockResolvedValue({
+    const spy = vi.spyOn(predictionEngine, 'generateMasterPredictionCore').mockResolvedValue({
       suggestedNumbers: [2, 14, 28, 49, 77],
       candidates: [2, 14, 28, 49, 77, 81],
       breakdown: {},
@@ -89,7 +89,7 @@ describe('Services Store-Decoupling & Worker Purity Contract', () => {
     expect(firstCall[0]).toBe('NATIONAL');
     expect(firstCall[2]).toBe(75);
     expect(firstCall[9]).toBe(true);
-    expect(firstCall[12]).toBe(true);
+    expect(firstCall[10]).toBe(true);
 
     spy.mockRestore();
   });

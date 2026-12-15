@@ -7,7 +7,7 @@ import {
   AlgoKey,
   RETIRED_ALGO_WEIGHT_KEYS,
 } from '../../shared/prediction.types';
-import { LABELS_MAP } from '../../hooks/useAlgorithmSync';
+import { CANONICAL_GENE_LABELS as LABELS_MAP } from '../../shared/geneRegistry';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { parseDateSafely, parseStrictTimestampMs } from '../../utils/dateUtils';
 import {

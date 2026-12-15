@@ -1,5 +1,4 @@
-import { workerService } from './workerService';
-import { computeTransferEntropy, runSpectral, denoiseFeaturesKernelPCA, runContinuousWaveletTransformAnalysis } from './mathCore';
+import { computeTransferEntropy, runSpectral, denoiseFeaturesKernelPCA, runContinuousWaveletTransformAnalysis, runFractal } from './mathCore';
 import { DrawResult, ProjectionItem, TopFollowerAnalysis, SpectralMetric, FractalMetric, NumberRegularity, ClusterPoint, BarycenterPoint, DetailedNumberMetrics, ShadowNumbers, TrendOscillatorPoint, ChiSquareMetric, GapEfficiency } from '../types';
 import { LCG, LCG_CONSTANTS } from '../utils/mathUtils';
 import {
@@ -45,6 +44,8 @@ const setCached = (key: string, data: unknown) => {
 };
 
 export const clearMathCache = () => mathCache.clear();
+export const getMathCached = getCached;
+export const setMathCached = setCached;
 
 // Basic Matrix Operations
 const matMul = (A: number[][], B: number[][]): number[][] => {
@@ -484,12 +485,6 @@ export const calculateGapEfficiency = async (history: DrawResult[]): Promise<Gap
     const cacheKey = `gei_${history[0].drawName}_${history[0].id}_${history.length}`;
     const cached = getCached<GapEfficiency[]>(cacheKey);
     if (cached) return cached;
-
-    if (typeof window !== 'undefined' && workerService.isAvailable()) {
-        const result = await workerService.runTask<GapEfficiency[]>('GAP_EFFICIENCY', {}, history);
-        setCached(cacheKey, result);
-        return result;
-    }
     
     const efficiencies: GapEfficiency[] = [];
     // CORRECTION : Profondeur dynamique basée sur la règle de l'horizon de prévisibilité (lié à l'entropie)
@@ -1163,10 +1158,6 @@ export const findHistoricalMatches = (current: DrawResult, history: DrawResult[]
 };
 
 export const calculateTransferEntropyAsync = async (history: DrawResult[], targetNumbers?: number[]) => {
-    if (typeof window !== 'undefined' && workerService.isAvailable()) {
-        return workerService.runTask<{source: number, target: number, entropyTransfer: number, confidence: number}[]>('TRANSFER_ENTROPY', { targetNumbers }, history);
-    }
-    
     // Wrap to prevent UI blocking for 8100 iterations (although fast, it's good practice)
     return new Promise<{source: number, target: number, entropyTransfer: number, confidence: number}[]>((resolve) => {
         setTimeout(() => {
@@ -1260,7 +1251,7 @@ const computeDFT = (signal: number[]): number => {
     return Math.min(100, Math.round(Math.sqrt(maxPower) * 20));
 };
 
-const validateAndResolveDrawIsolation = (
+export const validateAndResolveDrawIsolation = (
     history: DrawResult[],
     expectedDrawName?: string,
     metricLabel: string = 'math'
@@ -1306,12 +1297,6 @@ export const calculateSpectralMetricsAsync = async (
     const cached = getCached<SpectralMetric[]>(cacheKey, guard.cacheDrawName);
     if (cached) return cached;
 
-    if (typeof window !== 'undefined' && workerService.isAvailable()) {
-        const result = await workerService.runTask<SpectralMetric[]>('SPECTRAL_METRICS', {}, history);
-        setCached(cacheKey, result);
-        return result;
-    }
-
     // Parité parfaite via appel direct du moteur déterministe sous-jacent
     const result = runSpectral(history);
     setCached(cacheKey, result);
@@ -1330,12 +1315,6 @@ export const calculateWaveletMetricsAsync = async (
     const cacheKey = `wavelet_${guard.historyDrawName}_${history[0].id}_${history.length}`;
     const cached = getCached<SpectralMetric[]>(cacheKey, guard.cacheDrawName);
     if (cached) return cached;
-
-    if (typeof window !== 'undefined' && workerService.isAvailable()) {
-        const result = await workerService.runTask<SpectralMetric[]>('wavelet_analysis', {}, history);
-        setCached(cacheKey, result);
-        return result;
-    }
 
     // Deterministic main-thread/SSR parity implementation
     const result = runContinuousWaveletTransformAnalysis(history);
@@ -1356,13 +1335,6 @@ export const calculateFractalMetricsAsync = async (
     const cached = getCached<FractalMetric[]>(cacheKey, guard.cacheDrawName);
     if (cached) return cached;
 
-    if (typeof window !== 'undefined' && workerService.isAvailable()) {
-        const result = await workerService.runTask<FractalMetric[]>('hurst_exponent', {}, history);
-        setCached(cacheKey, result);
-        return result;
-    }
-
-    const { runFractal } = await import('./mathCore');
     const result = runFractal(history) as FractalMetric[];
     setCached(cacheKey, result);
     return result;

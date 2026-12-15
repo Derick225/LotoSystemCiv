@@ -6,7 +6,7 @@ import { detectGameRegime } from "../mathService";
 import { ScoredNumber } from "./scoringEngine";
 import { getMedian, getStdDev } from "./microSgd";
 import { parseStrictTimestampMs } from "../../utils/dateUtils";
-import type { PredictionRuntimeContext } from "./predictionOrchestrator";
+import type { PredictionRuntimeContext } from "./predictionOrchestratorCore";
 
 /**
  * Application des ajustements forensiques / Scénario D

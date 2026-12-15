@@ -5,6 +5,39 @@ import { fileURLToPath } from 'node:url';
 
 const srcDir = fileURLToPath(new URL('./src', import.meta.url));
 
+const createSequentialWorkerBuildPlugin = () => {
+  let queue: Promise<void> = Promise.resolve();
+  return () => {
+    let release: (() => void) | undefined;
+    return [
+      {
+        name: 'sequential-worker-build',
+        async buildStart() {
+          const previous = queue;
+          let nextRelease: (() => void) | undefined;
+          queue = new Promise<void>((resolve) => {
+            nextRelease = resolve;
+          });
+          release = nextRelease;
+          await previous;
+        },
+        buildEnd() {
+          if (release) {
+            release();
+            release = undefined;
+          }
+        },
+        closeBundle() {
+          if (release) {
+            release();
+            release = undefined;
+          }
+        },
+      },
+    ];
+  };
+};
+
 export default defineConfig(({ mode }) => {
   // Charge toutes les variables d'environnement du répertoire courant
   // @ts-ignore: process.cwd() is valid in Node context
@@ -37,7 +70,8 @@ export default defineConfig(({ mode }) => {
       },
     },
     worker: {
-      format: 'es'
+      format: 'es',
+      plugins: createSequentialWorkerBuildPlugin(),
     },
     plugins: [
       react(),
@@ -50,6 +84,7 @@ export default defineConfig(({ mode }) => {
           workbox: {
             maximumFileSizeToCacheInBytes: 5 * 1024 * 1024, // 5 MB
             globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,ttf,json,wasm}'],
+            globIgnores: ['assets/aistudio/**', '**/assets/aistudio/**'],
             navigateFallback: '/index.html',
             runtimeCaching: [
               {

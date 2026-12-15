@@ -166,13 +166,24 @@ function computeOofChannelVectors(training: FallbackDraw[]): Float64Array[] {
   const tauMomentum = Math.max(2.0, Math.sqrt(nTrain));
   const tauHarmonic = Math.sqrt(3.0);
   const lastDraw = training[nTrain - 1];
-  const lastWinnerSet = new Set<number>();
-  for (const w of lastDraw.winners) {
-    if (w >= 1 && w <= 90) lastWinnerSet.add(w);
+  const lastWinnerMask = new Uint8Array(stride);
+  const lastWinners: number[] = [];
+  for (let i = 0; i < lastDraw.winners.length; i++) {
+    const w = lastDraw.winners[i];
+    if (w >= 1 && w <= 90 && !lastWinnerMask[w]) {
+      lastWinnerMask[w] = 1;
+      lastWinners.push(w);
+    }
   }
-  const lastMachineSet = new Set<number>();
-  for (const m of lastDraw.machine || []) {
-    if (m >= 1 && m <= 90) lastMachineSet.add(m);
+  const lastMachineMask = new Uint8Array(stride);
+  let hasLastMachine = false;
+  const rawLastMachine = lastDraw.machine || [];
+  for (let i = 0; i < rawLastMachine.length; i++) {
+    const m = rawLastMachine[i];
+    if (m >= 1 && m <= 90) {
+      lastMachineMask[m] = 1;
+      hasLastMachine = true;
+    }
   }
 
   let totalMomentum = 0.0;
@@ -185,20 +196,25 @@ function computeOofChannelVectors(training: FallbackDraw[]): Float64Array[] {
   for (let d = 0; d < nTrain; d++) {
     const draw = training[nTrain - 1 - d];
     const decay = Math.exp(-d / tauMomentum);
-    if (Array.isArray(draw.machine) && draw.machine.length > 0) {
+    const drawMachine = draw.machine;
+    const hasDrawMachine = Array.isArray(drawMachine) && drawMachine.length > 0;
+    if (hasDrawMachine) {
       machinePresentDraws++;
     }
 
+    const drawWinners = draw.winners;
     let overlapWithLast = 0;
-    if (d >= 1 && lastWinnerSet.size > 0) {
-      for (const w of draw.winners) {
-        if (lastWinnerSet.has(w)) overlapWithLast++;
+    if (d >= 1 && lastWinners.length > 0) {
+      for (let i = 0; i < drawWinners.length; i++) {
+        const w = drawWinners[i];
+        if (w >= 1 && w <= 90 && lastWinnerMask[w]) overlapWithLast++;
       }
     }
 
     if (d < 5) {
       const hDecay = Math.exp(-d / tauHarmonic);
-      for (const w of draw.winners) {
+      for (let i = 0; i < drawWinners.length; i++) {
+        const w = drawWinners[i];
         if (w >= 1 && w <= 90) {
           const mirror = getMirrorNumber(w);
           const comp = getComplement90(w);
@@ -214,7 +230,8 @@ function computeOofChannelVectors(training: FallbackDraw[]): Float64Array[] {
       }
     }
 
-    for (const w of draw.winners) {
+    for (let i = 0; i < drawWinners.length; i++) {
+      const w = drawWinners[i];
       if (w >= 1 && w <= 90) {
         freqs[w]++;
         momentum[w] += decay;
@@ -231,29 +248,27 @@ function computeOofChannelVectors(training: FallbackDraw[]): Float64Array[] {
     }
 
     if (d >= 1 && d < nTrain) {
-      const prevDraw = training[nTrain - 1 - d];
       const nextDraw = training[nTrain - d];
-      if (lastWinnerSet.size > 0) {
-        let prevOverlap = 0;
-        for (const wPrev of prevDraw.winners) {
-          if (lastWinnerSet.has(wPrev)) prevOverlap++;
-        }
-        if (prevOverlap > 0) {
-          for (const wNext of nextDraw.winners) {
-            if (wNext >= 1 && wNext <= 90) {
-              markovCounts[wNext] += prevOverlap;
-              totalMarkovHits += prevOverlap;
-            }
+      if (lastWinners.length > 0 && overlapWithLast > 0) {
+        const nextWinners = nextDraw.winners;
+        for (let i = 0; i < nextWinners.length; i++) {
+          const wNext = nextWinners[i];
+          if (wNext >= 1 && wNext <= 90) {
+            markovCounts[wNext] += overlapWithLast;
+            totalMarkovHits += overlapWithLast;
           }
         }
       }
-      if (lastMachineSet.size > 0 && Array.isArray(prevDraw.machine) && prevDraw.machine.length > 0) {
+      if (hasLastMachine && hasDrawMachine) {
         let macOverlap = 0;
-        for (const mPrev of prevDraw.machine) {
-          if (lastMachineSet.has(mPrev)) macOverlap++;
+        for (let i = 0; i < drawMachine!.length; i++) {
+          const mPrev = drawMachine![i];
+          if (mPrev >= 1 && mPrev <= 90 && lastMachineMask[mPrev]) macOverlap++;
         }
         if (macOverlap > 0) {
-          for (const wNext of nextDraw.winners) {
+          const nextWinners = nextDraw.winners;
+          for (let i = 0; i < nextWinners.length; i++) {
+            const wNext = nextWinners[i];
             if (wNext >= 1 && wNext <= 90) {
               machineTransferCounts[wNext] += macOverlap;
               totalMachineCarry += macOverlap;
@@ -293,17 +308,18 @@ function computeOofChannelVectors(training: FallbackDraw[]): Float64Array[] {
     chCoocc[n] = (cooccCounts[n] + laplacePrior) / (totalCooccHits + 5.0);
 
     let spAcc = laplacePrior;
-    lastWinnerSet.forEach((lw) => {
+    for (let lwIdx = 0; lwIdx < lastWinners.length; lwIdx++) {
+      const lw = lastWinners[lwIdx];
       const diff = Math.abs(n - lw);
-      const circ = Math.min(diff, 90 - diff);
+      const circ = diff <= 45 ? diff : 90 - diff;
       spAcc += Math.exp(-(circ * circ) / twoSigmaSq);
-    });
+    }
     chSpatial[n] = spAcc;
     chHarmonic[n] = (harmonicCounts[n] + laplacePrior) / (totalHarmonicHits + 5.0);
 
     const bayesPost = (freqs[n] + bayesAlpha0) / (nTrain + bayesAlpha0 + bayesBeta0);
     const machHistScore = (machineTransferCounts[n] + laplacePrior) / (totalMachineCarry + 5.0);
-    const directMachEcho = lastMachineSet.has(n) ? 2.0 * laplacePrior : laplacePrior;
+    const directMachEcho = lastMachineMask[n] ? 2.0 * laplacePrior : laplacePrior;
     const machCombined = 0.5 * machHistScore + 0.5 * directMachEcho;
     chMachineBayes[n] = (1.0 - machineCoverage) * bayesPost + machineCoverage * machCombined;
   }
@@ -788,19 +804,9 @@ export function computeStackedChannelWeightsHpc(
   numChannels: number,
   numSamples: number
 ): Float64Array {
-  if (getWasmModuleInstance() && typeof getWasmModuleInstance().stack_channel_weights_wasm === 'function') {
-    try {
-      const oofF64 = oofFlat instanceof Float64Array ? oofFlat : new Float64Array(oofFlat);
-      const tgtF64 = targetsFlat instanceof Float64Array ? targetsFlat : new Float64Array(targetsFlat);
-      const res = getWasmModuleInstance().stack_channel_weights_wasm(oofF64, tgtF64, numChannels, numSamples);
-      if (res && res.length === numChannels) {
-        return res instanceof Float64Array ? res : new Float64Array(res);
-      }
-    } catch {}
-  }
-
   const TOTAL_NUMBERS = 90;
   const NUMBERS_PER_DRAW = 5;
+  const BASE_RATE = NUMBERS_PER_DRAW / TOTAL_NUMBERS;
   const stride = TOTAL_NUMBERS + 1;
   const weights = new Float64Array(numChannels);
   const uniformW = 1.0 / Math.max(1, numChannels);
@@ -811,122 +817,137 @@ export function computeStackedChannelWeightsHpc(
     return weights;
   }
 
+  // Pré-calcul unique des log-odds hors boucle (évite ~480k allocations Vec côté WASM et Math.log répétés)
+  const logOddsFlat = new Float64Array(validSamples * numChannels * TOTAL_NUMBERS);
+  const targetsDense = new Float64Array(validSamples * TOTAL_NUMBERS);
+  const oofLen = oofFlat.length;
+  const tgtLen = targetsFlat.length;
+
+  for (let s = 0; s < validSamples; s++) {
+    const sampleBase = s * numChannels * stride;
+    const targetBase = s * stride;
+    const denseTgtBase = s * TOTAL_NUMBERS;
+
+    for (let n = 0; n < TOTAL_NUMBERS; n++) {
+      const tgtIdx = targetBase + n + 1;
+      targetsDense[denseTgtBase + n] = tgtIdx < tgtLen ? (targetsFlat as ArrayLike<number>)[tgtIdx] : 0.0;
+    }
+
+    for (let k = 0; k < numChannels; k++) {
+      const kBase = sampleBase + k * stride;
+      const denseLoBase = (s * numChannels + k) * TOTAL_NUMBERS;
+      for (let n = 0; n < TOTAL_NUMBERS; n++) {
+        const idx = kBase + n + 1;
+        const sVal = idx < oofLen ? (oofFlat as ArrayLike<number>)[idx] : 0.0;
+        const sSafe = sVal > 1e-12 ? sVal : 1e-12;
+        const odds = sSafe / BASE_RATE;
+        logOddsFlat[denseLoBase + n] = Math.log(odds > 1e-12 ? odds : 1e-12);
+      }
+    }
+  }
+
   const eta = 1.0 / Math.sqrt(numChannels);
   const lambda = 1.0 / (validSamples * numChannels);
-  const EG_MAX_ITER = 60;
-  const EG_TOL = 1e-6;
+  const EG_MAX_ITER = 250;
+  const EG_TOL = 1e-8;
 
+  const logits = new Float64Array(TOTAL_NUMBERS);
+  const expZ = new Float64Array(TOTAL_NUMBERS);
+  const probsFlat = new Float64Array(validSamples * TOTAL_NUMBERS);
+  const channelAvg = new Float64Array(numChannels);
+  const grad = new Float64Array(numChannels);
+  const bestWeights = new Float64Array(weights);
   let bestLoss = Infinity;
-  let bestWeights = new Float64Array(weights);
   let prevLoss = Infinity;
+  const invLogLossCount = 1.0 / (validSamples * TOTAL_NUMBERS);
+  const invNorm = 1.0 / (validSamples * TOTAL_NUMBERS);
 
   for (let iter = 0; iter < EG_MAX_ITER; iter++) {
-    const sampleProbs: Float64Array[] = [];
     let totalLogLoss = 0.0;
-    let logLossCount = 0;
 
     for (let s = 0; s < validSamples; s++) {
-      const sampleBase = s * numChannels * stride;
-      const targetBase = s * stride;
-
-      const logits = new Float64Array(stride);
+      const sChannelBase = s * numChannels;
+      const denseTgtBase = s * TOTAL_NUMBERS;
       let maxLogit = -Infinity;
 
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+      for (let n = 0; n < TOTAL_NUMBERS; n++) {
         let acc = 0.0;
         for (let k = 0; k < numChannels; k++) {
-          const idx = sampleBase + k * stride + n;
-          const sVal = idx < oofFlat.length ? (oofFlat as any)[idx] : 0.0;
-          const sSafe = Math.max(1e-12, sVal);
-          const odds = Math.max(1e-12, sSafe / (NUMBERS_PER_DRAW / TOTAL_NUMBERS));
-          acc += weights[k] * Math.log(odds);
+          acc += weights[k] * logOddsFlat[(sChannelBase + k) * TOTAL_NUMBERS + n];
         }
         logits[n] = acc;
         if (acc > maxLogit) maxLogit = acc;
       }
 
       let sumExp = 0.0;
-      const expZ = new Float64Array(stride);
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
+      for (let n = 0; n < TOTAL_NUMBERS; n++) {
         const e = Math.exp(logits[n] - maxLogit);
         expZ[n] = e;
         sumExp += e;
       }
 
-      const probs = new Float64Array(stride);
-      if (sumExp > 1e-12) {
-        for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-          probs[n] = Math.min(1.0, Math.max(0.0, (expZ[n] / sumExp) * NUMBERS_PER_DRAW));
-        }
-      }
-      sampleProbs.push(probs);
+      const scale = sumExp > 1e-12 ? NUMBERS_PER_DRAW / sumExp : 0.0;
+      for (let n = 0; n < TOTAL_NUMBERS; n++) {
+        const rawP = expZ[n] * scale;
+        const prob = rawP > 1.0 ? 1.0 : rawP < 0.0 ? 0.0 : rawP;
+        probsFlat[denseTgtBase + n] = prob;
 
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-        const y = targetBase + n < targetsFlat.length ? (targetsFlat as any)[targetBase + n] : 0.0;
-        const p = Math.max(1e-9, Math.min(1.0 - 1e-9, probs[n]));
-        totalLogLoss += -(y * Math.log(p) + (1.0 - y) * Math.log(1.0 - p));
-        logLossCount++;
+        const y = targetsDense[denseTgtBase + n];
+        const pClamp = prob > 1.0 - 1e-9 ? 1.0 - 1e-9 : prob < 1e-9 ? 1e-9 : prob;
+        totalLogLoss += -(y * Math.log(pClamp) + (1.0 - y) * Math.log(1.0 - pClamp));
       }
     }
 
-    const loss = logLossCount > 0 ? totalLogLoss / logLossCount : 0.0;
+    const loss = totalLogLoss * invLogLossCount;
     if (loss < bestLoss) {
       bestLoss = loss;
-      bestWeights = new Float64Array(weights);
+      bestWeights.set(weights);
     }
     if (Number.isFinite(prevLoss) && Math.abs(prevLoss - loss) <= EG_TOL * Math.max(1.0, Math.abs(prevLoss))) {
       break;
     }
     prevLoss = loss;
 
-    const grad = new Float64Array(numChannels);
+    grad.fill(0.0);
     for (let s = 0; s < validSamples; s++) {
-      const sampleBase = s * numChannels * stride;
-      const targetBase = s * stride;
-      const probs = sampleProbs[s];
-
-      const logOdds: Float64Array[] = [];
-      const channelAvg = new Float64Array(numChannels);
+      const sChannelBase = s * numChannels;
+      const denseTgtBase = s * TOTAL_NUMBERS;
+      channelAvg.fill(0.0);
 
       for (let k = 0; k < numChannels; k++) {
-        const kOdds = new Float64Array(stride);
-        for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-          const idx = sampleBase + k * stride + n;
-          const sVal = idx < oofFlat.length ? (oofFlat as any)[idx] : 0.0;
-          const sSafe = Math.max(1e-12, sVal);
-          const odds = Math.max(1e-12, sSafe / (NUMBERS_PER_DRAW / TOTAL_NUMBERS));
-          const lo = Math.log(odds);
-          kOdds[n] = lo;
-          channelAvg[k] += (probs[n] / NUMBERS_PER_DRAW) * lo;
+        const loBase = (sChannelBase + k) * TOTAL_NUMBERS;
+        let avgAcc = 0.0;
+        for (let n = 0; n < TOTAL_NUMBERS; n++) {
+          avgAcc += (probsFlat[denseTgtBase + n] / NUMBERS_PER_DRAW) * logOddsFlat[loBase + n];
         }
-        logOdds.push(kOdds);
+        channelAvg[k] = avgAcc;
       }
 
-      for (let n = 1; n <= TOTAL_NUMBERS; n++) {
-        const y = targetBase + n < targetsFlat.length ? (targetsFlat as any)[targetBase + n] : 0.0;
-        const p = Math.max(1e-9, Math.min(1.0 - 1e-9, probs[n]));
+      for (let n = 0; n < TOTAL_NUMBERS; n++) {
+        const y = targetsDense[denseTgtBase + n];
+        const pRaw = probsFlat[denseTgtBase + n];
+        const p = pRaw > 1.0 - 1e-9 ? 1.0 - 1e-9 : pRaw < 1e-9 ? 1e-9 : pRaw;
         const coeff = p - y;
         for (let k = 0; k < numChannels; k++) {
-          grad[k] += coeff * (logOdds[k][n] - channelAvg[k]);
+          const lo = logOddsFlat[(sChannelBase + k) * TOTAL_NUMBERS + n];
+          grad[k] += coeff * (lo - channelAvg[k]);
         }
       }
-    }
-
-    const norm = validSamples * TOTAL_NUMBERS;
-    for (let k = 0; k < numChannels; k++) {
-      grad[k] /= norm;
-    }
-
-    for (let k = 0; k < numChannels; k++) {
-      const reg = lambda * Math.max(-30.0, Math.log(Math.max(1e-12, weights[k])));
-      const exponent = -eta * (grad[k] + reg);
-      weights[k] *= Math.exp(Math.min(50.0, exponent));
     }
 
     let sumW = 0.0;
-    for (let k = 0; k < numChannels; k++) sumW += weights[k];
+    for (let k = 0; k < numChannels; k++) {
+      const g = grad[k] * invNorm;
+      const reg = lambda * Math.max(-30.0, Math.log(Math.max(1e-12, weights[k])));
+      const exponent = -eta * (g + reg);
+      const nextW = weights[k] * Math.exp(exponent > 50.0 ? 50.0 : exponent);
+      weights[k] = nextW;
+      sumW += nextW;
+    }
+
     if (sumW > 1e-12) {
-      for (let k = 0; k < numChannels; k++) weights[k] /= sumW;
+      const invSumW = 1.0 / sumW;
+      for (let k = 0; k < numChannels; k++) weights[k] *= invSumW;
     }
   }
 

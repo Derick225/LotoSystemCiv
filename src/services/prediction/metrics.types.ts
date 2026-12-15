@@ -1,5 +1,6 @@
 import { SpectralMetric, FractalMetric, VolatilityMetric, SymbioticContext, NumberRegularity } from '../../types';
 import type { EpigenomeScoringContext } from './epigenomeLiveAdapter';
+import type { AlgoProofMetric } from './weightsManager';
 
 export interface StatisticalBounds {
   median: number;
@@ -51,6 +52,7 @@ export interface EnhancedMetrics {
   statisticalBounds?: StatisticalBounds;
   epigenomeContext?: EpigenomeScoringContext | null;
   networkHistories?: Record<string, unknown[]>;
+  empiricalProofMap?: Record<string, AlgoProofMetric>;
 
   [key: string]: unknown;
 }

@@ -575,12 +575,15 @@ export const PythonAnalystTab: React.FC<{ drawName: string }> = ({
                   <NumberBall key={n} number={n} size="md" isAttractor />
                 ))}
               </div>
-              <div className="mt-4 pt-4 border-t border-purple-500/10 flex justify-between items-center">
+              <div className="mt-4 pt-4 border-t border-purple-500/10 flex justify-between items-center gap-3">
                 <span className="text-xs font-bold text-purple-300">
                   P-Value: {result.findings.p_value.toExponential(3)}
                 </span>
-                <span className="text-lg font-black text-purple-400">
-                  {result.findings.confidence_score}%
+                <span
+                  className="text-sm sm:text-base font-black text-purple-400 text-right"
+                  title="Indicateur heuristique de concentration/stabilité (distinct du Brier Skill Score et non équivalent à une probabilité calibrée de gain)."
+                >
+                  Concentration : {result.findings.confidence_score}%
                 </span>
               </div>
             </div>

@@ -5,6 +5,7 @@ import { TicketXRay } from "../TicketXRay";
 import { useToast } from "../ui/Toast";
 import { NeuralHeatmapGrid } from "../NeuralHeatmapGrid";
 import { usePredictionGenerator } from "../../hooks/usePredictionGenerator";
+import { useSession } from "../../hooks/useAuth";
 import { ExplainabilityDrawer } from "../ExplainabilityDrawer";
 import { audioEngine } from "../../utils/audioEngine";
 import { TrainingEvolutionDrawer } from "../TrainingEvolutionDrawer";
@@ -138,6 +139,8 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
     );
   }, [drawName]);
 
+  const { session } = useSession();
+
   const [networkState, setNetworkState] = useState<{
     isOffline: boolean;
     checkingConnection: boolean;
@@ -147,11 +150,19 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
   }>({
     isOffline: typeof navigator !== "undefined" ? !navigator.onLine : false,
     checkingConnection: false,
-    authStatus: "checking",
-    userEmail: null,
+    authStatus: session?.user ? "authenticated" : "anonymous",
+    userEmail: session?.user?.email ?? null,
     networkDiagnosticMessage:
       "Moteur connecté aux relais stochastiques locaux & distants.",
   });
+
+  useEffect(() => {
+    setNetworkState((prev) => ({
+      ...prev,
+      authStatus: session?.user ? "authenticated" : "anonymous",
+      userEmail: session?.user?.email ?? null,
+    }));
+  }, [session]);
 
   const {
     isComputing,
@@ -553,11 +564,13 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
       ...prev,
       isOffline: !online,
       checkingConnection: false,
+      authStatus: session?.user ? "authenticated" : "anonymous",
+      userEmail: session?.user?.email ?? null,
       networkDiagnosticMessage: online
         ? "Moteur connecté aux relais stochastiques distants."
         : "Mode hors-ligne : utilisation du moteur cybernétique autonome local (100% In-Browser).",
     }));
-  }, []);
+  }, [session]);
 
   // Décompte réel des canaux actifs vs retirés (zéro machine si tirage sans machine)
   const effectiveActiveAlgosCount = useMemo(() => {
@@ -765,7 +778,7 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
         <PredictionComputationOverlay
           isComputing={isComputing}
           computingStep={computingStep}
-          historyLength={history.length}
+          historyLength={activeHistory.length}
           progress={computingProgress}
         />
       )}
@@ -775,13 +788,18 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
         <section className="bg-slate-950/95 border border-slate-800 rounded-2xl p-6 sm:p-10 space-y-6">
           <div className="max-w-2xl mx-auto text-center space-y-3">
             <h3 className="text-2xl font-black text-white uppercase tracking-tight">
-              Moteur Prédictif {ACTIVE_ALGO_COUNT} Canaux · Isolation Stricte
+              Moteur Prédictif {effectiveActiveAlgosCount} Canaux · Isolation Stricte
             </h3>
             <p className="text-xs sm:text-sm text-slate-400 leading-relaxed">
               Pipeline 100% déterministe sur les données réelles de{" "}
-              <strong className="text-white">{drawName}</strong> ({TOTAL_ALGO_COUNT}{" "}
-              canaux enregistrés, {ACTIVE_ALGO_COUNT} actifs,{" "}
-              {RETIRED_ALGO_WEIGHT_KEYS.size} retirés) : inférence bayésienne,
+              <strong className="text-white">{drawName}</strong> ({effectiveActiveAlgosCount}/
+              {TOTAL_ALGO_COUNT} canaux actifs
+              {RETIRED_ALGO_WEIGHT_KEYS.size > 0
+                ? `, ${RETIRED_ALGO_WEIGHT_KEYS.size} retirés`
+                : ""}
+              {effectiveActiveAlgosCount < ACTIVE_ALGO_COUNT
+                ? ", canal machine neutralisé"
+                : ""}) : inférence bayésienne,
               analyses spectrales FFT, champs d&apos;Ising, processus de Hawkes,
               attributions Shapley et calibration Out-Of-Fold contre l&apos;hypothèse
               nulle 5/90.
@@ -879,7 +897,7 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
               <PredictionComputationOverlay
                 isComputing={isComputing}
                 computingStep={computingStep}
-                historyLength={history.length}
+                historyLength={activeHistory.length}
                 progress={computingProgress}
               />
             </div>
@@ -1667,9 +1685,9 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
               <NeuralWeightsAuditDashboard
                 isModal={true}
                 onClose={() => setIsAuditDashboardOpen(false)}
-                onApplySuccess={() => {
+                onApplySuccess={(appliedWeights) => {
                   setIsAuditDashboardOpen(false);
-                  runInference();
+                  runInference(appliedWeights);
                 }}
               />
             </motion.div>

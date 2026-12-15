@@ -322,6 +322,24 @@ export const useNexusStore = create<NexusState>()(
           drawName: name,
           currentDrawName: name,
           ...(drawChanged || predMismatched ? { lastPrediction: null } : {}),
+          ...(drawChanged
+            ? {
+                history: [],
+                stats: [],
+                gaps: [],
+                spectral: [],
+                wavelet: [],
+                fractal: [],
+                volatility: null,
+                regime: null,
+                correlationMatrix: {},
+                regularity: [],
+                symbioticContext: null,
+                smartInsights: [],
+                calibration: null,
+                empiricalCalibration: null,
+              }
+            : {}),
         });
         if (name) {
           getAlgoWeights(name).then((weights) => {
@@ -543,6 +561,24 @@ export const useNexusStore = create<NexusState>()(
           drawName: name,
           currentDrawName: name,
           ...(drawChanged || predMismatched ? { lastPrediction: null } : {}),
+          ...(drawChanged
+            ? {
+                history: [],
+                stats: [],
+                gaps: [],
+                spectral: [],
+                wavelet: [],
+                fractal: [],
+                volatility: null,
+                regime: null,
+                correlationMatrix: {},
+                regularity: [],
+                symbioticContext: null,
+                smartInsights: [],
+                calibration: null,
+                empiricalCalibration: null,
+              }
+            : {}),
         });
         try {
           const { data } = await fetchResults(name, force);

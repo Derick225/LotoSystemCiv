@@ -5,6 +5,7 @@ import { calculateTopologicalLyapunov } from '../advancedMathService';
 import {
   evaluateAlgoEmpiricalProof,
   computeEmpiricalBayesProofCredibility,
+  type AlgoProofMetric,
 } from './weightsManager';
 
 export type CyclicPhaseType = 'PERIODIC_ATTRACTOR' | 'STOCHASTIC_DISPERSION' | 'TRANSITIONAL_ORBIT';
@@ -70,7 +71,9 @@ export const MACRO_ALGO_FAMILIES = {
  */
 export const calculateCyclicPhaseProfileMatrix = (
   history: DrawResult[],
-  lyapunovScores?: Record<number, number>
+  lyapunovScores?: Record<number, number>,
+  precomputedProofMap?: Record<string, AlgoProofMetric>,
+  drawNameOverride?: string
 ): CyclicPhaseProfileResult => {
   const N = history.length;
   if (N < 3) {
@@ -157,10 +160,13 @@ export const calculateCyclicPhaseProfileMatrix = (
   // 6. Modificateurs Algorithmiques Individuels Log-Scalaires (Strictement conditionnés par la preuve empirique)
   // Guard : si drawName est absent ou générique, on utilise le nom du premier tirage de l'historique
   // pour éviter une clé de cache "undefined_..." qui provoquerait des collisions entre tirages.
-  const resolvedDrawName = (history[0]?.drawName && history[0].drawName !== 'all')
-    ? history[0].drawName
-    : 'default';
-  const proofMap = evaluateAlgoEmpiricalProof(resolvedDrawName, history);
+  const resolvedDrawName =
+    drawNameOverride && drawNameOverride !== 'all'
+      ? drawNameOverride
+      : (history[0]?.drawName && history[0].drawName !== 'all')
+        ? history[0].drawName
+        : 'default';
+  const proofMap = precomputedProofMap ?? evaluateAlgoEmpiricalProof(resolvedDrawName, history);
   const algoWeightModifiers: Partial<Record<AlgoKey, number>> = {};
   
   const numActiveAlgos = Math.max(1, Object.values(AlgoKey).length);

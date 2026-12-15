@@ -1,6 +1,6 @@
 import { AlgoKey } from '../../../shared/prediction.types';
 import { AlgorithmPlugin } from '../algorithmRegistry';
-import { evaluateKDE } from '../../kdeService';
+import { evaluateKDE, calculateSilvermanBandwidth, type KDEResult } from '../../kdeService';
 
 interface GapCadenceCache {
   tukeyUpperFence: number;
@@ -12,6 +12,8 @@ interface GapCadenceCache {
   cadenceStrength: number;
   cadenceReliability: number;
   sortedPooled: number[];
+  kdeBandwidth: number;
+  kdeByGap: Map<number, KDEResult>;
   recentWindowSize: number;
   recentBigReturnsCount: number;
   recentGapsCount: number;
@@ -152,6 +154,7 @@ export const gapCadencePlugin: AlgorithmPlugin = {
     const cadenceReliability = logistic((recentGapsCount - 10) * 0.35);
 
     const sortedPooled = [...pooledOccurrenceGaps].sort((a, b) => a - b);
+    const kdeBandwidth = calculateSilvermanBandwidth(sortedPooled);
 
     ctx.pluginCache = ctx.pluginCache || {};
     ctx.pluginCache[AlgoKey.GAP_CADENCE] = {
@@ -164,6 +167,8 @@ export const gapCadencePlugin: AlgorithmPlugin = {
       cadenceStrength,
       cadenceReliability,
       sortedPooled,
+      kdeBandwidth,
+      kdeByGap: new Map<number, KDEResult>(),
       recentWindowSize,
       recentBigReturnsCount,
       recentGapsCount,
@@ -180,7 +185,11 @@ export const gapCadencePlugin: AlgorithmPlugin = {
     const currentGap = Number(ctx.features.gapsMap[num]) || 0;
 
     // Continuous KDE estimation replacing discrete step binary percentile search
-    const kdeRes = evaluateKDE(cache.sortedPooled, currentGap);
+    let kdeRes = cache.kdeByGap.get(currentGap);
+    if (!kdeRes) {
+      kdeRes = evaluateKDE(cache.sortedPooled, currentGap, cache.kdeBandwidth);
+      cache.kdeByGap.set(currentGap, kdeRes);
+    }
     const percentile = kdeRes.cdf;
     const percentileScore = percentile * 100;
 

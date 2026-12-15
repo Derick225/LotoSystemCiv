@@ -135,12 +135,22 @@ export const markovPlugin: AlgorithmPlugin = {
       iqr = Math.max(1e-6, q3 - q1);
     }
     
+    let maxMarkov = 0.001;
+    const markovMap = ctx.features?.markovMap;
+    if (markovMap) {
+      for (let idx = 0; idx < markovMap.length; idx++) {
+        const v = markovMap[idx];
+        if (v > maxMarkov) maxMarkov = v;
+      }
+    }
+
     ctx.pluginCache = ctx.pluginCache || {};
     ctx.pluginCache[AlgoKey.MARKOV] = {
       attractionState: X,
       median,
       iqr,
-      domainSize
+      domainSize,
+      maxMarkov
     };
   },
   
@@ -162,7 +172,7 @@ export const markovPlugin: AlgorithmPlugin = {
     
     // Intégration de la probabilité conditionnelle Markov issue du dernier tirage (ctx.features.markovMap)
     const rawMarkovProb = Number(ctx.features.markovMap?.[num]) || 0.0;
-    const maxMarkov = ctx.maxMarkov || Math.max(0.001, ...Array.from(ctx.features.markovMap || []));
+    const maxMarkov = ctx.maxMarkov || cache.maxMarkov || 0.001;
     const normalizedMarkovTransition = maxMarkov > 0 ? (rawMarkovProb / maxMarkov) : 0.0;
     const transitionModulator = 1.0 + Math.tanh(normalizedMarkovTransition * 1.5);
 

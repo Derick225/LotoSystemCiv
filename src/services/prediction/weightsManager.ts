@@ -1,7 +1,6 @@
 import { AlgoWeights, DrawResult, ForensicReport } from '../../types';
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
 import { CANONICAL_GENE_LABELS } from '../../shared/geneRegistry';
-import { packHistory } from '../workers/zeroCopy';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { get, set } from 'idb-keyval';
 import { logger } from '../../utils/logger';
@@ -398,12 +397,21 @@ export const evaluateAlgoEmpiricalProof = (
     const subT = subHistory.length;
 
     const subFreq = new Float32Array(91);
-    subHistory.forEach(d => d.gagnants?.forEach(n => { if (n >= 1 && n <= 90) subFreq[n]++; }));
+    for (let s = 0; s < subT; s++) {
+      const g = subHistory[s]?.gagnants;
+      if (!g) continue;
+      for (let idx = 0; idx < g.length; idx++) {
+        const n = g[idx];
+        if (n >= 1 && n <= 90) subFreq[n]++;
+      }
+    }
 
     const subGaps = new Int32Array(91).fill(-1);
     for (let s = 0; s < subT; s++) {
-      const g = subHistory[s]?.gagnants || [];
-      for (const n of g) {
+      const g = subHistory[s]?.gagnants;
+      if (!g) continue;
+      for (let idx = 0; idx < g.length; idx++) {
+        const n = g[idx];
         if (n >= 1 && n <= 90 && subGaps[n] === -1) {
           subGaps[n] = s;
         }
@@ -413,13 +421,31 @@ export const evaluateAlgoEmpiricalProof = (
       if (subGaps[n] === -1) subGaps[n] = subT;
     }
 
+    const lastWinnersMask = new Uint8Array(91);
+    for (let idx = 0; idx < lastWinners.length; idx++) {
+      const w = lastWinners[idx];
+      if (w >= 1 && w <= 90) lastWinnersMask[w] = 1;
+    }
+
     const markovTrans = new Float32Array(91);
-    for (let s = 0; s < Math.min(subT - 1, 30); s++) {
-      const curr = subHistory[s]?.gagnants || [];
-      const prev = subHistory[s + 1]?.gagnants || [];
-      const match = prev.some(p => lastWinners.includes(p));
+    const markovLimit = Math.min(subT - 1, 30);
+    for (let s = 0; s < markovLimit; s++) {
+      const curr = subHistory[s]?.gagnants;
+      const prev = subHistory[s + 1]?.gagnants;
+      if (!curr || !prev) continue;
+      let match = false;
+      for (let idx = 0; idx < prev.length; idx++) {
+        const p = prev[idx];
+        if (p >= 1 && p <= 90 && lastWinnersMask[p]) {
+          match = true;
+          break;
+        }
+      }
       if (match) {
-        curr.forEach(n => { if (n >= 1 && n <= 90) markovTrans[n]++; });
+        for (let idx = 0; idx < curr.length; idx++) {
+          const n = curr[idx];
+          if (n >= 1 && n <= 90) markovTrans[n]++;
+        }
       }
     }
 
@@ -427,19 +453,35 @@ export const evaluateAlgoEmpiricalProof = (
     const longL = Math.min(20, subT);
     const momScores = new Float32Array(91);
     if (shortL > 0 && longL > shortL) {
+      const shortCounts = new Int32Array(91);
+      const longCounts = new Int32Array(91);
+      const seenMom = new Int32Array(91).fill(-1);
+      for (let s = 0; s < longL; s++) {
+        const g = subHistory[s]?.gagnants;
+        if (!g) continue;
+        for (let idx = 0; idx < g.length; idx++) {
+          const n = g[idx];
+          if (n >= 1 && n <= 90 && seenMom[n] !== s) {
+            seenMom[n] = s;
+            longCounts[n]++;
+            if (s < shortL) shortCounts[n]++;
+          }
+        }
+      }
+      const invShortL = 1.0 / shortL;
+      const invLongL = 1.0 / longL;
       for (let n = 1; n <= 90; n++) {
-        const sC = subHistory.slice(0, shortL).filter(d => d.gagnants?.includes(n)).length / shortL;
-        const lC = subHistory.slice(0, longL).filter(d => d.gagnants?.includes(n)).length / longL;
-        momScores[n] = sC - lC;
+        momScores[n] = shortCounts[n] * invShortL - longCounts[n] * invLongL;
       }
     }
 
     const machineScores = new Float32Array(91);
     const prevMachine = subHistory[0]?.machine || [];
     if (Array.isArray(prevMachine) && prevMachine.length > 0) {
-      prevMachine.forEach(m => {
+      for (let idx = 0; idx < prevMachine.length; idx++) {
+        const m = prevMachine[idx];
         if (m >= 1 && m <= 90) machineScores[m] += 1.0;
-      });
+      }
     }
 
     const affinityMap: Float32Array[] = Array.from({ length: 91 }, () => new Float32Array(91));
@@ -475,7 +517,8 @@ export const evaluateAlgoEmpiricalProof = (
 
     const interDrawScores = new Float32Array(91);
     if (lastWinners.length > 0) {
-      lastWinners.forEach(n => {
+      for (let idx = 0; idx < lastWinners.length; idx++) {
+        const n = lastWinners[idx];
         if (n >= 1 && n <= 90) {
           interDrawScores[n] += 1.8;
           const mir = getMirrorNumber(n);
@@ -483,20 +526,33 @@ export const evaluateAlgoEmpiricalProof = (
           const comp = getComplement90(n);
           if (comp !== n && comp >= 1 && comp <= 90) interDrawScores[comp] += 1.0;
         }
-      });
+      }
     }
 
-    const spectralEnergies: Array<{ number: number; energy: number }> = [];
+    const spectralRe = new Float64Array(91);
+    const spectralIm = new Float64Array(91);
+    const spectralLimit = Math.min(subT, 30);
+    const seenSpec = new Int32Array(91).fill(-1);
     const harmonicOmega = (2 * Math.PI) / Math.max(4, Math.floor(subT / 3));
-    for (let n = 1; n <= 90; n++) {
-      let re = 0, im = 0;
-      for (let s = 0; s < Math.min(subT, 30); s++) {
-        if (subHistory[s]?.gagnants?.includes(n)) {
-          re += Math.cos(harmonicOmega * s);
-          im += Math.sin(harmonicOmega * s);
+    for (let s = 0; s < spectralLimit; s++) {
+      const cosW = Math.cos(harmonicOmega * s);
+      const sinW = Math.sin(harmonicOmega * s);
+      const g = subHistory[s]?.gagnants;
+      if (!g) continue;
+      for (let idx = 0; idx < g.length; idx++) {
+        const n = g[idx];
+        if (n >= 1 && n <= 90 && seenSpec[n] !== s) {
+          seenSpec[n] = s;
+          spectralRe[n] += cosW;
+          spectralIm[n] += sinW;
         }
       }
-      spectralEnergies.push({ number: n, energy: Math.sqrt(re * re + im * im) });
+    }
+    const spectralEnergies: Array<{ number: number; energy: number }> = new Array(90);
+    for (let n = 1; n <= 90; n++) {
+      const re = spectralRe[n];
+      const im = spectralIm[n];
+      spectralEnergies[n - 1] = { number: n, energy: Math.sqrt(re * re + im * im) };
     }
 
     const bounds = calculateStatisticalBounds(subHistory);
@@ -1089,291 +1145,6 @@ export const computeChronologicalAlgoReinforcement = (
   });
 
   return normalizeWeights(reinforced as AlgoWeights);
-};
-
-export const applyMetaLearning = async (weights: AlgoWeights, history: DrawResult[], drawName?: string): Promise<AlgoWeights> => {
-  const dynamicWeights = { ...weights };
-  try {
-    const { getLocalForensicReports } = await import('../postPredictionAnalysisService');
-    let forensicReports = await getLocalForensicReports() || [];
-    if (drawName) {
-      const targetNorm = normalizeDrawName(drawName);
-      forensicReports = forensicReports.filter(r => normalizeDrawName(r.drawName) === targetNorm);
-    }
-    
-    // CORRECTION : Fenêtre dynamique absolue basée sur l'entropie de l'historique
-    const entropyWindow = forensicReports.length > 0 ? 
-      Math.abs(forensicReports.reduce((acc, r) => acc + (r.shannon_entropy || 0), 0) / forensicReports.length) : 1;
-    const windowSize = Math.max(5, Math.floor(Math.sqrt(forensicReports.length) * (1.0 + (entropyWindow / Math.log2(90)))));
-    const recentReports = forensicReports.slice(0, windowSize);
-    
-    if (recentReports.length > 0) {
-      // CORRECTION : Demi-vie dynamique basée sur la taille de la fenêtre
-      const dynamicHalfLife = Math.max(1, Math.floor(windowSize / 2));
-      const algosList = Object.keys(dynamicWeights) as AlgoKey[];
-      const numAlgos = algosList.length || 1;
-
-      // FILTRE DE KALMAN MULTI-DIMENSIONNEL DÉTERMINISTE
-      // État de l'estimateur de vélocité de performance/multiplicateur des poids:
-      // x: multiplicateur de poids estimé (initialisé à 1.0, neutre)
-      // P: covariance d'erreur / incertitude théorique (initialisé à 1.0)
-      const kalmanStates: Record<AlgoKey, { x: number; P: number }> = {} as any;
-      algosList.forEach(algo => {
-        kalmanStates[algo] = { x: 1.0, P: 1.0 };
-      });
-
-      // Chargement passif de l'historique de feedback humain pour RLHF (Phase 3)
-      const predictionsMap = new Map<string, any>();
-      try {
-        // Tenter de charger depuis l'index centralisé rapide pour éviter d'analyser toutes les clés IndexedDB
-        const feedbackIndexStr = await get('feedback_index_map');
-        if (feedbackIndexStr) {
-          const indexObj = typeof feedbackIndexStr === 'string' ? JSON.parse(feedbackIndexStr) : feedbackIndexStr;
-          Object.keys(indexObj).forEach(id => {
-            predictionsMap.set(id, indexObj[id]);
-          });
-        } else {
-          // Fallback sur le scan complet et création de l'index pour optimiser les appels futurs
-          const { keys: idbKeys } = await import('idb-keyval');
-          const allKeys = await idbKeys();
-          const histKeys = allKeys.filter(k => typeof k === 'string' && k.startsWith('pred_'));
-          const newIndexObj: Record<string, any> = {};
-          for (const k of histKeys) {
-            const itemStr = await get(k as string);
-            if (itemStr) {
-              try {
-                const item = typeof itemStr === 'string' ? JSON.parse(itemStr) : itemStr;
-                if (item && item.id) {
-                  predictionsMap.set(item.id, item);
-                  if (item.feedback) {
-                    newIndexObj[item.id] = { id: item.id, feedback: item.feedback };
-                  }
-                }
-              } catch (parseErr) {
-                logger.warn(
-                  { key: k, error: parseErr instanceof Error ? parseErr.message : String(parseErr) },
-                  "[WeightsManager] Erreur parsing item prediction",
-                );
-              }
-            }
-          }
-          if (Object.keys(newIndexObj).length > 0) {
-            await set('feedback_index_map', JSON.stringify(newIndexObj));
-          }
-        }
-      } catch (indexErr) {
-        logger.warn(
-          { error: indexErr instanceof Error ? indexErr.message : String(indexErr) },
-          "[WeightsManager] Erreur reconstruction index feedback",
-        );
-      }
-
-      // Simulation chronologique stricte (du plus ancien au plus récent)
-      const chronologicalReports = [...recentReports].reverse();
-
-      chronologicalReports.forEach((report, index) => {
-        if (report.isBlackSwan) return;
-
-        // Horloge inversée pour calculer le déclin temporel
-        const originalIndexInRecent = (recentReports.length - 1) - index;
-        const timeDecay = Math.pow(0.5, originalIndexInRecent / dynamicHalfLife); 
-        
-        // Incertitude intrinsèque de la mesure basée sur le Brier Score [0, 1]
-        const brierNormalized = Math.max(0, Math.min(1.0, report.brier_score || 0.5));
-        
-        // Pénalité d'incertitude liée à l'unité d'intégrité (UFI)
-        const ufiPenalty = report.unifiedIntegrityIndex !== undefined ? Math.max(0, (100 - report.unifiedIntegrityIndex) / 100) : 0;
-        
-        // Bruit de mesure de base R (Zéro Nombre Magique, déduit des algos et pénalités)
-        const baseR = Math.max(1.0 / (2.0 * numAlgos), brierNormalized + ufiPenalty * (1.0 / Math.sqrt(numAlgos)));
-        
-        // Bruit de mesure modulé par le temps d'observation: l'incertitude augmente pour les données historiques (timeDecay faible)
-        const finalR = baseR / (timeDecay + Number.EPSILON);
-
-        // Bruit de procédé/dynamique Q (stabilité temporelle et protection anti-amnésie)
-        const Q = (1.0 / (numAlgos * numAlgos)) / Math.sqrt(recentReports.length + 1);
-
-        algosList.forEach(algo => {
-          const state = kalmanStates[algo];
-
-          // 1. Prediction Step / Phase de Prédiction
-          const P_pred = state.P + Q;
-
-          // 2. Observation / Mesure (z_t) recommandée par les analyses d'erreurs
-          let z_t = 1.0;
-
-          // A. Ajustements proposés par l'autopsie d'écart
-          if (report.proposedAdjustments && report.proposedAdjustments.length > 0) {
-            const adj = report.proposedAdjustments.find(a => a.algo === algo);
-            if (adj) {
-              // Activation continue pour éviter une brisure de gradient
-              const shockFactor = 1.0 + ((1.0 / numAlgos) * (1.0 - Math.exp(-Math.abs(adj.proposedWeightChange))));
-              z_t += adj.proposedWeightChange * shockFactor;
-            }
-          }
-
-          // B. Estimations contrefactuelles (Synergies et ADN optimal)
-          if (report.counterfactuals && report.counterfactuals.length > 0) {
-            report.counterfactuals.forEach(cf => {
-              if (cf.action === 'OPTIMAL_DNA' && cf.optimalWeightsDistribution) {
-                const optW = cf.optimalWeightsDistribution[algo];
-                if (typeof optW === 'number' && weights[algo] > 0) {
-                  const multiplier = optW / weights[algo];
-                  // Intégration de la divergence d'ADN optimal dans la mesure
-                  z_t += (multiplier - 1.0) * (1.0 / 2.0);
-                }
-              } else if (cf.action === 'SYNERGY' && cf.algo) {
-                const parts = cf.algo.split('+').map(a => a.trim() as AlgoKey);
-                if (parts.includes(algo)) {
-                  z_t += (cf.rankImprovement || 0) / Math.max(1.0, recentReports.length);
-                }
-              } else if (cf.algo === algo) {
-                const modifier = (cf.action === 'BOOST' || cf.action === 'ISOLATE') ? 1.0 : -1.0;
-                z_t += modifier * ((cf.rankImprovement || 0) / Math.max(1.0, recentReports.length));
-              }
-            });
-          }
-
-          // C. Compensation de la dérive KL Divergence (Théorie de l'Information)
-          if (report.kl_divergence && report.kl_divergence > 0) {
-            const maxKL = Math.log(90.0);
-            const klImpact = 1.0 - Math.exp(-(report.kl_divergence / maxKL)); // Asymptotique vers 1.0
-            const normalizedImpact = klImpact / numAlgos;
-            if (algo === AlgoKey.FREQUENCY) z_t -= normalizedImpact;
-            if (algo === AlgoKey.GAPS) z_t += normalizedImpact;
-            if (algo === AlgoKey.AFFINITY) z_t += normalizedImpact;
-          }
-
-          // D. Compensation de l'effondrement de l'Entropie de Shannon
-          if (report.shannon_entropy && report.shannon_entropy > 0 && algo === AlgoKey.MARKOV) {
-            const maxEntropy = Math.log2(90.0);
-            const entropyImpact = 1.0 - Math.exp(-(report.shannon_entropy / maxEntropy)); // Asymptotique vers 1.0
-            z_t += entropyImpact / numAlgos;
-          }
-
-          // E. Alignement RLHF (Reinforcement Learning from Human Feedback) - Phase 3
-          if (report.predictionId) {
-            const pred = predictionsMap.get(report.predictionId);
-            if (pred && pred.feedback && pred.feedback.userRating) {
-              const rating = pred.feedback.userRating;
-              const adj = report.proposedAdjustments?.find(a => a.algo === algo);
-              const changeMagnitude = adj ? Math.abs(adj.proposedWeightChange) : (1.0 / numAlgos);
-              
-              if (rating === "Visionnaire") {
-                // Renforcement positif proportionnel à l'ajustement proposé
-                const isContrib = adj && adj.proposedWeightChange > 0;
-                z_t += changeMagnitude * (isContrib ? 1.0 : (1.0 / 2.0)); 
-              } else if (rating === "Incohérente") {
-                // Pénalisation continue (feedback négatif) 
-                const isOffender = adj && adj.proposedWeightChange < 0;
-                z_t -= changeMagnitude * (isOffender ? 1.0 : (1.0 / 2.0));
-              }
-            }
-          }
-
-          // Écrêtage physique continu pour éviter les poles singuliers / exponentielles folles
-          // Utilisation de la tangente hyperbolique pour mapper vers (0, scale) continuellement
-          const scale = Math.log(90.0);
-          z_t = scale * Math.tanh(Math.max(Number.EPSILON, z_t) / scale);
-
-          // 3. Phase de mise à jour (Correction de Kalman)
-          const rawK = P_pred / (P_pred + finalR); // Gain de Kalman brut
-          
-          // GESTION DU CATASTROPHIC FORGETTING (Régularisation de Huber / Norme L1)
-          const innovation = z_t - state.x;
-          // Utilisation de la distribution de Cauchy pour étaler la sensibilité aux valeurs aberrantes
-          // Le facteur de dispersion (gamma) est lié à l'incertitude P_pred
-          const gamma = Math.max(Number.EPSILON, P_pred);
-          const resilienceFactor = 1.0 / (1.0 + Math.pow((innovation / gamma), 2));
-          const K = rawK * resilienceFactor; // Gain de Kalman throttlé
-
-          state.x = state.x + K * innovation; // Mise à jour de l'estimation de l'état
-          state.P = (1.0 - K) * P_pred; // Mise à jour de la covariance d'erreur
-        });
-      });
-
-      // Injection des ratios Kalman stabilisés dans les poids physiques du moteur (crédibilité EB continue)
-      const proofMap = evaluateAlgoEmpiricalProof(drawName || 'default', history);
-      const minDampFloor = 1.0 / Math.sqrt(Math.max(2, numAlgos));
-      algosList.forEach(algo => {
-        const proof = proofMap[algo];
-        const cred = computeEmpiricalBayesProofCredibility(proof);
-        const z = proof
-          ? (Number.isFinite(proof.rankZScore) ? (proof.rankZScore as number) : proof.proofScore)
-          : 0;
-        let factor = kalmanStates[algo].x;
-
-        // L'amplification au-dessus de 1.0 est modulée continûment par la crédibilité Empirical-Bayes
-        if (factor > 1.0) {
-          factor = 1.0 + (factor - 1.0) * cred;
-        }
-        // Amortissement continu lorsque sous-performance sous H0 (atténué si crédibilité non nulle)
-        if (z < 0) {
-          const dampener = Math.max(minDampFloor, 1.0 / (1.0 + Math.exp(-2.0 * z)));
-          factor *= dampener + cred * (1.0 - dampener);
-        }
-
-        dynamicWeights[algo] *= factor;
-      });
-
-      return normalizeWeights(dynamicWeights);
-    }
-  } catch (e) {
-    logger.warn({ err: e }, "Erreur Meta-Learning, fallback vers les poids normalisés.");
-  }
-
-  if (history.length < 20) return normalizeWeights(dynamicWeights);
-
-  return new Promise((resolve) => {
-    try {
-      const worker = new Worker(new URL('../workers/metaLearning.worker.ts?worker', import.meta.url), { type: 'module' });
-      const timeoutMs = 15000;
-      const timer = setTimeout(() => {
-        logger.warn(`Meta-Learning Worker Timeout (${timeoutMs}ms), falling back`);
-        worker.terminate();
-        resolve(normalizeWeights(dynamicWeights));
-      }, timeoutMs);
-
-      worker.onmessage = (event) => {
-        clearTimeout(timer);
-        const { type, bestConfig, error } = event.data;
-        if (type === 'SUCCESS' && bestConfig) resolve(bestConfig);
-        else {
-          logger.warn({ err: error }, "Worker error during meta-learning fallback");
-          resolve(normalizeWeights(dynamicWeights));
-        }
-        worker.terminate();
-      };
-      worker.onerror = (e) => {
-        clearTimeout(timer);
-        logger.warn({ err: e.message }, "Worker execution error");
-        resolve(normalizeWeights(dynamicWeights));
-        worker.terminate();
-      };
-
-      const historyLite = history.map(h => ({
-        gagnants: h.gagnants,
-        machine: h.machine || [],
-        date: h.date || ""
-      }));
-
-      const packed = packHistory(historyLite);
-      const transferList: Transferable[] = [];
-      if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
-        transferList.push(packed.historyBuffer);
-      }
-      worker.postMessage({ 
-        dynamicWeights, 
-        historyBuffer: packed.historyBuffer,
-        drawCount: packed.drawCount,
-        winningCount: packed.winningCount,
-        totalCols: packed.totalCols 
-      }, transferList);
-    } catch (err) {
-      logger.warn({ err }, "Failed to spawn meta-learning worker");
-      resolve(normalizeWeights(dynamicWeights));
-    }
-  });
 };
 
 const weightsCache = new Map<string, { weights: AlgoWeights; timestamp: number }>();
@@ -2144,6 +1915,54 @@ export const applyBayesianForensicFeedback = async (
   });
 
   return optRes.appliedWeights;
+};
+
+export const getPreloadedCalibratedHyperparametersForWorker = async (
+  drawName: string
+): Promise<Partial<CalibratedHyperparameters>> => {
+  const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName) || drawName;
+  const cachedMeta = modelConfigMetaCache.get(canonicalDraw);
+  if (cachedMeta && Date.now() - cachedMeta.timestamp < CACHE_TTL_MS && cachedMeta.hyperparameters) {
+    return { ...cachedMeta.hyperparameters };
+  }
+
+  const localStored = await readLocalStoredWeightsConfig(canonicalDraw, drawName);
+  if (!isSupabaseConfigured() || typeof navigator === 'undefined' || !navigator.onLine) {
+    return { ...(localStored?.hyperparameters || {}) };
+  }
+
+  try {
+    const remote = await fetchRemoteModelWeightsConfig(canonicalDraw, drawName);
+    if (remote) {
+      const mergedHyper = mergeHyperparameters(localStored?.hyperparameters, remote.hyperparameters);
+      modelConfigMetaCache.set(canonicalDraw, {
+        weightVersion: remote.weightVersion ?? localStored?.weightVersion,
+        modelVersion: remote.modelVersion ?? localStored?.modelVersion,
+        hyperparameters: mergedHyper || {},
+        updatedAt: remote.updatedAt ? remote.updatedAt.toISOString() : localStored?.updatedAt,
+        timestamp: Date.now(),
+      });
+      return { ...(mergedHyper || {}) };
+    }
+  } catch { /* Silenced */ }
+
+  return { ...(localStored?.hyperparameters || {}) };
+};
+
+export const seedCalibratedHyperparametersForWorker = (
+  drawName: string,
+  hyperparameters?: Partial<CalibratedHyperparameters> | null
+): void => {
+  if (!hyperparameters) return;
+  const canonicalDraw = resolveCanonicalWeightsDrawKey(drawName) || drawName;
+  const existing = modelConfigMetaCache.get(canonicalDraw);
+  modelConfigMetaCache.set(canonicalDraw, {
+    weightVersion: existing?.weightVersion,
+    modelVersion: existing?.modelVersion,
+    hyperparameters: { ...hyperparameters },
+    updatedAt: existing?.updatedAt,
+    timestamp: Date.now(),
+  });
 };
 
 export const getCalibratedHyperparameters = async (

@@ -26,7 +26,17 @@ export async function initializeLotoEngineWasm(): Promise<boolean> {
       const wasm = await import('../../../crates/loto-engine/pkg/loto_engine.js').catch(() => null);
 
       if (wasm && typeof wasm.default === 'function') {
-        if (typeof window !== 'undefined') {
+        const hasWorkerScope =
+          typeof (globalThis as { WorkerGlobalScope?: unknown }).WorkerGlobalScope !== 'undefined';
+        const isNodeRuntime =
+          typeof process !== 'undefined' &&
+          Boolean((process as { versions?: { node?: string } }).versions?.node) &&
+          !hasWorkerScope;
+        const isBrowserOrWorker =
+          !isNodeRuntime &&
+          (typeof window !== 'undefined' || typeof self !== 'undefined' || hasWorkerScope);
+
+        if (isBrowserOrWorker) {
           try {
             await wasm.default('/loto_engine_bg.wasm');
           } catch {

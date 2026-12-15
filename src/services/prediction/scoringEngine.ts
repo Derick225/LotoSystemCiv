@@ -595,7 +595,9 @@ export const calculateScores = (
   // Matrice de profil cyclique (Attracteur Périodique vs Dispersion Stochastique)
   const cyclicProfile = calculateCyclicPhaseProfileMatrix(
     history,
-    context.advancedMetrics?.topologicalLyapunov as Record<number, number>
+    context.advancedMetrics?.topologicalLyapunov as Record<number, number>,
+    context.advancedMetrics?.empiricalProofMap,
+    context.drawName
   );
 
   // Étape 4 : Z-Score Robuste, Sigmoïde Logistique & Résonance Micro-ADN

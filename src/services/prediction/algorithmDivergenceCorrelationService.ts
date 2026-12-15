@@ -1,7 +1,7 @@
 import { AlgoKey } from "../../shared/prediction.types";
 import { DrawResult, AlgoWeights, ForensicReport } from "../../types";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
-import { LABELS_MAP, ALGO_CATEGORIES } from "../../hooks/useAlgorithmSync";
+import { CANONICAL_GENE_LABELS as LABELS_MAP, CANONICAL_GENE_CATEGORIES as ALGO_CATEGORIES } from "../../shared/geneRegistry";
 import { runSystematicDnaAudit } from "./dnaAuditService";
 import {
   evaluateAlgoEmpiricalProof,

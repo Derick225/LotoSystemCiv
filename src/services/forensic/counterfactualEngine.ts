@@ -6,7 +6,7 @@ import type {
   DrawResult,
 } from "../../types";
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
-import { normalizeWeights } from "../prediction/predictionFacade";
+import { normalizeWeights } from "../prediction/weightsManager";
 import { isSyntheticBreakdownKey } from "../prediction/snapshotFreezeService";
 
 // ============================================================================

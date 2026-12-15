@@ -167,35 +167,54 @@ export const affinityPlugin: AlgorithmPlugin = {
 
       const thetaGumbel = 1.0 + Math.log(1.0 + avgExcess);
       const thetaClayton = Math.max(0.1, Math.log(1.0 + avgDeficit));
+      const invThetaGumbel = 1.0 / thetaGumbel;
+      const negInvThetaClayton = -1.0 / thetaClayton;
+      const invDrawsSpecial = 1.0 / totalDrawsWithSpecial;
+
+      const pMainArr = new Float64Array(mainMax + 1);
+      const logUPow = new Float64Array(mainMax + 1);
+      const uNegTheta = new Float64Array(mainMax + 1);
+      for (let i = 1; i <= mainMax; i++) {
+        pMainArr[i] = countMain[i] * invDrawsSpecial;
+        logUPow[i] = Math.pow(-Math.log(u[i]), thetaGumbel);
+        uNegTheta[i] = Math.pow(u[i], -thetaClayton);
+      }
+
+      const pSpecArr = new Float64Array(specialMax + 1);
+      const logVPow = new Float64Array(specialMax + 1);
+      const vNegTheta = new Float64Array(specialMax + 1);
+      let totalSpecWeight = 0;
+      for (let j = 1; j <= specialMax; j++) {
+        pSpecArr[j] = countSpecial[j] * invDrawsSpecial;
+        logVPow[j] = Math.pow(-Math.log(v[j]), thetaGumbel);
+        vNegTheta[j] = Math.pow(v[j], -thetaClayton);
+        totalSpecWeight += v[j];
+      }
 
       for (let i = 1; i <= mainMax; i++) {
         let copulaSum = 0;
-        let totalWeight = 0;
-        const uVal = u[i];
+        const pI = pMainArr[i];
+        const lUP = logUPow[i];
+        const uNT = uNegTheta[i];
+        const jointRow = jointCount[i];
 
         for (let j = 1; j <= specialMax; j++) {
           const vVal = v[j];
-          const pI = countMain[i] / totalDrawsWithSpecial;
-          const pJ = countSpecial[j] / totalDrawsWithSpecial;
-          const pJoint = jointCount[i][j] / totalDrawsWithSpecial;
+          const pJ = pSpecArr[j];
+          const pJoint = jointRow[j] * invDrawsSpecial;
 
           let cValue = 0;
           if (pJoint > pI * pJ) {
-            // Gumbel copula (positive tail dependency)
-            const logU = -Math.log(uVal);
-            const logV = -Math.log(vVal);
-            cValue = Math.exp(-Math.pow(Math.pow(logU, thetaGumbel) + Math.pow(logV, thetaGumbel), 1.0 / thetaGumbel));
+            cValue = Math.exp(-Math.pow(lUP + logVPow[j], invThetaGumbel));
           } else {
-            // Clayton copula (negative tail dependency)
-            cValue = Math.pow(Math.max(1e-15, Math.pow(uVal, -thetaClayton) + Math.pow(vVal, -thetaClayton) - 1.0), -1.0 / thetaClayton);
+            const inner = uNT + vNegTheta[j] - 1.0;
+            cValue = Math.pow(inner > 1e-15 ? inner : 1e-15, negInvThetaClayton);
           }
 
-          // Pondération de la copule par l'importance de la boule spéciale
           copulaSum += cValue * vVal;
-          totalWeight += vVal;
         }
 
-        const specialCopulaVal = totalWeight > 0 ? copulaSum / totalWeight : 0;
+        const specialCopulaVal = totalSpecWeight > 0 ? copulaSum / totalSpecWeight : 0;
         // Fusion synergique continue : 60% intra-gagnants + 40% copule spéciale/machine
         rawCopulaScores[i] = 0.60 * intraWinnerScores[i] + 0.40 * specialCopulaVal;
       }
