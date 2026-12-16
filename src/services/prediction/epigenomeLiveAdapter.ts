@@ -5,7 +5,7 @@ import {
   ForensicReport,
 } from '../../types';
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
-import { drawHasMachineNumbers, getDrawNetworkId, normalizeDrawName } from '../../constants';
+import { drawHasMachineNumbers, normalizeDrawName } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { getDefaultWeights, normalizeWeights } from './weightsManager';
 import { getModelDnaHistory, type ModelDnaRecord } from './modelDnaKnowledgeBase';
@@ -175,11 +175,10 @@ export async function resolveLiveEpigenomeGuidance(params: {
     return null;
   }
 
-  const networkId = getDrawNetworkId(drawName) ?? 'isolated';
   const normDraw = normalizeDrawName(drawName);
   const reportSig = preloadedForensicReports ? preloadedForensicReports.length : 'auto';
   const lineageSig = preloadedDnaLineage ? preloadedDnaLineage.length : 'auto';
-  const keyParams = `${networkId}_${normDraw}_${pureHistory.length}_${hashHistoryContent(pureHistory)}_w_${hashWeightsCompact(baseWeights)}_r_${reportSig}_l_${lineageSig}`;
+  const keyParams = `${normDraw}_${pureHistory.length}_${hashHistoryContent(pureHistory)}_w_${hashWeightsCompact(baseWeights)}_r_${reportSig}_l_${lineageSig}`;
   const cacheKey = globalCache.generateKey('epigenome_live', drawName, keyParams);
 
   return globalCache.getOrCompute(

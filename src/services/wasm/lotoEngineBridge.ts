@@ -4,7 +4,6 @@
  * Façade modulaire unifiée réexportant l'ensemble des bridges spécialisés :
  * - Runtime & télémétrie ABI (`wasmRuntime`)
  * - Noyaux spectraux, stochastiques & co-occurrences (`spectralStochasticBridge`)
- * - Physique inter-tirages, réseau & dyades bivariées (`interDrawPhysicsBridge`)
  * - ACO, régimes hybrides & comptages (`optimizationRegimeBridge`)
  * - InMemoryDrawStore & timelines (`inMemoryStoreBridge`)
  * - Inférence native & portefeuille diversifié (`nativeInferenceBridge`)
@@ -26,7 +25,6 @@ export {
 } from './wasmRuntime';
 
 export * from './spectralStochasticBridge';
-export * from './interDrawPhysicsBridge';
 export * from './optimizationRegimeBridge';
 export {
   type StoreTelemetry,

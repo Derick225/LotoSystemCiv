@@ -4,7 +4,6 @@ import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import {
   drawHasMachineNumbers,
   isDrawWithoutMachine,
-  type InterDrawFamilyId,
 } from "../../constants";
 import { getComplement90, getMirrorNumber } from "../../config/networks";
 import { runOrchestrationPipeline } from "../orchestrationService";
@@ -22,7 +21,6 @@ import {
   DEFAULT_INERTIA_CALIBRATION,
   type InertiaCalibrationModifiers,
 } from "../prediction/systemInertiaEngine";
-import { calculateInterDrawVector } from "../interDrawService";
 import { extractDrawNumbers, extractFeatures } from "../prediction/featureExtractor";
 import { calculateScores } from "../prediction/scoringEngine";
 import { calculateStatisticalBounds } from "../mathService";
@@ -1610,7 +1608,7 @@ export const buildOracleNumberChannelMatrix = (
 };
 
 // ============================================================================
-// 8. IA NEURO-VECTOR, INERTIE, INTER-TIRAGES, GRAPHE NEURONAL & SIGNAUX OOS
+// 8. IA NEURO-VECTOR, INERTIE, GRAPHE NEURONAL & SIGNAUX OOS
 // ============================================================================
 
 export type SignalOosDomain =
@@ -1619,7 +1617,6 @@ export type SignalOosDomain =
   | "spectral"
   | "fractal"
   | "spatial"
-  | "interdraw"
   | "neural_graph";
 
 export interface DomainWalkForwardOosComparison {
@@ -1632,7 +1629,7 @@ export interface DomainWalkForwardOosComparison {
 }
 
 const SIGNAL_DOMAIN_KEYS: Record<
-  Exclude<SignalOosDomain, "interdraw" | "neural_graph">,
+  Exclude<SignalOosDomain, "neural_graph">,
   readonly AlgoKey[]
 > = {
   patterns: [
@@ -1970,161 +1967,6 @@ export const evaluateInertiaCyberneticWalkForwardOos = async (params: {
   };
 };
 
-export const evaluateInterDrawWalkForwardOos = async (params: {
-  drawName: string;
-  history: DrawResult[];
-  familyId?: InterDrawFamilyId;
-  weights?: AlgoWeights;
-  depth?: number;
-}): Promise<DomainWalkForwardOosComparison> => {
-  const clean = purifyHistoryForDraw(params.drawName, params.history);
-  const empty = aggregateOosBenchmarkMetrics([]);
-  const hasMachine = drawHasMachineNumbers(params.drawName, clean);
-  const effectiveWeights = buildDomainFocusedWeights(
-    params.weights || DEFAULT_ALGO_WEIGHTS,
-    [AlgoKey.INTER_DRAW_RESONANCE, AlgoKey.MARKOV, AlgoKey.NETWORK_CORRELATION],
-    hasMachine
-  );
-
-  if (clean.length < 10) {
-    return {
-      activeMetrics: empty,
-      uniformPriorMetrics: empty,
-      epigenomeMetrics: null,
-      effectiveWeights,
-      hitLiftDeltaVsPrior: 0,
-      brierSkillDeltaVsPriorPct: 0,
-    };
-  }
-
-  const uniformWeights = normalizeWeights(
-    hasMachine ? { ...DEFAULT_ALGO_WEIGHTS } : { ...DEFAULT_ALGO_WEIGHTS, [AlgoKey.MACHINE_TRANSFER]: 0 }
-  );
-  const evalDepth = Math.max(1, Math.min(params.depth ?? 20, clean.length - 6));
-
-  const activeSteps: OosStepObservation[] = [];
-  const uniformSteps: OosStepObservation[] = [];
-
-  for (let j = evalDepth; j >= 1; j--) {
-    const targetDraw = clean[j - 1];
-    const pastHistory = clean.slice(j);
-    if (!targetDraw || pastHistory.length < 5) continue;
-
-    const { hurstStep, entropyStep } = measureHistoryRegimeStep(pastHistory);
-    const actual = targetDraw.gagnants;
-
-    const vec = calculateInterDrawVector(
-      pastHistory,
-      params.drawName,
-      undefined,
-      params.familyId
-    );
-    const rawScores: Record<number, number> = {};
-    const lastWinners = new Set(pastHistory[0]?.gagnants || []);
-    // Combinaison continue du vecteur inter-tirages et des transitions Markov causales intra-tirage
-    const transScore = new Float64Array(91);
-    for (let t = 0; t < pastHistory.length - 1; t++) {
-      const nextW = pastHistory[t].gagnants;
-      const prevW = pastHistory[t + 1].gagnants;
-      let match = 0;
-      for (const pw of prevW) {
-        if (lastWinners.has(pw)) match++;
-      }
-      if (match > 0) {
-        const weight = match / Math.max(1, prevW.length);
-        for (const nw of nextW) {
-          if (nw >= 1 && nw <= 90) transScore[nw] += weight;
-        }
-      }
-    }
-
-    for (let n = 1; n <= 90; n++) {
-      const interVal = Number.isFinite(vec[n]) ? vec[n] : NULL_BALL_PROB;
-      rawScores[n] = interVal * 100 + transScore[n];
-    }
-
-    const ranked = Array.from({ length: 90 }, (_, idx) => ({
-      num: idx + 1,
-      score: rawScores[idx + 1],
-    })).sort((a, b) => b.score - a.score || a.num - b.num);
-
-    const predicted = ranked
-      .slice(0, 5)
-      .map((s) => s.num)
-      .sort((a, b) => a - b);
-    const hits = predicted.filter((n) => actual.includes(n));
-    const probs = scoresRecordToCalibratedProbabilities(rawScores);
-    const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
-
-    activeSteps.push({
-      stepIndex: activeSteps.length + 1,
-      drawDate: targetDraw.date,
-      predicted,
-      actual,
-      hits,
-      hitCount: hits.length,
-      brierStep,
-      nullBrierStep,
-      topologicalLoss: computeMeanCircularTopologicalLoss(predicted, actual),
-      hurstStep,
-      entropyStep,
-    });
-
-    const features = await extractFeatures(params.drawName, pastHistory, pastHistory.length);
-    const statisticalBounds = calculateStatisticalBounds(pastHistory);
-    const frequencies: Record<number, number> = {};
-    for (const d of pastHistory) {
-      for (const n of d.gagnants) frequencies[n] = (frequencies[n] || 0) + 1;
-    }
-    const uniformScored = calculateScores(
-      features,
-      uniformWeights,
-      { statisticalBounds, frequencies } as any,
-      pastHistory,
-      0.9,
-      params.drawName
-    );
-    const uRaw: Record<number, number> = {};
-    for (const item of uniformScored) uRaw[item.num] = item.score;
-    const uPred = uniformScored
-      .slice(0, 5)
-      .map((s) => s.num)
-      .sort((a, b) => a - b);
-    const uHits = uPred.filter((n) => actual.includes(n));
-    const uProbs = scoresRecordToCalibratedProbabilities(uRaw);
-    const uBrier = computeOosStepBrier(uProbs, actual);
-
-    uniformSteps.push({
-      stepIndex: uniformSteps.length + 1,
-      drawDate: targetDraw.date,
-      predicted: uPred,
-      actual,
-      hits: uHits,
-      hitCount: uHits.length,
-      brierStep: uBrier.brierStep,
-      nullBrierStep: uBrier.nullBrierStep,
-      topologicalLoss: computeMeanCircularTopologicalLoss(uPred, actual),
-      hurstStep,
-      entropyStep,
-    });
-  }
-
-  const activeMetrics = aggregateOosBenchmarkMetrics(activeSteps);
-  const uniformPriorMetrics = aggregateOosBenchmarkMetrics(uniformSteps);
-  return {
-    activeMetrics,
-    uniformPriorMetrics,
-    epigenomeMetrics: null,
-    effectiveWeights,
-    hitLiftDeltaVsPrior: parseFloat(
-      (activeMetrics.hitLift - uniformPriorMetrics.hitLift).toFixed(4)
-    ),
-    brierSkillDeltaVsPriorPct: parseFloat(
-      (activeMetrics.brierSkillPct - uniformPriorMetrics.brierSkillPct).toFixed(2)
-    ),
-  };
-};
-
 export const evaluateNeuralGraphWalkForwardOos = async (params: {
   drawName: string;
   history: DrawResult[];
@@ -2283,7 +2125,7 @@ export const evaluateNeuralGraphWalkForwardOos = async (params: {
 };
 
 export const evaluateSignalDomainWalkForwardOos = async (params: {
-  domain: Exclude<SignalOosDomain, "interdraw" | "neural_graph">;
+  domain: Exclude<SignalOosDomain, "neural_graph">;
   drawName: string;
   history: DrawResult[];
   weights?: AlgoWeights;

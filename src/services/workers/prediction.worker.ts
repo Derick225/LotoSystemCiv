@@ -10,7 +10,6 @@ import { initializeLotoEngineWasm } from "../wasm/lotoEngineBridge";
 import { unpackHistory } from "./zeroCopy";
 import { seedTunedHyperparametersCache } from "../prediction/hyperParameterTuner";
 import { seedCalibratedHyperparametersForWorker } from "../prediction/weightsManager";
-import { globalCache, CACHE_TTL } from "../cache/CacheService";
 
 self.onmessage = async (e: MessageEvent) => {
   const {
@@ -36,7 +35,6 @@ self.onmessage = async (e: MessageEvent) => {
     useSpatioTemporalHawkes,
     preloadedForensicReports,
     preloadedDnaLineage,
-    networkHistories,
     preloadedTunedHyperparams,
     preloadedCalibratedHyperparams,
     userOptions,
@@ -58,18 +56,6 @@ self.onmessage = async (e: MessageEvent) => {
     if (drawName) {
       seedTunedHyperparametersCache(drawName, preloadedTunedHyperparams);
       seedCalibratedHyperparametersForWorker(drawName, preloadedCalibratedHyperparams);
-    }
-    if (networkHistories && typeof networkHistories === 'object') {
-      for (const [sibName, sibHist] of Object.entries(networkHistories)) {
-        if (Array.isArray(sibHist) && sibHist.length > 0) {
-          globalCache.seedMemoryCache(
-            globalCache.generateKey('history', sibName),
-            sibHist,
-            CACHE_TTL.MEDIUM,
-            sibName
-          );
-        }
-      }
     }
 
     if (type === 'platinum_walk_forward') {
@@ -138,8 +124,7 @@ self.onmessage = async (e: MessageEvent) => {
         },
         preloadedForensicReports,
         predictionStrategy,
-        preloadedDnaLineage,
-        networkHistories
+        preloadedDnaLineage
       );
       self.postMessage({ taskId, success: true, result });
     }

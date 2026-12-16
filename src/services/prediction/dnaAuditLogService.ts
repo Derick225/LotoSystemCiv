@@ -194,7 +194,6 @@ const RESONANT_HARMONIC_KEYS = new Set<string>([
 
 const MARKOV_TRANSITION_KEYS = new Set<string>([
   AlgoKey.MARKOV,
-  AlgoKey.INTER_DRAW_RESONANCE,
   AlgoKey.MACHINE_TRANSFER,
   AlgoKey.GAP_BAND_SEQUENCE,
 ]);

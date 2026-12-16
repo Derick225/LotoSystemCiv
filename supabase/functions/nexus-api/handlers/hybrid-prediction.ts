@@ -85,7 +85,7 @@ ${JSON.stringify(
   2
 )}
 
-Liste EXHAUSTIVE des 25 canaux ACTIFS de l'ensemble pour lesquels vous devez attribuer des poids relatifs continus (de 0.0 à 10.0). Cette liste est la source de vérité du moteur : vous devez fournir un poids pour CHACUN, sans en omettre ni en inventer :
+Liste EXHAUSTIVE des 24 canaux ACTIFS de l'ensemble pour lesquels vous devez attribuer des poids relatifs continus (de 0.0 à 10.0). Cette liste est la source de vérité du moteur : vous devez fournir un poids pour CHACUN, sans en omettre ni en inventer :
 1. frequency (analyse classique de fréquence de sortie)
 2. gap (analyse d'écarts de sortie)
 3. spectral (transformation de Fourier spectrale DFT)
@@ -109,8 +109,7 @@ Liste EXHAUSTIVE des 25 canaux ACTIFS de l'ensemble pour lesquels vous devez att
 21. isolation_anomaly (fusion à variance inverse des scores d'anomalie et d'écart)
 22. gap_band_sequence (chaînes de Markov sur les tranches d'écarts)
 23. machine_transfer (carry-over cinématique du plateau Machine vers les Gagnants ; forcé à 0 sur les tirages sans machine)
-24. inter_draw_resonance (flux inter-tirages à réseaux étanches hebdomadaire/quotidien)
-25. jaccard (similitude de Jaccard ensembliste des tirages précédents)
+24. jaccard (similitude de Jaccard ensembliste des tirages précédents)
 
 DIRECTIVES DE QUANTIFICATION ET DE NARRATION (NON NÉGOCIABLES) :
 1. RIGUEUR DES MÉTRIQUES : Le champ 'rationale' et 'strategicAdvice' doivent s'appuyer UNIQUEMENT et EXCLUSIVEMENT sur les indicateurs chiffrés locaux fournis ci-dessus (Exposant de Hurst, Entropie de Shannon). Il vous est STRICTEMENT INTERDIT d'inventer, d'estimer ou d'halluciner d'autres métriques spéculatives non calculées par notre moteur.

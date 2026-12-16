@@ -298,7 +298,7 @@ export const BallMicroDnaInspector: React.FC<BallMicroDnaInspectorProps> = ({
               ? 'Audit pré-tirage vérifié :'
               : 'Reconstitution causale anté-tirage :'}
           </span>{' '}
-          Les activations des 25 canaux sont extraites strictement à partir de
+          Les activations des 24 canaux sont extraites strictement à partir de
           l’historique antérieur au {drawDateFormatted} par réponse log-Bayésienne
           continue, sans aucune donnée postérieure ni variable aléatoire.
         </div>

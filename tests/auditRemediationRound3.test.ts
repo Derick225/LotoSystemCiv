@@ -211,7 +211,6 @@ describe('Audit Remediation Round 3 — Invariance Contrefactuelle, Fallback WAS
 
         expect(Array.from(resWithPeer)).toEqual(Array.from(resWithoutPeer));
         expect(analysisWithPeer.topNumbers).toEqual(analysisWithoutPeer.topNumbers);
-        expect(analysisWithPeer.interDrawInfo).toBeUndefined();
       } finally {
         globalCache.delete(predKey);
       }
@@ -234,13 +233,12 @@ describe('Audit Remediation Round 3 — Invariance Contrefactuelle, Fallback WAS
       }
     });
 
-    it('calculateFusion purifie strictement rawHistory et ignore le cache réseau lorsque INTER_DRAW_RESONANCE=0', () => {
+    it('calculateFusion purifie strictement rawHistory et ignore le cache des autres tirages', () => {
       const natHistory = makeDeterministicHistory('NATIONAL', 30);
       const fridayHistory = makeDeterministicHistory('FRIDAY BONANZA', 30);
       const predKey = globalCache.generateKey('history', 'Friday Bonanza');
       const weightsNoInterDraw: AlgoWeights = {
         ...DEFAULT_ALGO_WEIGHTS,
-        [AlgoKey.INTER_DRAW_RESONANCE]: 0,
       };
       const spectral = Array.from({ length: 90 }, (_, idx) => ({
         number: idx + 1,

@@ -41,9 +41,7 @@ import {
 } from "../shared/prediction.types";
 import {
   drawHasMachineNumbers,
-  getDrawNetworkId,
   normalizeDrawName,
-  type InterDrawNetworkId,
 } from "../constants";
 import type {
   AlgoWeights,
@@ -83,7 +81,6 @@ export interface DnaGeneChecksumSnapshot {
 
 export interface DnaGeneBaselineSignature {
   drawName: string;
-  networkId: InterDrawNetworkId | null;
   deterministicSeed: number;
   historyContentHash: string;
   historyLength: number;
@@ -101,7 +98,6 @@ export interface DnaGeneIntegrityReport {
   valid: boolean;
   status: DnaGeneIntegrityStatus;
   drawName: string;
-  networkId: InterDrawNetworkId | null;
   deterministicSeed: number;
   inputBaselineChecksum: string;
   genesChecksum: string;
@@ -187,7 +183,6 @@ export const computePredictionDnaGeneChecksum = (
   prediction: Prediction,
 ): DnaGeneChecksumSnapshot => {
   const normDraw = normalizeDrawName(prediction.drawName || "");
-  const networkId = getDrawNetworkId(prediction.drawName || "") || "isolated";
   const strategy = prediction.predictionStrategy ?? "optimal_selection";
   const pipeline = prediction.pipeline ?? "full";
 
@@ -210,7 +205,6 @@ export const computePredictionDnaGeneChecksum = (
 
   const genesPayload = [
     `draw=${normDraw}`,
-    `net=${networkId}`,
     `strat=${strategy}`,
     `pipe=${pipeline}`,
     `weights=${channelWeightsStr}`,
@@ -297,7 +291,6 @@ export const buildPredictionBaselineSignature = ({
   sourceModule?: PredictionSourceModule;
 }): DnaGeneBaselineSignature => {
   const purifiedHistory = purifyHistoryForDraw(drawName, history || []);
-  const networkId = getDrawNetworkId(drawName);
   const deterministicSeed = deriveSeedFromHistory(purifiedHistory);
   const historyContentHash = hashHistoryContent(purifiedHistory);
 
@@ -313,7 +306,6 @@ export const buildPredictionBaselineSignature = ({
 
   const baselineParts = [
     `draw=${normalizeDrawName(drawName)}`,
-    `net=${networkId || "isolated"}`,
     `seed=${deterministicSeed}`,
     `hist=${historyContentHash}:${purifiedHistory.length}`,
     `wf=${weightsFingerprint}`,
@@ -333,7 +325,6 @@ export const buildPredictionBaselineSignature = ({
 
   return {
     drawName,
-    networkId,
     deterministicSeed,
     historyContentHash,
     historyLength: purifiedHistory.length,
@@ -661,7 +652,6 @@ export const verifyPredictionDnaGeneIntegrity = async (
     valid: discrepancies.length === 0,
     status,
     drawName,
-    networkId: baseline.networkId,
     deterministicSeed: baseline.deterministicSeed,
     inputBaselineChecksum: baseline.inputBaselineChecksum,
     genesChecksum: actualChecksum.genesChecksum,

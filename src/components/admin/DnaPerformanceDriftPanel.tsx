@@ -18,11 +18,7 @@ import {
   type LiveEpigenomeGuidance,
 } from "../../services/prediction/epigenomeLiveAdapter";
 import { buildAllChannelGovernanceRows } from "../tabs/strategicSynthesisHelpers";
-import {
-  drawHasMachineNumbers,
-  getDrawNetworkId,
-  INTER_DRAW_NETWORKS,
-} from "../../constants";
+import { drawHasMachineNumbers } from "../../constants";
 import type { DnaGeneProofStatus } from "../../services/prediction/dnaGeneSequenceService";
 import { AlgoKey } from "../../shared/prediction.types";
 import { NumberBall } from "../NumberBall";
@@ -107,13 +103,6 @@ export const DnaPerformanceDriftPanel: React.FC<
     () => drawHasMachineNumbers(drawName, cleanHistory),
     [drawName, cleanHistory]
   );
-
-  const networkId = useMemo(() => getDrawNetworkId(drawName), [drawName]);
-  const networkLabel = useMemo(() => {
-    if (!networkId) return "Isolé";
-    const count = INTER_DRAW_NETWORKS[networkId].drawNames.length;
-    return `${networkId === "hebdomadaire" ? "Hebdomadaire" : "Quotidien"} (${count})`;
-  }, [networkId]);
 
   const runDriftEvaluation = useCallback(async () => {
     setLoading(true);
@@ -358,8 +347,6 @@ export const DnaPerformanceDriftPanel: React.FC<
             </span>
             <span aria-hidden="true">·</span>
             <span className="text-slate-200">{drawName}</span>
-            <span aria-hidden="true">·</span>
-            <span>Réseau {networkLabel}</span>
             {liveGuidance && (
               <>
                 <span aria-hidden="true">·</span>
@@ -675,7 +662,7 @@ export const DnaPerformanceDriftPanel: React.FC<
                 Matrice Croisée Interactive : Statut Dérive × Preuve Statistique (WY / FDR)
               </h4>
               <p className="text-xs text-slate-400">
-                Cliquez sur une cellule pour filtrer le registre des 25 canaux sur cette intersection exacte.
+                Cliquez sur une cellule pour filtrer le registre des {governance.totalChannelsCount} canaux sur cette intersection exacte.
               </p>
             </div>
             {selectedCrossCell && (

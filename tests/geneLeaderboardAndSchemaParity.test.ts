@@ -128,7 +128,7 @@ describe('Leaderboard Génique Longitudinal, Étanchéité Réseaux & Parité Sc
     expect(summary.entries[1].dominantVerdict).toBe('NEGATIVE');
   });
 
-  it('garantit une étanchéité absolue entre le Réseau Hebdomadaire et le Réseau Quotidien', () => {
+  it('garantit une étanchéité absolue par tirage dans aggregateGeneLeaderboardFromObservations', () => {
     const observations: GeneMetricObservationRow[] = [
       {
         drawName: 'NATIONAL',
@@ -188,28 +188,26 @@ describe('Leaderboard Génique Longitudinal, Étanchéité Réseaux & Parité Sc
       },
     ];
 
-    const weeklySummary = aggregateGeneLeaderboardFromObservations(observations, {
-      drawName: 'NATIONAL',
-      scope: 'network',
-    });
-    expect(weeklySummary.networkId).toBe('hebdomadaire');
-    expect(weeklySummary.auditedDrawsCount).toBe(2); // NATIONAL + MONDAY SPECIAL uniquement
-    expect(weeklySummary.entries[0].meanRocAuc).toBeCloseTo((0.82 + 0.74) / 2, 4);
-
-    const dailySummary = aggregateGeneLeaderboardFromObservations(observations, {
-      drawName: 'ESPOIR',
-      scope: 'network',
-    });
-    expect(dailySummary.networkId).toBe('quotidien');
-    expect(dailySummary.auditedDrawsCount).toBe(2); // ESPOIR + AKWABA uniquement
-    expect(dailySummary.entries[0].meanRocAuc).toBeCloseTo((0.1 + 0.9) / 2, 4);
-
-    const singleDrawSummary = aggregateGeneLeaderboardFromObservations(observations, {
+    const nationalSummary = aggregateGeneLeaderboardFromObservations(observations, {
       drawName: 'NATIONAL',
       scope: 'draw',
     });
-    expect(singleDrawSummary.auditedDrawsCount).toBe(1);
-    expect(singleDrawSummary.entries[0].meanRocAuc).toBeCloseTo(0.82, 4);
+    expect(nationalSummary.auditedDrawsCount).toBe(1);
+    expect(nationalSummary.entries[0].meanRocAuc).toBeCloseTo(0.82, 4);
+
+    const espoirSummary = aggregateGeneLeaderboardFromObservations(observations, {
+      drawName: 'ESPOIR',
+      scope: 'draw',
+    });
+    expect(espoirSummary.auditedDrawsCount).toBe(1);
+    expect(espoirSummary.entries[0].meanRocAuc).toBeCloseTo(0.1, 4);
+
+    const akwabaSummary = aggregateGeneLeaderboardFromObservations(observations, {
+      drawName: 'AKWABA',
+      scope: 'draw',
+    });
+    expect(akwabaSummary.auditedDrawsCount).toBe(1);
+    expect(akwabaSummary.entries[0].meanRocAuc).toBeCloseTo(0.9, 4);
   });
 
   it('maintient la parité entre supabase/schema.sql, databaseSchema.ts et PredictionSnapshotSchema', () => {

@@ -2,7 +2,6 @@ import { describe, it, expect } from 'vitest';
 import {
   synthesizeDnaGeneSequenceAndWeights,
   evaluateDnaGeneSequencerWalkForward,
-  evaluateNetworkWalkForward,
   runPairedSignFlipPermutationTest,
 } from '../src/services/prediction/dnaGeneSequenceService';
 import {
@@ -363,22 +362,4 @@ describe('EpiGenome-SQ IID Null & Causal Integrity Property Tests', () => {
     expect(wfClean.permutationTest.sampleSize).toBe(wfClean.evaluatedDrawsCount);
   });
 
-  it('agrège en évaluation seule les pas OOS intra-réseau sans fuite inter-réseaux (AGENTS.md #2)', async () => {
-    const hNational = makeIidNullDraws('NATIONAL', 18, 1111);
-    const hMonday = makeIidNullDraws('MONDAY SPECIAL', 18, 2222);
-    const hEspoir = makeIidNullDraws('ESPOIR', 25, 3333); // Réseau Quotidien (exclu du hebdomadaire)
-
-    const netRes = await evaluateNetworkWalkForward({
-      networkId: 'hebdomadaire',
-      history: [...hNational, ...hMonday, ...hEspoir],
-      maxStepsPerDraw: 3,
-    });
-
-    expect(netRes.networkId).toBe('hebdomadaire');
-    expect(netRes.drawsEvaluated).toContain('National');
-    expect(netRes.drawsEvaluated).toContain('Monday Special');
-    expect(netRes.drawsEvaluated).not.toContain('Espoir');
-    expect(netRes.totalOosDrawsCount).toBe(6);
-    expect(netRes.permutationTest.sampleSize).toBe(6);
-  });
 });

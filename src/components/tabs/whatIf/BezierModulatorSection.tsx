@@ -164,7 +164,7 @@ export const BezierModulatorSection: React.FC<BezierModulatorSectionProps> = ({
           </div>
           <p className="text-xs text-slate-400 mt-1 leading-relaxed">
             Étalement continu différentiable sur la séquence complète des {ACTIVE_ALGO_COUNT}{" "}
-            algorithmes actifs, du fréquentiel classique aux réseaux topologiques et inter-tirages.
+            algorithmes actifs, du fréquentiel classique aux réseaux topologiques et spectraux.
           </p>
         </div>
 

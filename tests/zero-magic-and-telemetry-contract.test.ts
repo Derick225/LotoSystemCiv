@@ -137,7 +137,6 @@ describe("Audit Zéro Nombre Magique & Télémétrie Unifiée / Build Vercel WAS
       "src/services/wasm/gapRangePatternBridge.ts",
       "src/services/wasm/spatialTensorBridge.ts",
       "src/services/wasm/spectralStochasticBridge.ts",
-      "src/services/wasm/interDrawPhysicsBridge.ts",
       "src/services/wasm/optimizationRegimeBridge.ts",
       "src/services/wasm/inMemoryStoreBridge.ts",
       "src/services/wasm/nativeInferenceBridge.ts",

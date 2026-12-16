@@ -15,7 +15,6 @@ import {
 import {
   evaluateIaNeuroVectorWalkForwardOos,
   evaluateInertiaCyberneticWalkForwardOos,
-  evaluateInterDrawWalkForwardOos,
   evaluateNeuralGraphWalkForwardOos,
   evaluateSignalDomainWalkForwardOos,
   type SignalOosDomain,
@@ -157,23 +156,7 @@ describe("Complétion OOS · Oracle 3ème Pilier, Signaux, Topologie & Pureté C
     expect(Number.isFinite(resB.brierSkillDeltaVsPriorPct)).toBe(true);
   });
 
-  it("évalue Inter-Tirages et Graphe Neuronal d'Affinité en Walk-Forward OOS déterministe", async () => {
-    const inter1 = await evaluateInterDrawWalkForwardOos({
-      drawName: "SIKA",
-      history: sikaHistory,
-      weights: baseWeights,
-      depth: 6,
-    });
-    const inter2 = await evaluateInterDrawWalkForwardOos({
-      drawName: "SIKA",
-      history: sikaHistory,
-      weights: baseWeights,
-      depth: 6,
-    });
-    expect(inter1).toEqual(inter2);
-    expect(inter1.activeMetrics.evaluatedDraws).toBe(6);
-    expect(inter1.effectiveWeights[AlgoKey.INTER_DRAW_RESONANCE]).toBeGreaterThan(0);
-
+  it("évalue le Graphe Neuronal d'Affinité en Walk-Forward OOS déterministe", async () => {
     const graph1 = await evaluateNeuralGraphWalkForwardOos({
       drawName: "SIKA",
       history: sikaHistory,
@@ -192,7 +175,7 @@ describe("Complétion OOS · Oracle 3ème Pilier, Signaux, Topologie & Pureté C
   });
 
   it("couvre les 5 domaines Signaux & Topologie (patterns, gaps, spectral, fractal, spatial) en OOS déterministe", async () => {
-    const domains: Array<Exclude<SignalOosDomain, "interdraw" | "neural_graph">> = [
+    const domains: Array<Exclude<SignalOosDomain, "neural_graph">> = [
       "patterns",
       "gaps",
       "spectral",
@@ -296,11 +279,8 @@ describe("Complétion OOS · Oracle 3ème Pilier, Signaux, Topologie & Pureté C
       "src/components/tabs/SpatialTab.tsx",
       "src/components/tabs/PatternDiscoveryTab.tsx",
       "src/components/tabs/GapPatternTab.tsx",
-      "src/components/tabs/InterDrawRelationsTab.tsx",
       "src/components/tabs/NeuralArchitectureTab.tsx",
       "src/components/tabs/backtest/SignalOosBenchmarkPanel.tsx",
-      "src/components/interdraw/InterDrawNetworkMatrixView.tsx",
-      "src/components/interdraw/InterDrawCooccurrenceView.tsx",
     ];
 
     for (const rel of purifiedComponents) {

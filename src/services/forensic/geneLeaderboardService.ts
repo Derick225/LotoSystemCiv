@@ -1,10 +1,5 @@
 import type { ForensicReport } from '../../types';
-import {
-  getDrawNetworkId,
-  INTER_DRAW_NETWORKS,
-  normalizeDrawName,
-  type InterDrawNetworkId,
-} from '../../config/networks';
+import { normalizeDrawName } from '../../config/networks';
 import { parseDateSafely } from '../../utils/dateUtils';
 import { isSupabaseConfigured, supabase } from '../supabaseClient';
 import type { GeneWinnerComparisonMetric } from './geneAttributionAnalyzer';
@@ -19,7 +14,7 @@ import {
 } from '../prediction/snapshotFreezeService';
 import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types';
 
-export type GeneLeaderboardScope = 'draw' | 'network';
+export type GeneLeaderboardScope = 'draw';
 
 export interface GeneLeaderboardEntry {
   geneKey: string;
@@ -44,7 +39,6 @@ export interface GeneLeaderboardEntry {
 
 export interface GeneLeaderboardSummary {
   drawName: string;
-  networkId: InterDrawNetworkId | null;
   scope: GeneLeaderboardScope;
   auditedDrawsCount: number;
   verifiedSnapshotsCount: number;
@@ -92,7 +86,6 @@ const GENE_LABELS: Record<string, string> = {
   momentum: 'Momentum Récent',
   equilibrium: 'Équilibre Thermique',
   seasonal: 'Saisonnalité Horaire',
-  interdraw: 'Résonance Inter-Tirages',
   epigenome: 'Épigénome (Codons)',
   orchestration: 'Orchestration & Motifs',
   adversarial: 'Oracle Adversarial',
@@ -107,23 +100,11 @@ export const formatGeneLabel = (geneKey: string): string => {
 
 const isDrawAllowedInScope = (
   candidateDrawName: string,
-  targetDrawName: string,
-  scope: GeneLeaderboardScope,
-  networkId: InterDrawNetworkId | null
+  targetDrawName: string
 ): boolean => {
   const normCandidate = normalizeDrawName(candidateDrawName);
   if (!normCandidate) return false;
-
-  if (scope === 'draw') {
-    return normCandidate === normalizeDrawName(targetDrawName);
-  }
-
-  // Scope 'network' : étanchéité absolue entre Réseau Hebdomadaire et Réseau Quotidien
-  if (!networkId) {
-    return normCandidate === normalizeDrawName(targetDrawName);
-  }
-  const allowedDraws = INTER_DRAW_NETWORKS[networkId].drawNames;
-  return allowedDraws.some((d) => normalizeDrawName(d) === normCandidate);
+  return normCandidate === normalizeDrawName(targetDrawName);
 };
 
 const classifyVerdictFromMeanAuc = (
@@ -145,10 +126,9 @@ export const aggregateGeneLeaderboardFromObservations = (
   }
 ): GeneLeaderboardSummary => {
   const scope: GeneLeaderboardScope = options.scope ?? 'draw';
-  const networkId = getDrawNetworkId(options.drawName);
 
   const filtered = observations.filter((obs) =>
-    isDrawAllowedInScope(obs.drawName, options.drawName, scope, networkId)
+    isDrawAllowedInScope(obs.drawName, options.drawName)
   );
 
   // Déduplication déterministe par (drawName | drawDate | geneKey)
@@ -279,7 +259,6 @@ export const aggregateGeneLeaderboardFromObservations = (
 
   return {
     drawName: options.drawName,
-    networkId,
     scope,
     auditedDrawsCount: drawAuditKeys.size,
     verifiedSnapshotsCount,
@@ -339,7 +318,6 @@ export const fetchGeneLeaderboardWithCloudFallback = async (
   scope: GeneLeaderboardScope = 'draw'
 ): Promise<GeneLeaderboardSummary> => {
   const localObs = extractObservationsFromReports(localReports);
-  const networkId = getDrawNetworkId(drawName);
 
   const isOnline = typeof navigator === 'undefined' ? true : navigator.onLine;
   if (!isSupabaseConfigured() || !isOnline) {
@@ -351,19 +329,14 @@ export const fetchGeneLeaderboardWithCloudFallback = async (
   }
 
   try {
-    let query = supabase
+    const query = supabase
       .from('gene_autopsy_metrics')
       .select(
         'draw_name, draw_date, gene_key, active_weight, roc_auc, cohens_d, attribution_score, mean_winner_rank, top18_winner_hits, winner_dominance_count, verdict'
       )
+      .ilike('draw_name', drawName.trim())
       .order('draw_date', { ascending: false })
       .limit(1200);
-
-    if (scope === 'draw') {
-      query = query.ilike('draw_name', drawName.trim());
-    } else if (networkId) {
-      query = query.in('draw_name', INTER_DRAW_NETWORKS[networkId].drawNames);
-    }
 
     const { data, error } = await query;
     if (error || !Array.isArray(data) || data.length === 0) {
@@ -444,7 +417,6 @@ export interface GeneWalkForwardEntry {
 
 export interface GeneWalkForwardSummary {
   drawName: string;
-  networkId: InterDrawNetworkId | null;
   scope: GeneLeaderboardScope;
   engine: 'RUST_WASM' | 'TS_FALLBACK';
   evaluatedDrawsCount: number;
@@ -462,18 +434,17 @@ export interface GeneWalkForwardSummary {
 
 /**
  * Exécute l'évaluation Walk-Forward hors échantillon sur N matrices 90×K pré-tirage figées
- * via le noyau Rust/WASM (`computeGeneWalkForwardHpc`) avec étanchéité stricte par tirage / réseau.
+ * via le noyau Rust/WASM (`computeGeneWalkForwardHpc`) avec étanchéité stricte par tirage.
  */
 export const evaluateGeneWalkForwardHpcFromSnapshots = (
   records: GeneWalkForwardInputRecord[],
   options: { drawName: string; scope?: GeneLeaderboardScope }
 ): GeneWalkForwardSummary => {
   const scope: GeneLeaderboardScope = options.scope ?? 'draw';
-  const networkId = getDrawNetworkId(options.drawName);
 
   const scoped = records.filter(
     (rec) =>
-      isDrawAllowedInScope(rec.drawName, options.drawName, scope, networkId) &&
+      isDrawAllowedInScope(rec.drawName, options.drawName) &&
       Array.isArray(rec.frozenMatrix) &&
       rec.frozenMatrix.length === 90 &&
       Array.isArray(rec.geneKeys) &&
@@ -531,7 +502,6 @@ export const evaluateGeneWalkForwardHpcFromSnapshots = (
   if (N === 0 || K === 0) {
     return {
       drawName: options.drawName,
-      networkId,
       scope,
       engine: 'TS_FALLBACK',
       evaluatedDrawsCount: 0,
@@ -628,7 +598,6 @@ export const evaluateGeneWalkForwardHpcFromSnapshots = (
 
   return {
     drawName: options.drawName,
-    networkId,
     scope,
     engine: wf.engine,
     evaluatedDrawsCount: wf.numDraws,
@@ -647,20 +616,19 @@ export const evaluateGeneWalkForwardHpcFromSnapshots = (
 
 /**
  * Charge les instantanés pré-tirage 90×K locaux associés aux rapports audités et exécute
- * le Walk-Forward génique HPC (avec isolation stricte tirage / réseau).
+ * le Walk-Forward génique HPC (avec isolation stricte par tirage).
  */
 export const loadWalkForwardGeneSummaryForDraw = async (
   drawName: string,
   reports: ForensicReport[],
   scope: GeneLeaderboardScope = 'draw'
 ): Promise<GeneWalkForwardSummary> => {
-  const networkId = getDrawNetworkId(drawName);
   const candidateReports = reports.filter(
     (r) =>
       r.predictionId &&
       r.geneAutopsy &&
       r.geneAutopsy.winningBallsDetail?.length > 0 &&
-      isDrawAllowedInScope(r.drawName, drawName, scope, networkId)
+      isDrawAllowedInScope(r.drawName, drawName)
   );
 
   if (candidateReports.length === 0 || typeof indexedDB === 'undefined') {

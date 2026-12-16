@@ -13,7 +13,6 @@ import {
 import { refinalizePredictionSelection } from "../../services/prediction/predictionFinalize";
 import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
 import { savePredictionToHistory } from "../../services/predictionHistoryService";
-import { getDrawNetworkId, INTER_DRAW_NETWORKS } from "../../constants";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import type { ForestVote } from "../../types";
 import { NumberBall } from "../NumberBall";
@@ -70,9 +69,6 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({ drawName }) =>
     () => purifiedHistory.some((d) => Array.isArray(d.machine) && d.machine.length > 0),
     [purifiedHistory]
   );
-
-  const networkId = useMemo(() => getDrawNetworkId(drawName), [drawName]);
-  const networkMeta = networkId ? INTER_DRAW_NETWORKS[networkId] : null;
 
   const [depthPreset, setDepthPreset] = useState<DepthPreset>("auto");
   const effectiveDepth = useMemo(() => {
@@ -395,11 +391,6 @@ export const DecisionTreeTab: React.FC<DecisionTreeTabProps> = ({ drawName }) =>
               <span className="text-[11px] font-mono uppercase tracking-wider px-2 py-0.5 rounded border border-slate-700 bg-slate-900 text-slate-200">
                 {drawName}
               </span>
-              {networkMeta && (
-                <span className="text-[11px] font-mono px-2 py-0.5 rounded border border-indigo-500/30 bg-indigo-500/10 text-indigo-300">
-                  {networkMeta.shortName} ({networkMeta.drawNames.length} tirages) · Isolation stricte
-                </span>
-              )}
               {!hasMachineData && (
                 <span className="text-[11px] font-mono px-2 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-amber-300 inline-flex items-center gap-1">
                   <Lock size={11} /> Sans Machine : Machine Leak verrouillé

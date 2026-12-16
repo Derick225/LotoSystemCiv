@@ -140,10 +140,10 @@ export const CHANNELS_CATALOG: Record<AlgoKey, ChannelMeta> = {
   [AlgoKey.NETWORK_CORRELATION]: {
     key: AlgoKey.NETWORK_CORRELATION,
     label: "Corrélation Réseau",
-    layer: "Réseau Inter-Tirages",
+    layer: "Graphes & Topologie",
     family: "Graphes Complexes",
     formula: "W_{ij} = Cov(X_i, X_j) / (sigma_i sigma_j)",
-    description: "Matrice d'interconnexion continue au sein du réseau étanche canonique.",
+    description: "Matrice d'interconnexion continue au sein de l'historique isolé du tirage.",
   },
   [AlgoKey.ECHO_STATE]: {
     key: AlgoKey.ECHO_STATE,
@@ -232,14 +232,6 @@ export const CHANNELS_CATALOG: Record<AlgoKey, ChannelMeta> = {
     family: "Transfert Bivarié",
     formula: "P(Win | Machine) = T(w, m)",
     description: "Couplage empirique continu entre numéros machine et numéros gagnants (0% si absent).",
-  },
-  [AlgoKey.INTER_DRAW_RESONANCE]: {
-    key: AlgoKey.INTER_DRAW_RESONANCE,
-    label: "Résonance Harmonique Inter-Tirages",
-    layer: "Réseau Inter-Tirages",
-    family: "Symétries Canoniques",
-    formula: "Mirror(n) = 91 - n",
-    description: "Résonance harmonique miroir et complémentaire au sein du réseau étanche.",
   },
   [AlgoKey.JACCARD]: {
     key: AlgoKey.JACCARD,

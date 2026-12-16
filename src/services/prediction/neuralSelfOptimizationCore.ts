@@ -156,7 +156,6 @@ const buildSyncPluginContext = (
 ): {
   context: AlgorithmContext;
   hasMachine: boolean;
-  lag2MarkovMap: Float64Array;
 } => {
   const resolvedDrawName = drawName ?? pastHistory[0]?.drawName;
   const hasMachine = drawHasMachineNumbers(resolvedDrawName, pastHistory);
@@ -252,7 +251,6 @@ const buildSyncPluginContext = (
   const markovMachineMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
   const affinityWinnersMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
   const affinityMachineMap = Array.from({ length: DOMAIN_SIZE + 1 }, () => new Float32Array(DOMAIN_SIZE + 1));
-  const lag2MarkovMap = new Float64Array(DOMAIN_SIZE + 1);
 
   for (let i = 0; i < depth - 1; i++) {
     const { winners: currW, machine: currM } = extractDrawNumbers(recentHistory[i]);
@@ -327,19 +325,8 @@ const buildSyncPluginContext = (
     }
   }
 
-  // Lag-2 Markov / harmonique intra-historique (pour fallback INTER_DRAW_RESONANCE sans fuite cross-tirages)
-  const lag2Winners = depth > 1 ? extractDrawNumbers(recentHistory[1]).winners : lastDrawWinners;
-  if (lag2Winners.length > 0) {
-    for (const lw of lag2Winners) {
-      for (let c = 1; c <= DOMAIN_SIZE; c++) {
-        lag2MarkovMap[c] += markovTransitionMap[lw][c] / lag2Winners.length;
-      }
-    }
-  }
-
   const shadowProbabilityMap = new Float32Array(DOMAIN_SIZE + 1);
   const networkCorrelationMap = new Float32Array(DOMAIN_SIZE + 1);
-  const interDrawMap = new Float32Array(DOMAIN_SIZE + 1).fill(1.0 / DOMAIN_SIZE);
 
   for (let n = 1; n <= DOMAIN_SIZE; n++) {
     const gap = gapsMap[n];
@@ -360,7 +347,6 @@ const buildSyncPluginContext = (
     machineTransferMap,
     shadowProbabilityMap,
     networkCorrelationMap,
-    interDrawMap,
   };
 
   // Descripteurs synchrones continus d'EnhancedMetrics pour aligner spectral/fractal/temporal/bayes/spatial
@@ -551,13 +537,13 @@ const buildSyncPluginContext = (
     maxMachineTransfer: Math.max(0.001, ...Array.from(machineTransferMap)),
   };
 
-  return { context, hasMachine, lag2MarkovMap };
+  return { context, hasMachine };
 };
 
 /**
  * Extraction déterministe des vecteurs d'algorithmes alignée directement sur les
  * plugins réels enregistrés dans `algorithmRegistry` sur `pastHistory`
- * (strictement antérieur au tirage cible, zéro fuite inter-tirages / future).
+ * (strictement antérieur au tirage cible, zéro fuite future).
  * Chaque canal est normalisé dans [0, 1] ; MACHINE_TRANSFER vaut strictement 0 sans données machine.
  */
 export const computeFastHistoricalFeatures = (
@@ -565,7 +551,7 @@ export const computeFastHistoricalFeatures = (
   validKeys: AlgoKey[],
   drawName?: string
 ): Record<number, Record<AlgoKey, number>> => {
-  const { context, hasMachine, lag2MarkovMap } = buildSyncPluginContext(pastHistory, drawName);
+  const { context, hasMachine } = buildSyncPluginContext(pastHistory, drawName);
   const applicablePlugins = getAlgorithmsForContext(context);
   const pluginByKey = new Map(applicablePlugins.map((p) => [p.key, p]));
 
@@ -579,13 +565,6 @@ export const computeFastHistoricalFeatures = (
 
     if (key === AlgoKey.MACHINE_TRANSFER && !hasMachine) {
       normByKey[key] = new Float64Array(DOMAIN_SIZE + 1);
-      continue;
-    }
-
-    // INTER_DRAW_RESONANCE ne doit jamais lire des historiques futurs/externes non découpés
-    // pendant l'entraînement Walk-Forward d'un tirage unique : on utilise le signal lag-2 intra-historique.
-    if (key === AlgoKey.INTER_DRAW_RESONANCE) {
-      normByKey[key] = normalizeChannel90(lag2MarkovMap);
       continue;
     }
 

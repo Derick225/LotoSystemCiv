@@ -32,7 +32,6 @@ import {
   saveFeatureFlags,
 } from "../services/prediction/featureFlags";
 import { EmpiricalCalibration } from "../shared/prediction.types";
-import type { TransitionScope } from "../services/interDrawTransitionMatrix";
 import {
   resolveUnifiedEngineConfig,
   type UnifiedEngineInferenceConfig,
@@ -66,8 +65,6 @@ interface NexusState {
   useSpatioTemporalHawkes: boolean;
   adversarialMode: boolean;
   temporalDepth: number;
-  // Portée de la matrice de transition inter-tirages 90×90 (partagée entre onglets, persistée)
-  interDrawMatrixScope: TransitionScope;
   // Posture stratégique connectée aux paramètres d'inférence (auto = thermodynamique adaptatif)
   activeStrategicPosture: "auto" | "balance" | "safe" | "growth";
   forcedOutsiderCount: number | null;
@@ -117,7 +114,6 @@ interface NexusState {
   setUseSpatioTemporalHawkes: (use: boolean) => void;
   setAdversarialMode: (adversarial: boolean) => void;
   setTemporalDepth: (depth: number) => void;
-  setInterDrawMatrixScope: (scope: TransitionScope) => void;
   setStrategicPosture: (posture: "auto" | "balance" | "safe" | "growth") => void;
   setForcedOutsiderCount: (count: number | null) => void;
   setLastPrediction: (pred: Prediction | null) => void;
@@ -169,7 +165,6 @@ export const useNexusStore = create<NexusState>()(
       vocalContext: null,
       useCloudEngine: false,
       temporalDepth: 100,
-      interDrawMatrixScope: "NETWORK",
       activeStrategicPosture: "balance",
       forcedOutsiderCount: 1,
 
@@ -463,8 +458,6 @@ export const useNexusStore = create<NexusState>()(
         }
       },
       setTemporalDepth: (depth) => set({ temporalDepth: depth }),
-      setInterDrawMatrixScope: (scope) =>
-        set({ interDrawMatrixScope: scope === "IMMEDIATE" ? "IMMEDIATE" : "NETWORK" }),
       setStrategicPosture: (posture) => {
         const forcedOutsider =
           posture === "auto"
@@ -679,7 +672,6 @@ export const useNexusStore = create<NexusState>()(
         useCloudEngine: state.useCloudEngine,
         temporalDepth: state.temporalDepth,
         adversarialMode: state.adversarialMode,
-        interDrawMatrixScope: state.interDrawMatrixScope,
         activeStrategicPosture: state.activeStrategicPosture,
         forcedOutsiderCount: state.forcedOutsiderCount,
         lastProcessedAutonomousDrawByDraw: state.lastProcessedAutonomousDrawByDraw,
@@ -736,7 +728,6 @@ export const useNexusUseCloudEngine = () => useNexusStore((s) => s.useCloudEngin
 export const useNexusUseSpatioTemporalHawkes = () => useNexusStore((s) => s.useSpatioTemporalHawkes);
 export const useNexusAdversarialMode = () => useNexusStore((s) => s.adversarialMode);
 export const useNexusTemporalDepth = () => useNexusStore((s) => s.temporalDepth);
-export const useNexusInterDrawMatrixScope = () => useNexusStore((s) => s.interDrawMatrixScope);
 export const useNexusStrategicPosture = () => useNexusStore((s) => s.activeStrategicPosture);
 export const useNexusForcedOutsiderCount = () => useNexusStore((s) => s.forcedOutsiderCount);
 
@@ -781,7 +772,6 @@ export const useNexusActions = () =>
     setUseSpatioTemporalHawkes: s.setUseSpatioTemporalHawkes,
     setAdversarialMode: s.setAdversarialMode,
     setTemporalDepth: s.setTemporalDepth,
-    setInterDrawMatrixScope: s.setInterDrawMatrixScope,
     setStrategicPosture: s.setStrategicPosture,
     setForcedOutsiderCount: s.setForcedOutsiderCount,
     setLastPrediction: s.setLastPrediction,

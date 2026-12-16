@@ -4,7 +4,7 @@ import { CANONICAL_GENE_LABELS } from '../../shared/geneRegistry';
 import { supabase, isSupabaseConfigured } from '../supabaseClient';
 import { get, set } from 'idb-keyval';
 import { logger } from '../../utils/logger';
-import { drawHasMachineNumbers, computeMachineCoverage, getMirrorNumber, getComplement90, getDrawNetworkId, getDrawFullTimestamp, normalizeDrawName, resolveCanonicalOfficialDrawName } from '../../constants';
+import { drawHasMachineNumbers, computeMachineCoverage, getDrawFullTimestamp, normalizeDrawName, resolveCanonicalOfficialDrawName } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { algorithmRegistry, type AlgorithmContext } from './algorithmRegistry';
 import { calculateStatisticalBounds } from '../mathService';
@@ -345,9 +345,8 @@ export const evaluateAlgoEmpiricalProof = (
     return result;
   }
 
-  const networkId = getDrawNetworkId(drawName) || 'isolated';
   const normDraw = normalizeDrawName(drawName) || 'default';
-  const cacheKey = `${networkId}_${normDraw}_${sample.length}_${sample[0]?.date || 'nodate'}_${sample[0]?.gagnants?.join('-') || 'none'}_${sample[sample.length - 1]?.date || 'nodate'}_${sample[sample.length - 1]?.gagnants?.join('-') || 'none'}`;
+  const cacheKey = `${normDraw}_${sample.length}_${sample[0]?.date || 'nodate'}_${sample[0]?.gagnants?.join('-') || 'none'}_${sample[sample.length - 1]?.date || 'nodate'}_${sample[sample.length - 1]?.gagnants?.join('-') || 'none'}`;
   const cached = algoEmpiricalProofCache.get(cacheKey);
   if (cached) return cached;
   const T = sample.length;
@@ -515,20 +514,6 @@ export const evaluateAlgoEmpiricalProof = (
       }
     }
 
-    const interDrawScores = new Float32Array(91);
-    if (lastWinners.length > 0) {
-      for (let idx = 0; idx < lastWinners.length; idx++) {
-        const n = lastWinners[idx];
-        if (n >= 1 && n <= 90) {
-          interDrawScores[n] += 1.8;
-          const mir = getMirrorNumber(n);
-          if (mir !== n && mir >= 1 && mir <= 90) interDrawScores[mir] += 1.1;
-          const comp = getComplement90(n);
-          if (comp !== n && comp >= 1 && comp <= 90) interDrawScores[comp] += 1.0;
-        }
-      }
-    }
-
     const spectralRe = new Float64Array(91);
     const spectralIm = new Float64Array(91);
     const spectralLimit = Math.min(subT, 30);
@@ -568,7 +553,6 @@ export const evaluateAlgoEmpiricalProof = (
         machineTransferMap: machineScores,
         shadowProbabilityMap: shadowScores,
         networkCorrelationMap: networkScores,
-        interDrawMap: interDrawScores,
       },
       advancedMetrics: {
         spectral: spectralEnergies,

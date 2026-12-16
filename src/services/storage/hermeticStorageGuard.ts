@@ -2,25 +2,17 @@
  * HERMETIC STORAGE GUARD & PERSISTENCE INTEGRITY SERVICE
  * 
  * Conforme aux consignes strictes d'AGENTS.md :
- * - ISOLATION DU CACHING : Clés strictement conformes nexus_interdraw_${networkId}_${drawName}
- *   avec networkId ∈ {'hebdomadaire', 'quotidien'}.
- * - ÉTANCHÉITÉ DES RÉSEAUX : Zéro pollution, zéro croisement entre les 6 tirages hebdomadaires
- *   et les 22 tirages quotidiens LONACI.
+ * - ISOLATION PAR TIRAGE : Chaque tirage est audité indépendamment sans croisement inter-tirages.
  * - ZÉRO DONNÉES SYNTHÉTIQUES : Rejet strict des IDs 'deterministic-*' et fausses données.
  * - CONFORMITÉ 5/90 : Exactement 5 entiers distincts ∈ [1, 90].
  */
 
-import { get, set, del, keys as idbKeys, getMany, delMany } from 'idb-keyval';
+import { set, keys as idbKeys, getMany, delMany } from 'idb-keyval';
 import { DrawResult } from '../../types';
 
 const DOMAIN_TOTAL_NUMBERS = 90;
 const DOMAIN_NUMBERS_PER_DRAW = 5;
-import {
-  getDrawNetworkId,
-  normalizeDrawName,
-  INTER_DRAW_NETWORKS,
-  InterDrawNetworkId,
-} from '../../config/networks';
+import { normalizeDrawName } from '../../config/networks';
 import { globalCache } from '../cache/CacheService';
 
 export interface ValidationIssue {
@@ -160,13 +152,7 @@ export interface HermeticPersistenceAudit {
   invalidDrawsCount: number;
   syntheticDrawsDetected: number;
   exactDuplicatesCount: number;
-  networkHermeticityScore: number; // 0-100%
-  crossNetworkViolations: {
-    sourceKey: string;
-    detectedNetwork: string;
-    expectedNetwork: string;
-    description: string;
-  }[];
+  drawIsolationScore: number; // 0-100%
   cacheKeysChecked: number;
   invalidCacheKeysCount: number;
   healthStatus: 'HEALTHY' | 'DEGRADED' | 'CORRUPTED';
@@ -196,7 +182,6 @@ export async function auditHermeticPersistence(): Promise<HermeticPersistenceAud
   let syntheticDrawsDetected = 0;
   let exactDuplicatesCount = 0;
   let invalidCacheKeysCount = 0;
-  const crossNetworkViolations: HermeticPersistenceAudit['crossNetworkViolations'] = [];
 
   // 1. Audit des clés de tirages historiques
   const historyKeys = stringKeys.filter(
@@ -210,7 +195,6 @@ export async function auditHermeticPersistence(): Promise<HermeticPersistenceAud
     for (let i = 0; i < historyValues.length; i++) {
       const rawVal = historyValues[i];
       if (!rawVal) continue;
-      const key = historyKeys[i];
       const records: unknown[] = Array.isArray(rawVal)
         ? rawVal
         : Array.isArray((rawVal as { data?: unknown }).data)
@@ -239,50 +223,18 @@ export async function auditHermeticPersistence(): Promise<HermeticPersistenceAud
     }
   }
 
-  // 2. Audit des clés inter-tirages (AGENTS.md)
-  const interdrawKeys = stringKeys.filter((k) => k.startsWith('nexus_interdraw_'));
-  for (const k of interdrawKeys) {
-    // Format requis : nexus_interdraw_${networkId}_${drawName}...
-    const parts = k.split('_');
-    // parts[0] = 'nexus', parts[1] = 'interdraw', parts[2] = networkId, parts[3] = drawName
-    if (parts.length < 4) {
-      invalidCacheKeysCount++;
-      continue;
-    }
-    const networkId = parts[2];
-    const drawName = parts[3];
+  // 2. Détection des reliquats obsolètes nexus_interdraw_* à purger
+  const legacyInterdrawKeys = stringKeys.filter((k) => k.startsWith('nexus_interdraw_'));
+  invalidCacheKeysCount += legacyInterdrawKeys.length;
 
-    if (networkId !== 'hebdomadaire' && networkId !== 'quotidien' && networkId !== 'isolated') {
-      invalidCacheKeysCount++;
-      crossNetworkViolations.push({
-        sourceKey: k,
-        detectedNetwork: networkId,
-        expectedNetwork: 'hebdomadaire | quotidien',
-        description: `Identifiant de réseau inconnu dans la clé : '${networkId}'`,
-      });
-      continue;
-    }
-
-    const officialNetwork = getDrawNetworkId(drawName);
-    if (officialNetwork && officialNetwork !== networkId) {
-      crossNetworkViolations.push({
-        sourceKey: k,
-        detectedNetwork: networkId,
-        expectedNetwork: officialNetwork,
-        description: `Tirage '${drawName}' tagué '${networkId}' alors qu'il appartient strictement au réseau '${officialNetwork}'`,
-      });
-    }
-  }
-
-  // Calcul du score d'étanchéité réseau (0 à 100%)
-  const totalNetworkChecks = Math.max(1, interdrawKeys.length);
-  const networkHermeticityScore = Math.max(
+  const totalIsolationChecks = Math.max(1, historyKeys.length + legacyInterdrawKeys.length);
+  const drawIsolationScore = Math.max(
     0,
-    Math.round(100 * (1 - crossNetworkViolations.length / totalNetworkChecks))
+    Math.round(100 * (1 - invalidCacheKeysCount / totalIsolationChecks))
   );
 
   let healthStatus: HermeticPersistenceAudit['healthStatus'] = 'HEALTHY';
-  if (crossNetworkViolations.length > 0 || syntheticDrawsDetected > 0 || invalidDrawsCount > 5) {
+  if (syntheticDrawsDetected > 0 || invalidDrawsCount > 5) {
     healthStatus = 'CORRUPTED';
   } else if (exactDuplicatesCount > 0 || invalidCacheKeysCount > 0) {
     healthStatus = 'DEGRADED';
@@ -295,9 +247,8 @@ export async function auditHermeticPersistence(): Promise<HermeticPersistenceAud
     invalidDrawsCount,
     syntheticDrawsDetected,
     exactDuplicatesCount,
-    networkHermeticityScore,
-    crossNetworkViolations,
-    cacheKeysChecked: interdrawKeys.length,
+    drawIsolationScore,
+    cacheKeysChecked: historyKeys.length + legacyInterdrawKeys.length,
     invalidCacheKeysCount,
     healthStatus,
   };
@@ -331,29 +282,13 @@ export async function repairHermeticPersistence(): Promise<HermeticRepairResult>
 
   const stringKeys = await safeIdbKeys();
 
-  // 2. Nettoyage des clés de cache inter-tirages illicites
+  // 2. Suppression des clés obsolètes nexus_interdraw_*
   const keysToDelete: string[] = [];
-  const interdrawKeys = stringKeys.filter((k) => k.startsWith('nexus_interdraw_'));
+  const legacyInterdrawKeys = stringKeys.filter((k) => k.startsWith('nexus_interdraw_'));
 
-  for (const k of interdrawKeys) {
-    const parts = k.split('_');
-    if (parts.length < 4) {
-      keysToDelete.push(k);
-      invalidCacheKeysPurged++;
-      continue;
-    }
-    const networkId = parts[2];
-    const drawName = parts[3];
-    const officialNetwork = getDrawNetworkId(drawName);
-
-    // Si le réseau tagué ne correspond pas au réseau officiel ou est invalide
-    if (
-      (networkId !== 'hebdomadaire' && networkId !== 'quotidien' && networkId !== 'isolated') ||
-      (officialNetwork && officialNetwork !== networkId)
-    ) {
-      keysToDelete.push(k);
-      invalidCacheKeysPurged++;
-    }
+  for (const k of legacyInterdrawKeys) {
+    keysToDelete.push(k);
+    invalidCacheKeysPurged++;
   }
 
   // 3. Assainissement et dédoublonnage des historiques de tirages

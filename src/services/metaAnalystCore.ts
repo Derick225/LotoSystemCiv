@@ -16,7 +16,7 @@ import { binomialUpperTail, benjaminiHochberg } from '../utils/mathUtils';
 import {
     initializeLotoEngineWasm,
     clearAndReloadStore,
-    CANONICAL_25_GENE_ORDER,
+    WASM_25_GENE_WIRE_KEYS,
     evaluatePlatinumWalkForwardWasmBatch,
     autoCalibratePlatinumWasmBatch,
 } from './wasm/lotoEngineBridge';
@@ -679,10 +679,9 @@ export async function generatePlatinumPredictionCore(
         }
     });
 
-    // SCÉNARIO BETA : BETA FLOW (Harmonique Orbitale modulée activement par phaseFrequency & résonance inter-tirages)
+    // SCÉNARIO BETA : BETA FLOW (Harmonique Orbitale modulée activement par phaseFrequency & séquence d'écarts)
     const betaVector = new Float64Array(MAX_NUM + 1);
     const stdGapSeq = stdVectors[AlgoKey.GAP_SEQUENCE];
-    const stdInterDraw = stdVectors[AlgoKey.INTER_DRAW_RESONANCE];
     const betaSpectralShare = 0.34 + 0.28 * (pTransition + 0.5 * pChaotic);
     const phasePeriod = MAX_NUM / DRAW_SIZE; // 18 tirages (période fondamentale)
     for (let i = 1; i <= MAX_NUM; i++) {
@@ -691,7 +690,7 @@ export async function generatePlatinumPredictionCore(
             ((2.0 * Math.PI * ((i - 1) % phasePeriod)) / phasePeriod +
                 ((stdGapSeq[i] - 50.0) / 50.0) * Math.PI);
         const harmonicEnvelope = 0.65 + 0.70 * (0.5 + 0.5 * Math.cos(phaseAngle));
-        const resonanceBlend = (stdSpectral[i] * 0.50 + stdGapSeq[i] * 0.25 + stdInterDraw[i] * 0.25) * harmonicEnvelope;
+        const resonanceBlend = (stdSpectral[i] * 0.65 + stdGapSeq[i] * 0.35) * harmonicEnvelope;
         betaVector[i] = normalizedVector[i] * (1.0 - betaSpectralShare) + resonanceBlend * betaSpectralShare;
     }
     const normBeta = normalizeVector(betaVector);
@@ -709,14 +708,14 @@ export async function generatePlatinumPredictionCore(
     scenarioDrafts.push({
         id: 'beta',
         name: 'Beta Flow',
-        description: `Harmoniques spectrales et résonance inter-tirages sous modulation de phase orbitale (φ = ${freqPhase.toFixed(1)} rad).`,
+        description: `Harmoniques spectrales et séquence d'écarts sous modulation de phase orbitale (φ = ${freqPhase.toFixed(1)} rad).`,
         numbers: betaNumbers,
         relativeIndex: betaIndex,
         color: '#6366f1',
         regimeFit: Math.round(Math.max(1, Math.min(99, (0.64 * pTransition + 0.26 * pStable + 0.10 * pChaotic) * 100))),
         strategyLiftHint: `Phase Spectrale φ=${freqPhase.toFixed(1)}`,
         genomicProfile: {
-            focus: 'Harmonique orbitale, séquence d\'écarts & résonance réseau',
+            focus: 'Harmonique orbitale & séquence d\'écarts intra-tirage',
             entropyRegimeAdaptive: regime !== 'STABLE',
             macroFingerprint: computeScenarioMacroFingerprint(betaNumbers)
         }
@@ -1436,8 +1435,8 @@ export interface PlatinumAutoCalibrateParams {
 
 function toPriorWeights25Vector(weights?: AlgoWeights): number[] {
     if (!weights || typeof weights !== 'object') return [];
-    return CANONICAL_25_GENE_ORDER.map((k) => {
-        const val = Number(weights[k]);
+    return WASM_25_GENE_WIRE_KEYS.map((k) => {
+        const val = Number((weights as Record<string, unknown>)[k]);
         return Number.isFinite(val) && val >= 0 ? val : 0;
     });
 }

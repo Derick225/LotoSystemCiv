@@ -171,7 +171,7 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
       if (!prudenceLocked) {
         const candidateWeights: Record<string, number> = { ...baseCanonical };
 
-        // Correction différentiable proportionnelle à driftProbability sur les 25 gènes canoniques
+        // Correction différentiable proportionnelle à driftProbability sur les 24 gènes canoniques
         const scale = 1.0 / Math.sqrt(CANONICAL_GENE_KEYS.length);
         const penalty = Math.exp(-scale * driftProbability);
         const boost = Math.exp(scale * driftProbability);

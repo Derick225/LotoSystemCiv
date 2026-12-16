@@ -23,6 +23,13 @@ import { isDrawWithoutMachine } from '../../config/networks';
 
 export const CANONICAL_25_GENE_ORDER: readonly AlgoKey[] = Object.values(AlgoKey) as AlgoKey[];
 
+// Ordre filaire attendu par le binaire WASM compilé (25 slots dont l'ancien slot 23 retiré)
+export const WASM_25_GENE_WIRE_KEYS: readonly string[] = [
+  ...CANONICAL_25_GENE_ORDER.slice(0, 23),
+  'inter_draw_resonance',
+  AlgoKey.JACCARD,
+];
+
 export interface NativePredictionResultHpc {
   top5: number[];
   top10: number[];
@@ -334,36 +341,69 @@ export function runNative25GenePredictionHpc(params: {
     typeof wasm.run_native_25_gene_prediction_pipeline === 'function'
   ) {
     try {
+      const wasmWireWeights = new Array<number>(WASM_25_GENE_WIRE_KEYS.length).fill(0);
+      for (let k = 0; k < 23 && k < weightVec.length; k++) {
+        wasmWireWeights[k] = weightVec[k];
+      }
+      wasmWireWeights[23] = 0.0;
+      wasmWireWeights[24] = weightVec[23] ?? 0.0;
+
       const res = wasm.run_native_25_gene_prediction_pipeline(
         flatW,
         flatM,
         params.numDraws,
-        Array.from(weightVec),
+        wasmWireWeights,
         effectiveHasMachine
       );
       if (res) {
         const top5Raw = readWasmField<number[]>(res, 'top_5', []);
         const top10Raw = readWasmField<number[]>(res, 'top_10', []);
         const scoresRaw = readWasmField<Float64Array>(res, 'scores', new Float64Array(91));
+        const wireLen = WASM_25_GENE_WIRE_KEYS.length;
+        const activeLen = CANONICAL_25_GENE_ORDER.length;
         const matrixRaw = readWasmField<Float64Array>(
           res,
           'gene_matrix_flat',
-          new Float64Array(90 * CANONICAL_25_GENE_ORDER.length)
+          new Float64Array(TOTAL_NUMBERS_25G * wireLen)
         );
+        const geneMatrixUnpacked = new Float64Array(TOTAL_NUMBERS_25G * activeLen);
+        if (matrixRaw.length >= TOTAL_NUMBERS_25G * wireLen) {
+          for (let b = 0; b < TOTAL_NUMBERS_25G; b++) {
+            const srcRow = b * wireLen;
+            const dstRow = b * activeLen;
+            for (let k = 0; k < 23; k++) {
+              geneMatrixUnpacked[dstRow + k] = matrixRaw[srcRow + k];
+            }
+            geneMatrixUnpacked[dstRow + 23] = matrixRaw[srcRow + 24];
+          }
+        } else {
+          geneMatrixUnpacked.set(matrixRaw.subarray(0, geneMatrixUnpacked.length));
+        }
+
         const appliedVec = readWasmField<Float64Array>(
           res,
           'applied_weights',
-          weightVec
+          new Float64Array(wasmWireWeights)
         );
         const appliedFromWasm = {} as AlgoWeights;
-        for (let k = 0; k < CANONICAL_25_GENE_ORDER.length; k++) {
-          appliedFromWasm[CANONICAL_25_GENE_ORDER[k]] = appliedVec[k] ?? weightVec[k];
+        let appliedSum = 0;
+        for (let k = 0; k < activeLen; k++) {
+          const wireIdx = k < 23 ? k : 24;
+          const val = Number(appliedVec[wireIdx] ?? weightVec[k] ?? 0);
+          const safe = Number.isFinite(val) && val >= 0 ? val : 0;
+          appliedFromWasm[CANONICAL_25_GENE_ORDER[k]] = safe;
+          appliedSum += safe;
+        }
+        if (appliedSum > 1e-12 && Math.abs(appliedSum - 1.0) > 1e-6) {
+          for (const key of CANONICAL_25_GENE_ORDER) {
+            appliedFromWasm[key] = (appliedFromWasm[key] || 0) / appliedSum;
+          }
         }
         return {
           top5: Array.from(top5Raw),
           top10: Array.from(top10Raw),
           scores: new Float64Array(scoresRaw),
-          geneMatrixFlat: new Float64Array(matrixRaw),
+          geneMatrixFlat: geneMatrixUnpacked,
           appliedWeights: appliedFromWasm,
           shannonEntropy: readWasmField<number>(res, 'shannon_entropy', 1.0),
           hurstExponent: readWasmField<number>(res, 'hurst_exponent', 0.5),
@@ -655,13 +695,7 @@ export function runNative25GenePredictionHpc(params: {
       geneMatrixFlat[row + MACHINE_GENE_INDEX_25G] = 0.0;
     }
 
-    let lagEcho = 0;
-    const echoLimit = Math.min(actualDraws, 18);
-    for (let d = 1; d < echoLimit; d++) {
-      if (drawMasks[d][n]) lagEcho += Math.exp(-(d - 1) / 6.0);
-    }
-    geneMatrixFlat[row + 23] = Math.tanh(lagEcho / 2.0);
-    geneMatrixFlat[row + 24] = jaccardWeights[n];
+    geneMatrixFlat[row + 23] = jaccardWeights[n];
   }
 
   for (let k = 0; k < numGenes; k++) {

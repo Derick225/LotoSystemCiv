@@ -2,7 +2,6 @@ import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts";
 import {
   resolveCanonicalDrawName,
-  getOfficialDrawNetworkId,
   isOfficialDrawWithoutMachine,
 } from "../../_shared/lotobonheur-parser.ts";
 import { DrawResult } from "../../_shared/types.ts";
@@ -320,7 +319,6 @@ export async function handleRunMlModels(req: Request, reqBody?: any): Promise<Re
         status: 400,
       });
     }
-    const networkId = drawName ? getOfficialDrawNetworkId(drawName) : null;
     const withoutMachine = drawName ? isOfficialDrawWithoutMachine(drawName) : false;
 
     console.log(`[ML WORKER] Exécution du modèle : ${model} pour ${drawName || 'Unknown'}`);
@@ -359,7 +357,6 @@ export async function handleRunMlModels(req: Request, reqBody?: any): Promise<Re
       JSON.stringify({
         ...result,
         drawName: drawName ?? null,
-        networkId,
         withoutMachine,
       }),
       { headers: { ...corsHeaders, 'Content-Type': 'application/json' }, status: 200 }

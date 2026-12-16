@@ -1256,7 +1256,7 @@ export function computeCautiousAggregatedWeightUpdate(params: {
 }
 
 /**
- * Reconstructeur déterministe des 25 signaux distincts par gène à partir d'un historique STRICTEMENT antérieur.
+ * Reconstructeur déterministe des 24 signaux distincts par gène à partir d'un historique STRICTEMENT antérieur.
  * 100% déterministe, zéro hasard, zéro nombre magique arbitraire.
  */
 export function reconstructDeterministicGeneScores(
@@ -1540,17 +1540,6 @@ export function reconstructDeterministicGeneScores(
     const curBand = bandToIdx(gap[i]);
     const gapBandNorm = (bandHits[curBand] + UNIFORM_MARGINAL_PROB) / (bandCounts[curBand] + 1);
 
-    // Inter-draw resonance: écho multi-lag décroissant
-    let multiLagEcho = 0;
-    const lagLimit = Math.min(3, T);
-    for (let l = 0; l < lagLimit; l++) {
-      const lw = priorDrawsNewestFirst[l]?.gagnants || [];
-      if (lw.includes(n)) {
-        multiLagEcho += Math.exp(-l);
-      }
-    }
-    const interDrawNorm = clamp(0.6 * markovNorm + 0.4 * (multiLagEcho / 2.0), 0, 1);
-
     // Jaccard similarity voting
     const jaccardNorm = jaccardWeightSum > 0
       ? clamp((jaccardVotes[i] + UNIFORM_MARGINAL_PROB) / (jaccardWeightSum + 1), 0, 1)
@@ -1611,8 +1600,6 @@ export function reconstructDeterministicGeneScores(
         out[key][i] = isolationNorm;
       } else if (kLower === 'gap_band_sequence') {
         out[key][i] = gapBandNorm;
-      } else if (kLower === 'inter_draw_resonance') {
-        out[key][i] = interDrawNorm;
       } else if (kLower === 'jaccard') {
         out[key][i] = jaccardNorm;
       } else {

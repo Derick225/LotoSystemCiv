@@ -96,7 +96,7 @@ function buildPriorChannelWeights(
   }
 
   const getW = (k: string) => Math.max(0, Number(channelWeightsOverride[k]) || 0);
-  // Mappage continu des 25 gènes vers les 8 méta-canaux orthogonaux OOF
+  // Mappage continu des 24 gènes vers les 8 méta-canaux orthogonaux OOF
   const raw = [
     getW('frequency') + getW('poisson') + 0.5 * getW('ai_intuition'),
     getW('gaps') +
@@ -108,7 +108,7 @@ function buildPriorChannelWeights(
       getW('gap_band_sequence') +
       getW('gap_velocity'),
     getW('temporal') + getW('echo_state') + getW('resistance'),
-    getW('markov') + getW('leader_succession') + getW('sequence_pattern') + getW('inter_draw_resonance'),
+    getW('markov') + getW('leader_succession') + getW('sequence_pattern'),
     getW('affinity') + getW('derived_neighbor'),
     getW('spatial') + getW('fractal') + getW('spectral'),
     getW('digital_root') + getW('quantum_superposition') + getW('anomaly'),

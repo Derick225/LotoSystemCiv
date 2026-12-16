@@ -2,7 +2,6 @@ import type { DrawResult, MonthStats, NumberRegularity } from '../types';
 import { calculateRegularity, calculateFractalIndex, calculateShannonEntropy } from './mathService';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { AlgoWeights, AlgoKey, DEFAULT_ALGO_WEIGHTS } from '../shared/prediction.types';
-import { calculateInterDrawVector } from './interDrawService';
 import { drawHasMachineNumbers } from '../constants';
 
 // --- HELPERS STATISTIQUES ---
@@ -340,7 +339,6 @@ const ALGO_LABELS: Record<string, string> = {
     [AlgoKey.GAP_CADENCE]: 'Cadence d\'Écarts',
     [AlgoKey.GAP_TREND]: 'Tendance Écarts',
     [AlgoKey.INTER_MONTHLY_RESONANCE]: 'Ondelettes Multi-Échelles (Cycle 18)',
-    [AlgoKey.INTER_DRAW_RESONANCE]: 'Flux Inter-Tirages',
     [AlgoKey.ISOLATION_ANOMALY]: 'Anomalie d\'Isolation',
     [AlgoKey.GAP_BAND_SEQUENCE]: 'Bandes d\'Écart',
     [AlgoKey.MACHINE_TRANSFER]: 'Transfert Machine',
@@ -563,13 +561,7 @@ const calculateDnaSieveWeights = (
 
     const dominantAlgos = activeGenesBreakdown.slice(0, 3).map(g => g.label);
 
-    // 10. Calcul du vecteur d'affinité inter-tirages déterministe (Familles étanches)
-    // Isolation stricte : seul le gène INTER_DRAW_RESONANCE actif a le droit de lire le réseau.
-    const interDrawVec = (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] ?? 0) > 0
-        ? calculateInterDrawVector(history, drawName)
-        : new Float32Array(91).fill(5.0 / 90.0);
-
-    // 11. Matrice de composition génomique différentiable continue
+    // 10. Matrice de composition génomique différentiable continue
     const compositeDna = new Float32Array(91);
     let sumDna = 0;
 
@@ -586,7 +578,6 @@ const calculateDnaSieveWeights = (
         // Prior spatial neutre 5/90 (aucun biais de bord |n - 45.5| sur un tirage échangeable)
         const sSpatial = 5.0 / 90.0;
         const sFractal = 0.5 + 0.5 * Math.tanh((sFreq - 0.5) * 2.0);
-        const sInterDraw = interDrawVec[n] || (5 / 90);
         const sMonthly = (sSpectral * 0.5 + sHawkes * 0.5);
 
         let geneSum = 0;
@@ -605,7 +596,6 @@ const calculateDnaSieveWeights = (
         geneSum += (activeWeightsMap[AlgoKey.GAP_CADENCE] ?? 1.0) * sGap;
         geneSum += (activeWeightsMap[AlgoKey.GAP_TREND] ?? 1.0) * sMom;
         geneSum += (activeWeightsMap[AlgoKey.SHADOW_PROBABILITY] ?? 1.0) * (1.0 - sFreq);
-        geneSum += (activeWeightsMap[AlgoKey.INTER_DRAW_RESONANCE] ?? 1.0) * sInterDraw;
         geneSum += (activeWeightsMap[AlgoKey.INTER_MONTHLY_RESONANCE] ?? 1.0) * sMonthly;
 
         const val = geneSum / totalWeight;
@@ -801,7 +791,7 @@ export const calculateCrossMonthResonance = (rawHistory: DrawResult[], drawName?
     });
 
     // 6. Isolation stricte au tirage cible : la résonance temporelle inter-mensuelle n'utilise
-    // exclusivement que l'historique du tirage choisi (seul INTER_DRAW_RESONANCE exploite le réseau).
+    // exclusivement que l'historique du tirage choisi.
     for (let n = 1; n <= 90; n++) {
         resonance[n] = rawCompositeProjection[n];
     }
@@ -873,16 +863,6 @@ export interface CrossMonthResonanceAnalysis {
         rawScore: number;
     }[];
     allMonthsCorrelation: { monthIndex: number; monthName: string; correlation: number }[];
-    interDrawInfo?: {
-        hasFamily: boolean;
-        familyId?: string;
-        familyName?: string;
-        shortName?: string;
-        predecessorName?: string;
-        successorName?: string;
-        carryOverLift?: number;
-        harmonicCount?: number;
-    };
 }
 
 /**

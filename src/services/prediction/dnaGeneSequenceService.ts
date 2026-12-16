@@ -13,8 +13,6 @@ import { parseDateSafely, parseStrictTimestampMs } from '../../utils/dateUtils';
 import {
   drawHasMachineNumbers,
   getDrawFullTimestamp,
-  getDrawNetworkId,
-  INTER_DRAW_NETWORKS,
   normalizeDrawName,
 } from '../../constants';
 import { calculateStatisticalBounds, detectGameRegime } from '../mathService';
@@ -324,7 +322,6 @@ const ARM_BY_GENE: Record<AlgoKey, ChromosomalArm> = {
   [AlgoKey.SHADOW_PROBABILITY]: 'TOPOLOGICAL_TRANSFER',
   [AlgoKey.DERIVED_NEIGHBOR]: 'TOPOLOGICAL_TRANSFER',
   [AlgoKey.ISOLATION_ANOMALY]: 'TOPOLOGICAL_TRANSFER',
-  [AlgoKey.INTER_DRAW_RESONANCE]: 'TOPOLOGICAL_TRANSFER',
   [AlgoKey.MACHINE_TRANSFER]: 'TOPOLOGICAL_TRANSFER',
 };
 
@@ -1969,9 +1966,8 @@ export async function computeCausalJointEpistasisMatrix(
   if (pureHistory.length < minTrain + 1) return null;
 
   const transitionsCount = Math.max(1, Math.min(Math.floor(maxTransitions), pureHistory.length - minTrain));
-  const networkId = getDrawNetworkId(drawName) ?? 'isolated';
   const normDraw = normalizeDrawName(drawName);
-  const keyParams = `${networkId}_${normDraw}_${pureHistory.length}_${hashHistoryContent(pureHistory)}_w_${hashAlgoWeightsCompact(currentWeights)}_t${transitionsCount}`;
+  const keyParams = `${normDraw}_${pureHistory.length}_${hashHistoryContent(pureHistory)}_w_${hashAlgoWeightsCompact(currentWeights)}_t${transitionsCount}`;
   const cacheKey = globalCache.generateKey('epigenome_epistasis', drawName, keyParams);
 
   return globalCache.getOrCompute(
@@ -3254,120 +3250,6 @@ export async function evaluateDnaGeneSequencerWalkForwardCore(
     conformalSummary,
     steps,
     summaryText,
-  };
-}
-
-export interface NetworkWalkForwardResult {
-  networkId: 'hebdomadaire' | 'quotidien';
-  evaluatedAt: string;
-  drawsEvaluated: string[];
-  totalOosDrawsCount: number;
-  verdict: DnaGeneWalkForwardVerdict;
-  meanHitsTop5Epigenome: number;
-  meanHitsTop5Baseline: number;
-  deltaMeanHitsTop5: number;
-  brierSkillScoreVsBaseline: number;
-  meanLogLossEpigenome: number;
-  meanAucEpigenome: number;
-  permutationTest: PairedPermutationTestResult;
-  perDrawResults: DnaGeneWalkForwardResult[];
-}
-
-/**
- * Agrégation ÉVALUATION UNIQUEMENT des statistiques hors-échantillon au sein d'un même réseau fermé
- * (`hebdomadaire` 6 tirages ou `quotidien` 22 tirages) pour accroître la puissance N.
- * Conforme AGENTS.md #2 : chaque tirage conserve son estimateur strictement isolé ; aucune donnée
- * inter-réseaux ni aucun poids inter-tirages n'est mutualisé.
- */
-export async function evaluateNetworkWalkForward(input: {
-  networkId: 'hebdomadaire' | 'quotidien';
-  history?: DrawResult[];
-  historyByDraw?: Record<string, DrawResult[]>;
-  forensicReports?: ForensicReport[];
-  maxStepsPerDraw?: number;
-}): Promise<NetworkWalkForwardResult> {
-  const { networkId, history = [], historyByDraw = {}, forensicReports = [], maxStepsPerDraw } = input;
-  const networkCfg = INTER_DRAW_NETWORKS[networkId];
-  const allowedDrawNames = new Set(networkCfg.drawNames.map((n) => normalizeDrawName(n)));
-
-  const perDrawResults: DnaGeneWalkForwardResult[] = [];
-  for (const officialName of networkCfg.drawNames) {
-    const norm = normalizeDrawName(officialName);
-    if (!allowedDrawNames.has(norm) || getDrawNetworkId(officialName) !== networkId) continue;
-
-    const rawForDraw =
-      historyByDraw[officialName] ||
-      historyByDraw[norm] ||
-      history.filter((d) => getDrawNetworkId(d.drawName) === networkId && normalizeDrawName(d.drawName) === norm);
-
-    if (!rawForDraw || rawForDraw.length < 11) continue;
-
-    const res = await evaluateDnaGeneSequencerWalkForward({
-      drawName: officialName,
-      history: rawForDraw,
-      forensicReports: forensicReports.filter(
-        (r) => getDrawNetworkId(r.drawName) === networkId && normalizeDrawName(r.drawName) === norm
-      ),
-      maxSteps: maxStepsPerDraw,
-    });
-    if (res.status === 'COMPLETED' && res.evaluatedDrawsCount > 0) {
-      perDrawResults.push(res);
-    }
-  }
-
-  const pooledSteps = perDrawResults.flatMap((r) => r.steps);
-  const totalN = pooledSteps.length;
-  if (totalN === 0) {
-    return {
-      networkId,
-      evaluatedAt: new Date().toISOString(),
-      drawsEvaluated: [],
-      totalOosDrawsCount: 0,
-      verdict: 'INSUFFICIENT_DATA',
-      meanHitsTop5Epigenome: 0,
-      meanHitsTop5Baseline: 0,
-      deltaMeanHitsTop5: 0,
-      brierSkillScoreVsBaseline: 0,
-      meanLogLossEpigenome: computeUniformLogLossBaseline(),
-      meanAucEpigenome: 0.5,
-      permutationTest: runPairedSignFlipPermutationTest([]),
-      perDrawResults,
-    };
-  }
-
-  const hitDiffs = pooledSteps.map((s) => s.hitsTop5Epigenome - s.hitsTop5Baseline);
-  const meanHitsEpi = pooledSteps.reduce((a, s) => a + s.hitsTop5Epigenome, 0) / totalN;
-  const meanHitsBase = pooledSteps.reduce((a, s) => a + s.hitsTop5Baseline, 0) / totalN;
-  const meanBrierEpi = pooledSteps.reduce((a, s) => a + s.brierEpigenome, 0) / totalN;
-  const meanBrierBase = pooledSteps.reduce((a, s) => a + s.brierBaseline, 0) / totalN;
-  const meanLogLossEpi = pooledSteps.reduce((a, s) => a + s.logLossEpigenome, 0) / totalN;
-  const meanAucEpi = pooledSteps.reduce((a, s) => a + s.aucEpigenome, 0) / totalN;
-
-  const permTest = runPairedSignFlipPermutationTest(
-    hitDiffs,
-    deriveSeedFromHistory(history.length > 0 ? history : Object.values(historyByDraw).flat())
-  );
-
-  let verdict: DnaGeneWalkForwardVerdict = 'PARITY_WITH_BASELINE';
-  if (permTest.ciLower95 > 0) verdict = 'OUTPERFORMS_BASELINE';
-  else if (permTest.ciUpper95 < 0) verdict = 'UNDERPERFORMS_BASELINE';
-
-  return {
-    networkId,
-    evaluatedAt: new Date().toISOString(),
-    drawsEvaluated: perDrawResults.map((r) => r.drawName),
-    totalOosDrawsCount: totalN,
-    verdict,
-    meanHitsTop5Epigenome: parseFloat(meanHitsEpi.toFixed(4)),
-    meanHitsTop5Baseline: parseFloat(meanHitsBase.toFixed(4)),
-    deltaMeanHitsTop5: parseFloat((meanHitsEpi - meanHitsBase).toFixed(4)),
-    brierSkillScoreVsBaseline: parseFloat(
-      (meanBrierBase > 0 ? 1.0 - meanBrierEpi / meanBrierBase : 0).toFixed(4)
-    ),
-    meanLogLossEpigenome: parseFloat(meanLogLossEpi.toFixed(6)),
-    meanAucEpigenome: parseFloat(meanAucEpi.toFixed(5)),
-    permutationTest: permTest,
-    perDrawResults,
   };
 }
 

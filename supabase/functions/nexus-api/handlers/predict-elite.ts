@@ -624,7 +624,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       history: historyForGenes,
     });
 
-    // --- ÉTAPE 3 : SCORING ENGINE (8 SIGNAUX THERMO-ADAPTATIFS + 25 GÈNES CANONIQUES) ---
+    // --- ÉTAPE 3 : SCORING ENGINE (8 SIGNAUX THERMO-ADAPTATIFS + 24 GÈNES CANONIQUES) ---
     const rawSignals = extractSignals(cleanedHistory, adaptiveHalfLife, lookBack, timeDecay, hasMachine);
     const normalizedSignals = normalizeSignals(rawSignals);
     if (!hasMachine) {
@@ -662,7 +662,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       activeCanonicalWeightSum += wGene;
     }
 
-    const canonical25Ensemble: Record<number, number> = {};
+    const canonical24Ensemble: Record<number, number> = {};
     for (let num = 1; num <= DOMAIN_SIZE; num++) {
       let s = 0;
       if (activeCanonicalWeightSum > 0) {
@@ -680,16 +680,16 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
           }
         }
       }
-      canonical25Ensemble[num] = s;
+      canonical24Ensemble[num] = s;
     }
 
-    // Pondérations familiales dérivées continûment des 25 poids canoniques (zéro constantes arbitraires)
+    // Pondérations familiales dérivées continûment des 24 poids canoniques (zéro constantes arbitraires)
     const cw = (k: string) => Number(canonicalWeights[k] ?? 0);
     const rawW_repeat = (1.0 / 8.0) + cw('frequency') + cw('momentum');
     const rawW_machine = hasMachine ? ((1.0 / 8.0) * (0.5 + machineCoverage) + cw('machine_transfer')) : 0.0;
     const rawW_neighbor = (1.0 / 8.0) + cw('spatial') + cw('derived_neighbor') + cw('gap_band_sequence');
     const rawW_mirror = (1.0 / 8.0) + cw('shadow') + cw('affinity') + cw('jaccard');
-    const rawW_markov = (1.0 / 8.0) + cw('markov') + cw('inter_draw_resonance') + cw('network');
+    const rawW_markov = (1.0 / 8.0) + cw('markov') + cw('network');
     const rawW_trend = (1.0 / 8.0) + cw('gap') + cw('gap_trend') + cw('gap_cadence') + cw('gap_pattern') + cw('gap_sequence') + cw('bayes');
     const rawW_seasonal = (1.0 / 8.0) + cw('spectral') + cw('temporal') + cw('inter_monthly_resonance') + cw('echo_state') + cw('sequence_pattern');
     const rawW_structuralCoherence = (1.0 / 8.0) + cw('fractal') + cw('isolation_anomaly');
@@ -789,8 +789,8 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
         w.seasonal * f.seasonal +
         w.structuralCoherence * f.structuralCoherence;
 
-      // Combinaison convexe continue : 50% architecture thermo-adaptative 8 axes + 50% ensemble canonique 25 gènes
-      const baseLinearScore = 0.5 * legacyFeatureScore + 0.5 * (canonical25Ensemble[num] ?? legacyFeatureScore);
+      // Combinaison convexe continue : 50% architecture thermo-adaptative 8 axes + 50% ensemble canonique 24 gènes
+      const baseLinearScore = 0.5 * legacyFeatureScore + 0.5 * (canonical24Ensemble[num] ?? legacyFeatureScore);
       const score = baseLinearScore * (1.0 - overlapPenalty) * diversityBonus;
       weightedScores[num] = score;
       totalScoreSum += score;
@@ -1012,9 +1012,9 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       .map(e => e[0]);
 
     const activeRegimeProb = Math.round(maxProb * 100);
-    const analysisMessage = `Prédiction calculée via l'architecture Deno Edge predict-elite-v2 (25 gènes canoniques). Régime détecté : ${regime.toUpperCase()} (${activeRegimeProb}% de confiance). Cohérence structurelle optimisée avec diversification par familles : ${dominantFamilies.join(', ')}.`;
+    const analysisMessage = `Prédiction calculée via l'architecture Deno Edge predict-elite-v2 (${CANONICAL_GENE_KEYS.length} gènes canoniques). Régime détecté : ${regime.toUpperCase()} (${activeRegimeProb}% de confiance). Cohérence structurelle optimisée avec diversification par familles : ${dominantFamilies.join(', ')}.`;
 
-    // Breakdown hybride complet 90 boules : 25 gènes canoniques [0..100] + 8 clés résumé + score
+    // Breakdown hybride complet 90 boules : 24 gènes canoniques [0..100] + 8 clés résumé + score
     const finalBreakdown: Record<number, Record<string, number>> = {};
     for (let num = 1; num <= 90; num++) {
       const f = normalizedSignals[num];

@@ -27,11 +27,7 @@ import {
   RETIRED_ALGO_WEIGHT_KEYS,
 } from "../../shared/prediction.types";
 import { LABELS_MAP } from "../../hooks/useAlgorithmSync";
-import {
-  drawHasMachineNumbers,
-  getDrawNetworkId,
-  INTER_DRAW_NETWORKS,
-} from "../../constants";
+import { drawHasMachineNumbers } from "../../constants";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import type { AlgoWeights } from "../../types";
 import {
@@ -116,7 +112,7 @@ const CATEGORY_MAP: Record<string, { label: string; keys: AlgoKey[] }> = {
     ],
   },
   meta: {
-    label: "Méta-Modèles & Réseaux",
+    label: "Méta-Modèles & Séquences",
     keys: [
       AlgoKey.MOMENTUM,
       AlgoKey.SEQUENCE_PATTERN,
@@ -124,7 +120,6 @@ const CATEGORY_MAP: Record<string, { label: string; keys: AlgoKey[] }> = {
       AlgoKey.MACHINE_TRANSFER,
       AlgoKey.ISOLATION_ANOMALY,
       AlgoKey.INTER_MONTHLY_RESONANCE,
-      AlgoKey.INTER_DRAW_RESONANCE,
     ],
   },
 };
@@ -240,16 +235,6 @@ export const ModelFusionPanel: React.FC<ModelFusionPanelProps> = ({
     () => drawHasMachineNumbers(selectedDrawName, cleanHistory),
     [selectedDrawName, cleanHistory]
   );
-
-  const networkId = useMemo(
-    () => getDrawNetworkId(selectedDrawName),
-    [selectedDrawName]
-  );
-  const networkLabel = useMemo(() => {
-    if (!networkId) return "Isolé";
-    const count = INTER_DRAW_NETWORKS[networkId].drawNames.length;
-    return `${networkId === "hebdomadaire" ? "Hebdomadaire" : "Quotidien"} (${count})`;
-  }, [networkId]);
 
   const sanitizeWeightsForDraw = useCallback(
     (w: AlgoWeights): AlgoWeights => {
@@ -980,8 +965,6 @@ export const ModelFusionPanel: React.FC<ModelFusionPanelProps> = ({
               </span>
               <span aria-hidden="true">·</span>
               <span className="text-slate-200">{selectedDrawName}</span>
-              <span aria-hidden="true">·</span>
-              <span>Réseau {networkLabel}</span>
               <span aria-hidden="true">·</span>
               <span className="tabular-nums">
                 {governance.activeChannelsCount}/{ACTIVE_ALGO_COUNT} canaux actifs

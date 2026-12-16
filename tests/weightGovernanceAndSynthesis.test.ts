@@ -53,15 +53,15 @@ function buildDeterministicHistory(drawName: string, count: number, withMachine:
   return draws;
 }
 
-describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25 canaux Synthèse Stratégique', () => {
+describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 24 canaux Synthèse Stratégique', () => {
   beforeEach(async () => {
     await globalCache.clearAll();
   });
 
-  it('garantit la couverture exacte des 25 AlgoKey dans LABELS_MAP et areWeightsEquivalent indépendant de l’ordre des clés', () => {
+  it('garantit la couverture exacte des 24 AlgoKey dans LABELS_MAP et areWeightsEquivalent indépendant de l’ordre des clés', () => {
     const keys = Object.values(AlgoKey);
     expect(keys).toHaveLength(ACTIVE_ALGO_COUNT);
-    expect(ACTIVE_ALGO_COUNT).toBe(25);
+    expect(ACTIVE_ALGO_COUNT).toBe(24);
 
     for (const k of keys) {
       expect(typeof LABELS_MAP[k]).toBe('string');
@@ -76,7 +76,7 @@ describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25
     expect(areWeightsEquivalent(base, reversed as AlgoWeights)).toBe(true);
   });
 
-  it('exécute atomiquement sanitisation Fortune Thursday, ADN, invalidation ciblée du cache et sync Zustand sans toucher history/interdraw', async () => {
+  it('exécute atomiquement sanitisation Fortune Thursday, ADN, invalidation ciblée du cache et sync Zustand sans toucher history', async () => {
     const drawName = 'Fortune Thursday';
     const history = buildDeterministicHistory(drawName, 24, false);
     useNexusStore.setState({ drawName, currentDrawName: drawName, history, globalWeights: getDefaultWeights() });
@@ -85,14 +85,12 @@ describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25
     const epiKey = globalCache.generateKey('epigenome_live', drawName, 'test_sig');
     const epiEpKey = globalCache.generateKey('epigenome_epistasis', drawName, 'test_sig');
     const histKey = globalCache.generateKey('history', drawName);
-    const interKey = globalCache.getInterDrawKey('hebdomadaire', drawName, 'matrix');
     const otherDrawPredKey = globalCache.generateKey('prediction', 'NATIONAL', 'test_sig');
 
     await globalCache.set(predKey, { ok: true }, CACHE_TTL.MEDIUM, drawName);
     await globalCache.set(epiKey, { ok: true }, CACHE_TTL.MEDIUM, drawName);
     await globalCache.set(epiEpKey, { ok: true }, CACHE_TTL.MEDIUM, drawName);
     await globalCache.set(histKey, history, CACHE_TTL.HISTORY, drawName);
-    await globalCache.set(interKey, { intact: true }, CACHE_TTL.MEDIUM, drawName);
     await globalCache.set(otherDrawPredKey, { intact: true }, CACHE_TTL.MEDIUM, 'NATIONAL');
 
     const corruptedTarget: AlgoWeights = {
@@ -128,7 +126,6 @@ describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25
     expect(globalCache.getSync(epiKey, drawName)).toBeNull();
     expect(globalCache.getSync(epiEpKey, drawName)).toBeNull();
     expect(globalCache.getSync(histKey, drawName)).not.toBeNull();
-    expect(globalCache.getSync(interKey, drawName)).not.toBeNull();
     expect(globalCache.getSync(otherDrawPredKey, 'NATIONAL')).not.toBeNull();
   });
 
@@ -185,7 +182,7 @@ describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25
     expect(areWeightsEquivalent(useNexusStore.getState().globalWeights, targetV.weights)).toBe(true);
   });
 
-  it('construit la gouvernance complète des 25 canaux et compare poids de base vs régulation live EpiGenome-SQ', async () => {
+  it('construit la gouvernance complète des 24 canaux et compare poids de base vs régulation live EpiGenome-SQ', async () => {
     const drawName = 'Fortune Thursday';
     const history = buildDeterministicHistory(drawName, 28, false);
     const baseWeights = normalizeWeights({
@@ -211,8 +208,8 @@ describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25
     });
 
     expect(governance.rows).toHaveLength(ACTIVE_ALGO_COUNT);
-    expect(governance.totalChannelsCount).toBe(25);
-    expect(governance.activeChannelsCount).toBe(24);
+    expect(governance.totalChannelsCount).toBe(24);
+    expect(governance.activeChannelsCount).toBe(23);
 
     const machineRow = governance.rows.find((r) => r.key === AlgoKey.MACHINE_TRANSFER);
     expect(machineRow).toBeDefined();
@@ -222,7 +219,7 @@ describe('Gouvernance unifiée des poids (Transaction, ADN, Cache, Zustand) & 25
 
     const stats = computeWeightDistributionStats(governance.regulatedNormalized);
     expect(stats).not.toBeNull();
-    expect(stats!.count).toBe(24);
+    expect(stats!.count).toBe(23);
     expect(stats!.entropyNormalized).toBeGreaterThan(0);
   });
 

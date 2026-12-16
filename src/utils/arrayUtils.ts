@@ -1,6 +1,6 @@
 
 import { LOTTERY_CONSTANTS } from "../config/engine";
-import { isDrawWithoutMachine, INTER_DRAW_FAMILIES, InterDrawFamilyId, normalizeDrawName } from "../constants";
+import { isDrawWithoutMachine } from "../constants";
 
 /**
  * Prend un tableau de nombres (ou de chaînes de nombres) et retourne un tableau de nombres uniques triés.
@@ -72,30 +72,6 @@ export const purifyHistoryForDraw = <T extends { drawName?: string; draw_name?: 
     }, []);
 
     return purified;
-};
-
-/**
- * Filtre hermétiquement un historique pour n'inclure QUE les tirages d'un Réseau Inter-Tirages étanche.
- * ZÉRO POLLUTION INTER-RÉSEAUX (AGENTS.md) :
- * - hebdomadaire : 6 tirages de 19H55 (Lun-Sam)
- * - quotidien : 22 tirages (10H, 13H, 16H Lun-Dim + Espoir Dimanche 19H55)
- */
-export const purifyHistoryForInterDrawFamily = <T extends { drawName?: string; draw_name?: string }>(
-    familyId: InterDrawFamilyId,
-    history: T[]
-): T[] => {
-    if (!history || !Array.isArray(history)) return [];
-    const fam = INTER_DRAW_FAMILIES[familyId];
-    if (!fam) return [];
-
-    const allowedSet = new Set(fam.drawNames.map(d => normalizeDrawName(d)));
-
-    return history.filter((d: any) => {
-        const name = d.drawName || d.draw_name || d.tirage;
-        if (!name) return false;
-        const norm = normalizeDrawName(String(name));
-        return allowedSet.has(norm);
-    });
 };
 
 /**

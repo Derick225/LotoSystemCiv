@@ -1,9 +1,10 @@
 import { FusionResult, SpectralMetric, Prediction, DrawResult, AlgoWeights } from '../types';
 import { AlgoKey } from '../shared/prediction.types';
 import { calculateShannonEntropy, calculateMedian, gaussianPDF, sigmoid } from './prediction/deterministicCore';
-import { calculateInterDrawVector, getInterDrawMorphologicalTarget } from './interDrawService';
-import { Z95_GAUSS } from './interDrawPatternService';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
+
+// Quantile normal unilatéral 95 % (Φ⁻¹(0.95))
+const Z95_GAUSS = 1.6448536269514722;
 
 // ============================================================================
 // STATISTIQUES ROBUSTES (Zéro sensibilité aux Outliers)
@@ -156,9 +157,8 @@ const calculateQuantumVector = (spectral: SpectralMetric[]): { number: number; s
 };
 
 /**
- * CALCUL DU VECTEUR ORACLE (Markov/Temporel/Inter-Tirages)
+ * CALCUL DU VECTEUR ORACLE (Markov/Temporel/Fractal)
  * Sans limites de boucle "magiques", en utilisant tout l'historique dispo avec décroissance exponentielle.
- * Intègre la résonance inter-tirages étanche lorsque drawName est spécifié.
  */
 const calculateOracleVector = (
   rawHistory: DrawResult[],
@@ -174,12 +174,10 @@ const calculateOracleVector = (
   const prevDrawNumbers = history[1].gagnants;
   
   // Normalisation des poids ADN (accès typé via AlgoKey — aucune clé magique en chaîne)
-  const interDrawWeightRaw = dna[AlgoKey.INTER_DRAW_RESONANCE] || 0;
-  const totalDnaWeight = (dna[AlgoKey.MARKOV] || 0) + (dna[AlgoKey.TEMPORAL] || 0) + (dna[AlgoKey.FRACTAL] || 0) + interDrawWeightRaw || 1.0;
+  const totalDnaWeight = (dna[AlgoKey.MARKOV] || 0) + (dna[AlgoKey.TEMPORAL] || 0) + (dna[AlgoKey.FRACTAL] || 0) || 1.0;
   const dnaMarkov = (dna[AlgoKey.MARKOV] || 0) / totalDnaWeight;
   const dnaTemporal = (dna[AlgoKey.TEMPORAL] || 0) / totalDnaWeight;
   const dnaFractal = (dna[AlgoKey.FRACTAL] || 0) / totalDnaWeight;
-  const dnaInterDraw = interDrawWeightRaw / totalDnaWeight;
   
   const maxDepth = history.length - 1; // Pas de constante arbitraire "50", parcourt tout l'historique
 
@@ -225,16 +223,6 @@ const calculateOracleVector = (
     const weight = contextStrength * Math.exp(-i / decayFactor) * activation;
 
     futureDraw.gagnants.forEach(n => { associationScores[n] += weight; });
-  }
-
-  // Intégration continue du vecteur d'affinité inter-tirages déterministe (Familles étanches)
-  if (drawName && dnaInterDraw > 0.001) {
-    const interVec = calculateInterDrawVector(history, drawName);
-    const maxAssocSoFar = Math.max(Number.EPSILON, ...Array.from(associationScores));
-    for (let n = 1; n <= 90; n++) {
-      // Amplitude d'injection entièrement déterminée par la part de poids ADN normalisée
-      associationScores[n] += (interVec[n] || (5.0 / 90.0)) * dnaInterDraw * maxAssocSoFar;
-    }
   }
 
   const preds = new Set(lastPrediction?.suggestedNumbers || []);
@@ -286,7 +274,7 @@ export const calculateFusion = (
   // Regroupement des poids par vecteurs normés (accès typé via AlgoKey)
   const dnaLogic = (weights[AlgoKey.FREQUENCY] || 0) + (weights[AlgoKey.GAPS] || 0) + (weights[AlgoKey.MOMENTUM] || 0) + (weights[AlgoKey.TEMPORAL] || 0);
   const dnaPhysics = (weights[AlgoKey.SPECTRAL] || 0) + (weights[AlgoKey.FRACTAL] || 0) + (weights[AlgoKey.SPATIAL] || 0);
-  const dnaIntuition = (weights[AlgoKey.MARKOV] || 0) + (weights[AlgoKey.BAYES] || 0) + (weights[AlgoKey.AFFINITY] || 0) + (weights[AlgoKey.INTER_DRAW_RESONANCE] || 0);
+  const dnaIntuition = (weights[AlgoKey.MARKOV] || 0) + (weights[AlgoKey.BAYES] || 0) + (weights[AlgoKey.AFFINITY] || 0);
   
   // Pondération dynamique par exponentiation continue modulée par l'interactive bias
   const W_PYTHON = Math.exp(dnaLogic) * biases.logic;
@@ -439,36 +427,6 @@ export const calculateFusion = (
       sources, 
       details: { P: sP.toFixed(2), Q: sQ.toFixed(2), O: sO.toFixed(2), symbiosis: symbiosisMultiplier.toFixed(3) } 
     };
-  }
-
-  // 4. Modulation morphologique continue basée sur la projection de la somme cible (barycentre) et de la parité inter-tirages
-  const allowInterDrawMorph = (weights[AlgoKey.INTER_DRAW_RESONANCE] ?? 0) > 0;
-  const morphTarget = (drawName && allowInterDrawMorph) ? getInterDrawMorphologicalTarget(history, drawName) : null;
-  if (morphTarget) {
-    const theoreticalMeanSum = 227.5; // 5 × 45.5 : espérance exacte de la somme
-    // Amplitude de modulation dérivée : demi-largeur de la bande résiduelle de projection
-    // (incertitude statistique réelle) rapportée à la moyenne théorique — aucune borne fixe.
-    const morphAmplitude =
-      Math.max(0, (morphTarget.projectedSumMax - morphTarget.projectedSumMin) / 2) / theoreticalMeanSum;
-    const sumDeviationRatio = (morphTarget.optimalSum - theoreticalMeanSum) / theoreticalMeanSum;
-    const sumSlope = Math.tanh(sumDeviationRatio) * morphAmplitude;
-
-    // Écart relatif à l'espérance exacte de parité (45 pairs / 45 impairs)
-    const parityDeviation = (morphTarget.expectedEven - 2.5) / 2.5;
-    const paritySlope = Math.tanh(parityDeviation) * morphAmplitude * (morphTarget.tendencyStrength / 100.0);
-
-    for (let i = 1; i <= 90; i++) {
-      const numberPosition = (i - 45.5) / 45.5; // [-1.0, +1.0]
-      const sumWeight = 1.0 + (sumSlope * numberPosition);
-
-      const isEven = i % 2 === 0;
-      const parityWeight = isEven ? (1.0 + paritySlope) : (1.0 - paritySlope);
-
-      entropyCounts[i] = entropyCounts[i] * sumWeight * parityWeight;
-      if (scoreMap[i]) {
-        scoreMap[i].score = entropyCounts[i];
-      }
-    }
   }
 
   let sumScores = 0;

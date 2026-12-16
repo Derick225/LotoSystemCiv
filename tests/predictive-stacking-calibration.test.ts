@@ -144,7 +144,6 @@ describe("Stacking Dense des 18 Canaux & Simplexe Bayésien (AGENTS.md)", () => 
       machineTransferMap: new Float32Array(91),
       shadowProbabilityMap: new Float32Array(91),
       networkCorrelationMap: new Float32Array(91),
-      interDrawMap: new Float32Array(91),
     };
     features.freqMap[1] = 10;
     features.freqMap[2] = 5;
@@ -253,7 +252,7 @@ describe("Stacking Dense des 18 Canaux & Simplexe Bayésien (AGENTS.md)", () => 
     expect(totalCount).toBe(repA.evaluatedWindows * 90);
   });
 
-  it("préserve strictement les poids nuls (ex: MACHINE_TRANSFER = 0) et couvre les 25 canaux dans le dashboard", async () => {
+  it("préserve strictement les poids nuls (ex: MACHINE_TRANSFER = 0) et couvre les 24 canaux actifs dans le dashboard", async () => {
     const {
       CHANNELS_CATALOG,
       buildChannelSimplexRows,

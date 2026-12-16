@@ -11,7 +11,6 @@ import { globalCache, CACHE_CONFIG } from '../src/services/cache/CacheService';
 import { generateCombination } from '../src/services/prediction/combinationGenerator';
 import { ScoredNumber } from '../src/services/prediction/scoringEngine';
 import { FALLBACK_CALIBRATION } from '../src/shared/prediction.types';
-import { INTER_DRAW_FAMILIES } from '../src/constants';
 import {
   buildSpatialDistanceMatrix,
   computeWassersteinSoftLoss,
@@ -34,40 +33,34 @@ describe('Validation de Terrain & Audit des Caches PWA / HPC', () => {
       expect(getHpcEngineMode()).toBe('RUST_WASM');
     });
 
-    it('doit persister et restituer une matrice daffinité 90x90 avec la clé normalisée', async () => {
+    it('doit persister et restituer une matrice daffinité 90x90 avec la clé canonique par tirage', async () => {
       const affinityMatrix = new Float64Array(91 * 91);
       // Simulation d'une cooccurrence entre le 7 et le 77
       affinityMatrix[7 * 91 + 77] = 0.85;
       affinityMatrix[77 * 91 + 7] = 0.85;
 
-      const cacheKey = globalCache.getInterDrawKey('quotidien', 'Reveil', 'affinity_tensor');
-      expect(cacheKey).toBe('nexus_interdraw_quotidien_reveil_affinity_tensor');
+      const cacheKey = globalCache.generateKey('affinity_tensor', 'Reveil');
+      expect(cacheKey).toBe('nexus_affinity_tensor_Reveil');
 
       // Persistance dans le cache
-      await globalCache.set(cacheKey, Array.from(affinityMatrix), CACHE_CONFIG.HISTORY_TTL);
+      await globalCache.set(cacheKey, Array.from(affinityMatrix), CACHE_CONFIG.HISTORY_TTL, 'Reveil');
 
       // Récupération
-      const retrieved = await globalCache.get<number[]>(cacheKey);
+      const retrieved = await globalCache.get<number[]>(cacheKey, 'Reveil');
       expect(retrieved).toBeDefined();
       expect(retrieved?.length).toBe(91 * 91);
       expect(retrieved![7 * 91 + 77]).toBeCloseTo(0.85, 2);
     });
 
-    it('doit respecter strictement l\'étanchéité des 2 réseaux LONACI dans les clés de cache (AGENTS.md)', () => {
-      const fam1 = 'quotidien';
-      const fam2 = 'hebdomadaire';
+    it('doit respecter strictement l\'isolation hermétique par tirage dans les clés de cache (AGENTS.md)', () => {
+      const hist = [{ date: '01/05/2026', gagnants: [1, 2, 3, 4, 5] }];
+      const key1 = globalCache.generateCanonicalDrawKey('markov', 'Reveil', hist);
+      const key2 = globalCache.generateCanonicalDrawKey('markov', 'Etoile', hist);
+      const key3 = globalCache.generateCanonicalDrawKey('markov', 'Monday Special', hist);
+      const keyFortune = globalCache.generateCanonicalDrawKey('markov', 'Fortune', hist);
+      const keyFortuneThu = globalCache.generateCanonicalDrawKey('markov', 'Fortune Thursday', hist);
 
-      const key1 = globalCache.getInterDrawKey(fam1, 'Reveil', 'markov');
-      const key2 = globalCache.getInterDrawKey(fam1, 'Etoile', 'markov');
-      const key3 = globalCache.getInterDrawKey(fam2, 'Monday Special', 'markov');
-
-      expect(key1).toContain('quotidien');
-      expect(key2).toContain('quotidien');
-      expect(key3).toContain('hebdomadaire');
-
-      // Aucune collision ou croisement entre les réseaux fermés
-      expect(key1).not.toEqual(key3);
-      expect(key2).not.toEqual(key3);
+      expect(new Set([key1, key2, key3, keyFortune, keyFortuneThu]).size).toBe(5);
     });
   });
 

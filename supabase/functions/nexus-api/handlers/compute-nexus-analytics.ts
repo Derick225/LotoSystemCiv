@@ -4,7 +4,6 @@ import { corsHeaders } from "../../_shared/cors.ts"
 import { mean, stdDev, computeDFT, matMul, computeRobustHurst } from "../../_shared/math-utils.ts"
 import {
     resolveCanonicalDrawName,
-    getOfficialDrawNetworkId,
     isOfficialDrawWithoutMachine,
 } from "../../_shared/lotobonheur-parser.ts";
 import { DrawResult } from "../../_shared/types.ts";
@@ -294,7 +293,6 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
             status: 400
         });
     }
-    const networkId = drawName ? getOfficialDrawNetworkId(drawName) : null;
     const withoutMachine = drawName ? isOfficialDrawWithoutMachine(drawName) : false;
 
     // --- LOGIQUE DE CACHE ---
@@ -323,7 +321,6 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
                 return new Response(JSON.stringify({ 
                     success: true, 
                     drawName,
-                    networkId,
                     withoutMachine,
                     result: cached.result,
                     cached: true
@@ -342,7 +339,7 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
 
         if (fetchError) throw fetchError;
         if (!results || results.length === 0) {
-            return new Response(JSON.stringify({ success: true, drawName, networkId, withoutMachine, message: "Pas de données pour l'analyse." }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
+            return new Response(JSON.stringify({ success: true, drawName, withoutMachine, message: "Pas de données pour l'analyse." }), { headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
         }
 
         const frequencies: Record<number, number> = {};
@@ -363,7 +360,6 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
             success: true, 
             analytics: {
                 drawName,
-                networkId,
                 withoutMachine,
                 analyzedDraws: results.length,
                 hotNumbers,

@@ -78,7 +78,7 @@ export function computeWeightDistributionStats(
 }
 
 /**
- * Construit la table complète des 25 canaux actifs avec poids persistés (base),
+ * Construit la table complète des 24 canaux actifs avec poids persistés (base),
  * poids régulés en live par EpiGenome-SQ, écart Δ%, crédibilité EB et statut de preuve.
  */
 export function buildAllChannelGovernanceRows(params: {

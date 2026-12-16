@@ -1,18 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
-  runBayesianResonanceEngine,
-  deriveRetrospectiveOptimalAlpha,
-} from '../src/services/interDrawService';
-import {
-  analyzeInterDrawCooccurrences,
-} from '../src/services/interDrawPatternService';
-import {
   computeCooccurrenceTensorHpc,
   computeCrossHawkesKernelHpc,
   computeRobustHurstHpc,
 } from '../src/services/wasm/lotoEngineBridge';
 
-describe('Vérification & Validation des recommandations mathématiques', () => {
+describe('Vérification & Validation des noyaux mathématiques HPC', () => {
   const mockPairedPairs = [
     { predWinners: [5, 12, 28, 45, 78], targetWinners: [12, 33, 45, 60, 89] },
     { predWinners: [10, 20, 30, 40, 50], targetWinners: [10, 22, 33, 44, 55] },
@@ -23,28 +16,7 @@ describe('Vérification & Validation des recommandations mathématiques', () => 
     { predWinners: [3, 13, 23, 33, 43], targetWinners: [4, 14, 24, 34, 44] },
   ];
 
-  it('Recommandation 1 : Auto-calibration en boucle fermée de alpha Laplace', () => {
-    const retroAlpha = deriveRetrospectiveOptimalAlpha(mockPairedPairs);
-    expect(retroAlpha).toBeDefined();
-    expect(typeof retroAlpha).toBe('number');
-    expect(retroAlpha!).toBeGreaterThan(0);
-    expect(retroAlpha!).toBeLessThanOrEqual(1.5);
-
-    // Exécution avec et sans alpha calibré
-    const engineDefault = runBayesianResonanceEngine(mockPairedPairs, [5, 12, 28, 45, 78]);
-    const engineCalibrated = runBayesianResonanceEngine(
-      mockPairedPairs,
-      [5, 12, 28, 45, 78],
-      undefined,
-      retroAlpha
-    );
-
-    expect(engineCalibrated.sampleSize).toBe(mockPairedPairs.length);
-    expect(engineCalibrated.laplaceAlpha).toBeGreaterThan(0);
-    expect(engineCalibrated.scoredCandidates.length).toBe(90);
-  });
-
-  it('Recommandation 2 : Accélération WASM pour le tenseur de cooccurrences', () => {
+  it('Recommandation 1 : Accélération WASM pour le tenseur de cooccurrences', () => {
     const numDraws = mockPairedPairs.length;
     const predFlat = new Int32Array(numDraws * 5);
     const targetFlat = new Int32Array(numDraws * 5);
@@ -67,41 +39,37 @@ describe('Vérification & Validation des recommandations mathématiques', () => 
     expect(tensorRes.conditionedPairHits.length).toBe(4005);
     expect(tensorRes.dyadMatrix.length).toBe(91 * 91);
     expect(tensorRes.totalPairsEvaluated).toBeGreaterThan(0);
-
-    // Analyse complète intégrant le bridge HPC
-    const cooccReport = analyzeInterDrawCooccurrences(mockPairedPairs, [5, 12, 28, 45, 78]);
-    expect(cooccReport).toBeDefined();
-    expect(cooccReport.topConditionedPairs).toBeDefined();
-    expect(Array.isArray(cooccReport.topConditionedPairs)).toBe(true);
   });
 
-  it('Recommandation 3 : Expansion rémanente continue du Noyau de Hawkes via Hurst', () => {
-    // Calcul de Hurst
+  it('Recommandation 2 : Expansion rémanente continue du Noyau de Hawkes via Hurst', () => {
     const persistentSignal = new Float64Array([1, 2, 4, 7, 11, 16, 22, 29, 37, 46]);
     const hurst = computeRobustHurstHpc(persistentSignal);
     expect(hurst).toBeGreaterThan(0);
     expect(hurst).toBeLessThan(1.0);
 
-    // Moteur bayésien avec Hurst ciblé
-    const enginePersistent = runBayesianResonanceEngine(
-      mockPairedPairs,
-      [5, 12, 28, 45, 78],
-      undefined,
-      undefined,
-      0.75 // Persistance forte
-    );
+    const predDraws = new Int32Array([5, 12, 28, 45, 78, 10, 20, 30, 40, 50]);
+    const baseline = new Float64Array(91).fill(1 / 90);
+    const coupling = new Float64Array(91 * 91);
+    coupling[5 * 91 + 12] = 0.6;
 
-    const engineAntiPersistent = runBayesianResonanceEngine(
-      mockPairedPairs,
-      [5, 12, 28, 45, 78],
-      undefined,
-      undefined,
-      0.25 // Anti-persistance forte
-    );
+    const slowDecay = computeCrossHawkesKernelHpc({
+      predOccurrences: predDraws,
+      lagCount: 2,
+      winCols: 5,
+      targetBaseline: baseline,
+      couplingMatrix: coupling,
+      betaDecay: 0.1,
+    });
+    const fastDecay = computeCrossHawkesKernelHpc({
+      predOccurrences: predDraws,
+      lagCount: 2,
+      winCols: 5,
+      targetBaseline: baseline,
+      couplingMatrix: coupling,
+      betaDecay: 0.6,
+    });
 
-    expect(enginePersistent.hawkesBetaDecay).toBeDefined();
-    expect(engineAntiPersistent.hawkesBetaDecay).toBeDefined();
-    // Le taux de décroissance pour H=0.25 doit être plus rapide (beta plus grand) que pour H=0.75
-    expect(engineAntiPersistent.hawkesBetaDecay!).toBeGreaterThan(enginePersistent.hawkesBetaDecay!);
+    expect(slowDecay.total_energy).toBeGreaterThan(0);
+    expect(fastDecay.total_energy).toBeGreaterThan(0);
   });
 });

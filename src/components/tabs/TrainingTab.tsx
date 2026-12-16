@@ -26,18 +26,10 @@ import {
   type ModelDnaOrigin,
   type ModelDnaRecord,
 } from "../../services/prediction/modelDnaKnowledgeBase";
-import {
-  evaluateNetworkWalkForward,
-  type DnaGeneWalkForwardResult,
-  type NetworkWalkForwardResult,
-} from "../../services/prediction/dnaGeneSequenceService";
+import { type DnaGeneWalkForwardResult } from "../../services/prediction/dnaGeneSequenceService";
 import { evaluateDnaGeneSequencerWalkForwardAsync } from "../../services/prediction/epigenomeWalkForwardLauncher";
 import { formatForcedOutsiderLabel } from "../../services/prediction/engineConfig";
-import {
-  drawHasMachineNumbers,
-  getDrawNetworkId,
-  INTER_DRAW_NETWORKS,
-} from "../../constants";
+import { drawHasMachineNumbers } from "../../constants";
 import { fetchResults, LOTTERY_CONSTANTS } from "../../services/lotteryService";
 import { useNexusStore, useUnifiedEngineConfig } from "../../store/useNexusStore";
 import { useToast } from "../ui/Toast";
@@ -154,9 +146,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
   const [conformalWfResult, setConformalWfResult] =
     useState<DnaGeneWalkForwardResult | null>(null);
   const [isRunningConformalWf, setIsRunningConformalWf] = useState(false);
-  const [networkWfResult, setNetworkWfResult] =
-    useState<NetworkWalkForwardResult | null>(null);
-  const [isRunningNetworkWf, setIsRunningNetworkWf] = useState(false);
 
   const [dnaLineage, setDnaLineage] = useState<ModelDnaRecord[]>([]);
   const [rollingBackId, setRollingBackId] = useState<string | null>(null);
@@ -227,8 +216,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
     [drawName, cleanHistory]
   );
 
-  const networkId = getDrawNetworkId(drawName);
-
   useEffect(() => {
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
@@ -240,7 +227,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
     setLastEvolution(null);
     setBenchmarkResult(null);
     setConformalWfResult(null);
-    setNetworkWfResult(null);
 
     let isMounted = true;
     const loadWeightsAndLineage = async () => {
@@ -408,7 +394,7 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
       `Évolution lancée (${optimizerType.toUpperCase()} · ${generations} gén. · ${Math.min(sampleSize, effectiveHistory.length)} tir. · prof=${engineConfig.temporalDepth})`
     );
     addLog(
-      `Isolement strict : ${drawName} (réseau ${networkId ?? "isolé"}) | Hawkes=${engineConfig.useSpatioTemporalHawkes ? "ON" : "OFF"} | Forensique=${engineConfig.isForensicOptimized ? "ON" : "OFF"}`
+      `Isolement strict : ${drawName} | Hawkes=${engineConfig.useSpatioTemporalHawkes ? "ON" : "OFF"} | Forensique=${engineConfig.isForensicOptimized ? "ON" : "OFF"}`
     );
     audioEngine.play("scan");
 
@@ -852,54 +838,6 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
     }
   };
 
-  const handleRunNetworkWalkForward = async () => {
-    if (!networkId) {
-      showToast(
-        `Tirage "${drawName}" hors réseau officiel LONACI : walk-forward réseau désactivé (isolation stricte).`,
-        "info"
-      );
-      return;
-    }
-    setIsRunningNetworkWf(true);
-    audioEngine.play("scan");
-    try {
-      const drawNames = INTER_DRAW_NETWORKS[networkId].drawNames;
-      const entries = await Promise.all(
-        drawNames.map(async (name): Promise<[string, DrawResult[]]> => {
-          try {
-            const res = await fetchResults(name);
-            if (res.data && res.data.length > 0) return [name, res.data];
-          } catch {
-            // fallback sur cleanHistory si correspondant
-          }
-          return [name, name.toLowerCase() === drawName.toLowerCase() ? cleanHistory : []];
-        })
-      );
-      const historyByDraw = Object.fromEntries(entries);
-      const { getLocalForensicReports } = await import(
-        "../../services/postPredictionAnalysisService"
-      );
-      const allReports = await getLocalForensicReports().catch(() => []);
-      const netRes = await evaluateNetworkWalkForward({
-        networkId,
-        history: cleanHistory,
-        historyByDraw,
-        forensicReports: allReports,
-      });
-      setNetworkWfResult(netRes);
-      audioEngine.play("success");
-      showToast(
-        `Walk-Forward réseau ${networkId} : N=${netRes.totalOosDrawsCount} pas OOS (${netRes.drawsEvaluated.length} tirage(s)), p=${netRes.permutationTest.pValueTwoSided.toFixed(3)}.`,
-        netRes.totalOosDrawsCount > 0 ? "success" : "info"
-      );
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Erreur d'évaluation réseau";
-      showToast(msg, "error");
-    } finally {
-      setIsRunningNetworkWf(false);
-    }
-  };
-
   const handleNudgeGene = (key: string, value: number) => {
     if (key === AlgoKey.MACHINE_TRANSFER && !hasMachineNumbers) return;
     const updated = { ...fineTuningWeights, [key]: Math.max(0.001, value) };
@@ -1050,11 +988,8 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
 
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-mono text-slate-400 tabular-nums">
               <span>
-                Réseau{" "}
-                <strong className="text-slate-200 uppercase">
-                  {networkId ?? "ISOLÉ"}
-                </strong>{" "}
-                ({networkId ? INTER_DRAW_NETWORKS[networkId].drawNames.length : 1})
+                Périmètre{" "}
+                <strong className="text-slate-200 uppercase">ISOLÉ</strong>
               </span>
               <span className="text-slate-700">·</span>
               <span className={cleanHistory.length >= 15 ? "text-slate-200" : "text-amber-400"}>
@@ -1473,10 +1408,7 @@ export const TrainingTab: React.FC<{ drawName: string }> = ({ drawName }) => {
               cleanHistoryLength={cleanHistory.length}
               conformalWfResult={conformalWfResult}
               isRunningConformalWf={isRunningConformalWf}
-              networkWfResult={networkWfResult}
-              isRunningNetworkWf={isRunningNetworkWf}
               onRunConformalCalibration={() => void handleRunConformalCalibration()}
-              onRunNetworkWalkForward={() => void handleRunNetworkWalkForward()}
             />
           </div>
         </div>

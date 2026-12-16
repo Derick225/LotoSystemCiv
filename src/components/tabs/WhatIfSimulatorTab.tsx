@@ -289,7 +289,7 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({ drawName })
     };
   }, [debouncedRunSimulation]);
 
-  // Real Causal 25-Channel Out-Of-Sample Benchmark Contract (Baseline vs Counterfactual)
+  // Real Causal 24-Channel Out-Of-Sample Benchmark Contract (Baseline vs Counterfactual)
   const baselineOos = useMemo(
     () =>
       evaluateWhatIfOosBenchmark({
@@ -635,10 +635,10 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({ drawName })
         <div>
           <h2 className="text-lg md:text-xl font-black uppercase tracking-tight text-white flex items-center gap-2.5">
             <Sliders className="text-amber-400 size-5 shrink-0" />
-            <span>Simulateur What-If Continu 25 Canaux ({drawName})</span>
+            <span>Simulateur What-If Continu 24 Canaux ({drawName})</span>
           </h2>
           <p className="text-xs text-slate-400 mt-1">
-            Inférence différentiable sur l'ensemble des 25 algorithmes actifs, évaluation OOS
+            Inférence différentiable sur l'ensemble des 24 algorithmes actifs, évaluation OOS
             causale (Hit Lift & Brier Skill) et déploiement transactionnel.
           </p>
         </div>
@@ -696,7 +696,7 @@ export const WhatIfSimulatorTab: React.FC<{ drawName: string }> = ({ drawName })
         metrics={counterfactualOos}
         baselineMetrics={baselineOos}
         title={`Contrat OOS Contrefactuel vs Baseline (${drawName})`}
-        subtitle="Mesure causale pas-à-pas sur les 25 canaux actifs : Hit Lift, Brier Skill % et Stabilité de régime comparés aux poids globaux."
+        subtitle="Mesure causale pas-à-pas sur les 24 canaux actifs : Hit Lift, Brier Skill % et Stabilité de régime comparés aux poids globaux."
         sourceLabel="Simulateur What-If"
         onSaveScenario={handleSaveVaultScenario}
         onExportJSON={handleExportJSON}

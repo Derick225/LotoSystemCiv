@@ -3,9 +3,7 @@ import { RefreshCw, ShieldCheck } from "lucide-react";
 import { useNexusStore, useUnifiedEngineConfig } from "../../../store/useNexusStore";
 import { useToast } from "../../ui/Toast";
 import { audioEngine } from "../../../utils/audioEngine";
-import type { InterDrawFamilyId } from "../../../constants";
 import {
-  evaluateInterDrawWalkForwardOos,
   evaluateNeuralGraphWalkForwardOos,
   evaluateSignalDomainWalkForwardOos,
   type DomainWalkForwardOosComparison,
@@ -25,7 +23,6 @@ export interface SignalOosBenchmarkPanelProps {
   domain: SignalOosDomain;
   title: string;
   subtitle: string;
-  familyId?: InterDrawFamilyId;
   strategySlug?: string;
 }
 
@@ -35,7 +32,6 @@ const DOMAIN_SOURCE_LABELS: Record<SignalOosDomain, string> = {
   spectral: "Spectre FFT & Ondelettes",
   fractal: "Régime Fractal & Chaos",
   spatial: "Champ Spatial & Gravité",
-  interdraw: "Relations Inter-Tirages",
   neural_graph: "Graphe Neuronal d'Affinité",
 };
 
@@ -44,7 +40,6 @@ export const SignalOosBenchmarkPanel: React.FC<SignalOosBenchmarkPanelProps> = (
   domain,
   title,
   subtitle,
-  familyId,
   strategySlug,
 }) => {
   const history = useNexusStore((state) => state.history);
@@ -62,22 +57,14 @@ export const SignalOosBenchmarkPanel: React.FC<SignalOosBenchmarkPanelProps> = (
   useEffect(() => {
     setComparison(null);
     setSavedNotice(false);
-  }, [drawName, domain, familyId]);
+  }, [drawName, domain]);
 
   const runOosEvaluation = useCallback(async () => {
     audioEngine.play("click");
     setLoading(true);
     try {
       let res: DomainWalkForwardOosComparison;
-      if (domain === "interdraw") {
-        res = await evaluateInterDrawWalkForwardOos({
-          drawName,
-          history,
-          familyId,
-          weights: globalWeights,
-          depth,
-        });
-      } else if (domain === "neural_graph") {
+      if (domain === "neural_graph") {
         res = await evaluateNeuralGraphWalkForwardOos({
           drawName,
           history,
@@ -106,7 +93,6 @@ export const SignalOosBenchmarkPanel: React.FC<SignalOosBenchmarkPanelProps> = (
     domain,
     drawName,
     history,
-    familyId,
     globalWeights,
     depth,
     engineConfig.temporalDepth,

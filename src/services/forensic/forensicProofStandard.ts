@@ -5,7 +5,6 @@ import { calculateWeylDiscrepancy, calculateGrassbergerProcaccia } from '../math
 import { calculateHawkesIntensity } from '../temporalAnalysisService';
 import { computeModelDnaFingerprint } from '../prediction/modelDnaKnowledgeBase';
 import { normalizeWeights, getDefaultWeights } from '../prediction/weightsManager';
-import { getPrimaryInterDrawFamily } from '../../constants';
 import { applyOptimizedWeights } from '../prediction/optimizationController';
 import { logger } from '../../utils/logger';
 
@@ -213,7 +212,7 @@ export function buildUnifiedForensicScenario(params: {
   const normalized = normalizeWeights(appliedWeights);
   const now = new Date().toISOString();
   const fingerprint = computeModelDnaFingerprint(drawName, normalized);
-  const family = getPrimaryInterDrawFamily(drawName)?.name || 'ISOLATED';
+  const family = 'ISOLATED';
   const id = `SCENARIO_${scenarioType}_${drawName}_${Date.now().toString(36).toUpperCase()}`;
 
   return {

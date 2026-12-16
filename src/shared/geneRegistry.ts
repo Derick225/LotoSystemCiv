@@ -152,12 +152,6 @@ export const CANONICAL_GENE_REGISTRY: readonly CanonicalGeneDefinition[] = [
     description: 'carry-over cinématique du plateau Machine vers les Gagnants ; forcé à 0 sur les tirages sans machine',
   },
   {
-    key: 'inter_draw_resonance' as AlgoKey,
-    label: 'Résonance Inter-Tirages',
-    category: 'Fréquentiel & Transition',
-    description: 'flux inter-tirages à réseaux étanches hebdomadaire/quotidien',
-  },
-  {
     key: 'jaccard' as AlgoKey,
     label: 'Similitude de Jaccard',
     category: 'Mathématique & Structural',
@@ -189,7 +183,6 @@ export const CANONICAL_GENE_KEY_LIST = [
   'isolation_anomaly',
   'gap_band_sequence',
   'machine_transfer',
-  'inter_draw_resonance',
   'jaccard',
 ] as const;
 

@@ -16,7 +16,6 @@ export const createAlgorithmTestContext = (
     machineTransferMap: new Float32Array(91),
     shadowProbabilityMap: new Float32Array(91),
     networkCorrelationMap: new Float32Array(91),
-    interDrawMap: new Float32Array(91),
   },
   advancedMetrics: {},
   deterministicSeed: 1,

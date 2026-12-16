@@ -44,7 +44,6 @@ const ARCHETYPE_FAMILIES: ReadonlyArray<{
     name: "Cycle Harmonique",
     keys: new Set<string>([
       AlgoKey.SPECTRAL,
-      AlgoKey.INTER_DRAW_RESONANCE,
       AlgoKey.NETWORK_CORRELATION,
       AlgoKey.GAP_CADENCE,
       AlgoKey.INTER_MONTHLY_RESONANCE,

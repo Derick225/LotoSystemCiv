@@ -376,21 +376,17 @@ export const StrictDrawValidationModal: React.FC<StrictDrawValidationModalProps>
             <div className="space-y-6">
               {/* Parameter cards grid */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {/* Card 1: Identification & Famille */}
+                {/* Card 1: Identification & Isolation */}
                 <div className="bg-slate-950/60 border border-slate-800 rounded-xl p-4">
                   <div className="flex items-center gap-2 text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
                     <Layers className="w-3.5 h-3.5 text-cyan-400" />
-                    Famille Inter-Tirages
+                    Périmètre Hermétique
                   </div>
                   <div className="text-sm font-bold text-slate-100">
-                    {liveParams?.family?.name || "Autonome / Hors Famille"}
+                    {drawName} (Autonome)
                   </div>
                   <div className="text-xs text-slate-400 mt-1">
-                    {liveParams?.family ? (
-                      <span className="text-emerald-400">Étanche ({liveParams.family.shortName})</span>
-                    ) : (
-                      "Aucune corrélation inter-tirages permise"
-                    )}
+                    <span className="text-emerald-400">Isolation stricte par tirage</span> — zéro couplage inter-tirages
                   </div>
                   <div className="mt-3 pt-3 border-t border-slate-800/60 flex justify-between text-xs text-slate-400">
                     <span>Historique purifié :</span>
@@ -546,12 +542,10 @@ export const StrictDrawValidationModal: React.FC<StrictDrawValidationModalProps>
                         : `Poids Transfert Machine = ${(liveParams?.machineTransferWeight || 0).toFixed(4)} (0.00 requis).`,
                     },
                     {
-                      id: "rule_families",
-                      principle: "Familles Inter-Tirages Étanches",
-                      status: liveParams?.family ? "CONFORME" : "ATTENTION",
-                      description: liveParams?.family
-                        ? `Famille ${liveParams.family.name} (${liveParams.family.shortName}). Zéro interférence extérieure.`
-                        : "Tirage isolé sans transfert inter-tirages.",
+                      id: "rule_hermetic_perimeter",
+                      principle: "Étanchéité Stricte du Tirage",
+                      status: "CONFORME",
+                      description: `Exécution autonome sur "${drawName}" sans transfert ni réseau inter-tirages.`,
                     },
                     {
                       id: "rule_deterministic",

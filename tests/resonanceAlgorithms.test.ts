@@ -1,11 +1,9 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { interDrawResonancePlugin } from '../src/services/prediction/algorithms/interDrawResonance';
 import { interMonthlyResonancePlugin } from '../src/services/prediction/algorithms/interMonthlyResonance';
 import { algorithmRegistry, AlgorithmContext } from '../src/services/prediction/algorithmRegistry';
 import { initCoreAlgorithms } from '../src/services/prediction/algorithms';
 import { AlgoKey } from '../src/shared/prediction.types';
 import { DrawResult } from '../src/types';
-import { globalCache, CACHE_TTL } from '../src/services/cache/CacheService';
 import { createAlgorithmTestContext } from '../src/services/prediction/algorithms/testFixtures';
 import { getDefaultWeights } from '../src/services/prediction/weightsManager';
 
@@ -77,101 +75,12 @@ describe('VÉRIFICATION EXPERTE DES ALGORITHMES DE RÉSONANCE', () => {
     drawName: 'Fortune',
     weights: {
       ...getDefaultWeights(),
-      [AlgoKey.INTER_DRAW_RESONANCE]: 1.0,
       [AlgoKey.INTER_MONTHLY_RESONANCE]: 1.0,
     },
     statisticalBounds: { ...createAlgorithmTestContext(mockHistory).statisticalBounds, hurstExponent: 0.58 }
   };
 
-  // Amorçage honnête du cache L1 : historique du prédécesseur direct de Fortune
-  // (Premiere Heure, Mercredi 10:00) fourni explicitement au moteur, qui ne
-  // fabrique jamais un tirage manquant (politique zéro fausse donnée).
-  const seedPredecessorHistory = async () => {
-    const predHistory: DrawResult[] = mockHistory.map((d) => ({
-      ...d,
-      id: `pred_${d.id}`,
-      tirage: 'Premiere Heure',
-      drawName: 'Premiere Heure',
-    }));
-    await globalCache.set(
-      globalCache.generateKey('history', 'Premiere Heure'),
-      predHistory,
-      CACHE_TTL.HISTORY,
-      'Premiere Heure'
-    );
-  };
-
-  describe('1. Algorithme inter_draw_resonance (Résonance Inter-Tirages)', () => {
-    it('est conforme aux règles du registre et strictement déterministe', () => {
-      expect(interDrawResonancePlugin.key).toBe(AlgoKey.INTER_DRAW_RESONANCE);
-      expect(interDrawResonancePlugin.isStrictlyDeterministic).toBe(true);
-      expect(interDrawResonancePlugin.category).toBe('core');
-      expect(interDrawResonancePlugin.stability).toBe('stable');
-    });
-
-    it('génère des scores continus [0, 100] et des confidences [0, 1] sur les 90 numéros', async () => {
-      await seedPredecessorHistory();
-      const ctx = { ...baseContext, pluginCache: {} };
-      interDrawResonancePlugin.precompute(ctx);
-
-      for (let n = 1; n <= 90; n++) {
-        const res = interDrawResonancePlugin.evaluate(n, ctx);
-        expect(res.score).toBeGreaterThanOrEqual(0);
-        expect(res.score).toBeLessThanOrEqual(100);
-        expect(Number.isFinite(res.score)).toBe(true);
-        expect(res.confidence).toBeGreaterThanOrEqual(0);
-        expect(res.confidence).toBeLessThanOrEqual(1);
-        expect(res.metadata).toBeDefined();
-        expect(res.metadata.familyId).toBe('quotidien');
-      }
-    });
-
-    it('respecte le déterminisme absolu (100% reproductible)', () => {
-      const ctx1 = { ...baseContext, pluginCache: {} };
-      const ctx2 = { ...baseContext, pluginCache: {} };
-
-      interDrawResonancePlugin.precompute(ctx1);
-      interDrawResonancePlugin.precompute(ctx2);
-
-      for (let n = 1; n <= 90; n++) {
-        const r1 = interDrawResonancePlugin.evaluate(n, ctx1);
-        const r2 = interDrawResonancePlugin.evaluate(n, ctx2);
-        expect(r1.score).toBe(r2.score);
-        expect(r1.confidence).toBe(r2.confidence);
-      }
-    });
-
-    it('décompose le signal en 4 canaux continus et attribue les drapeaux harmoniques', async () => {
-      await seedPredecessorHistory();
-      const ctx = { ...baseContext, pluginCache: {} };
-      interDrawResonancePlugin.precompute(ctx);
-
-      // On vérifie qu'au moins un numéro possède des métadonnées de canal
-      let foundTransition = false;
-      let foundCarryOver = false;
-
-      for (let n = 1; n <= 90; n++) {
-        const res = interDrawResonancePlugin.evaluate(n, ctx);
-        if (res.metadata.transitionScore > 0) foundTransition = true;
-        if (res.metadata.flags?.includes('REPORT_DIRECT')) foundCarryOver = true;
-      }
-
-      expect(foundTransition).toBe(true);
-      expect(foundCarryOver).toBe(true);
-    });
-
-    it('gère élégamment les tirages non reliés ou hors famille (scores neutres 50.0)', () => {
-      const ctx = { ...baseContext, drawName: 'all', pluginCache: {} };
-      interDrawResonancePlugin.precompute(ctx);
-
-      const res = interDrawResonancePlugin.evaluate(7, ctx);
-      expect(res.score).toBe(50.0);
-      expect(res.confidence).toBe(0.5);
-      expect(res.metadata.familyId).toBe('NONE');
-    });
-  });
-
-  describe('2. Algorithme inter_monthly_resonance (Résonance Inter-Mensuelle)', () => {
+  describe('1. Algorithme inter_monthly_resonance (Résonance Inter-Mensuelle)', () => {
     it('est conforme aux règles du registre et strictement déterministe', () => {
       expect(interMonthlyResonancePlugin.key).toBe(AlgoKey.INTER_MONTHLY_RESONANCE);
       expect(interMonthlyResonancePlugin.isStrictlyDeterministic).toBe(true);
@@ -226,15 +135,14 @@ describe('VÉRIFICATION EXPERTE DES ALGORITHMES DE RÉSONANCE', () => {
     });
   });
 
-  describe('3. Intégration globale dans AlgorithmRegistry', () => {
-    it('vérifie que les deux algorithmes sont enregistrés et actifs', () => {
-      const drawPlugin = algorithmRegistry.find(p => p.key === AlgoKey.INTER_DRAW_RESONANCE);
+  describe('2. Intégration globale dans AlgorithmRegistry', () => {
+    it('vérifie que inter_monthly_resonance est enregistré et que inter_draw_resonance est retiré', () => {
       const monthlyPlugin = algorithmRegistry.find(p => p.key === AlgoKey.INTER_MONTHLY_RESONANCE);
+      const removedDrawPlugin = algorithmRegistry.find(p => (p.key as string) === 'inter_draw_resonance');
 
-      expect(drawPlugin).toBeDefined();
       expect(monthlyPlugin).toBeDefined();
-      expect(drawPlugin?.isStrictlyDeterministic).toBe(true);
       expect(monthlyPlugin?.isStrictlyDeterministic).toBe(true);
+      expect(removedDrawPlugin).toBeUndefined();
     });
   });
 });

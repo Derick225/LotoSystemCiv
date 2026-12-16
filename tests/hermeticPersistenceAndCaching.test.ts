@@ -5,7 +5,8 @@ import {
   auditHermeticPersistence,
   repairHermeticPersistence,
 } from '../src/services/storage/hermeticStorageGuard';
-import { getDrawNetworkId, areDrawsInSameNetwork } from '../src/config/networks';
+import { normalizeDrawName } from '../src/config/networks';
+import { purifyHistoryForDraw } from '../src/utils/arrayUtils';
 import { DrawResult } from '../src/types';
 
 describe('Axe 3 : Persistance, Données & Caching Hermétique (AGENTS.md)', () => {
@@ -13,39 +14,29 @@ describe('Axe 3 : Persistance, Données & Caching Hermétique (AGENTS.md)', () =
     await globalCache.clearAll();
   });
 
-  describe('1. Isolation Hermétique des Clés de Cache (AGENTS.md)', () => {
-    it('génère des clés conformes à nexus_interdraw_${networkId}_${drawName}', () => {
-      // Tirage Hebdomadaire (Monday Special)
-      const keyHebdo = globalCache.getInterDrawKey('hebdomadaire', 'Monday Special');
-      expect(keyHebdo).toBe('nexus_interdraw_hebdomadaire_monday_special');
-      expect(globalCache.isHermeticInterDrawKey(keyHebdo)).toBe(true);
+  describe('1. Isolation Hermétique des Clés de Cache Par Tirage (AGENTS.md)', () => {
+    it('génère des clés canoniques distinctes par tirage via generateCanonicalDrawKey et generateKey', () => {
+      const sampleHist = [{ date: '2026-10-25', gagnants: [1, 2, 3, 4, 5] }];
+      const keyMon = globalCache.generateCanonicalDrawKey('prediction', 'Monday Special', sampleHist);
+      const keyRev = globalCache.generateCanonicalDrawKey('prediction', 'Reveil', sampleHist);
+      const keyFort = globalCache.generateCanonicalDrawKey('prediction', 'Fortune', sampleHist);
+      const keyFortThu = globalCache.generateCanonicalDrawKey('prediction', 'Fortune Thursday', sampleHist);
 
-      // Tirage Quotidien (Reveil)
-      const keyQuotidien = globalCache.getInterDrawKey('quotidien', 'Reveil');
-      expect(keyQuotidien).toBe('nexus_interdraw_quotidien_reveil');
-      expect(globalCache.isHermeticInterDrawKey(keyQuotidien)).toBe(true);
+      expect(new Set([keyMon, keyRev, keyFort, keyFortThu]).size).toBe(4);
+      expect(globalCache.generateKey('history', normalizeDrawName('Fortune Thursday'))).toBe(
+        'nexus_history_fortune thursday'
+      );
     });
 
-    it('résout automatiquement le réseau canonique à partir du nom du tirage', () => {
-      // Même si l'appelant passe une famille générique ou partielle, la clé se résout sur le réseau officiel
-      const keyResolved1 = globalCache.getInterDrawKey('unknown', 'Lucky Tuesday');
-      expect(keyResolved1).toBe('nexus_interdraw_hebdomadaire_lucky_tuesday');
+    it('empêche la contamination croisée entre tirages via purifyHistoryForDraw', () => {
+      const draws: DrawResult[] = [
+        { id: '1', drawName: 'Monday Special', date: '2026-10-19', gagnants: [1, 2, 3, 4, 5], machine: [] },
+        { id: '2', drawName: 'National', date: '2026-10-24', gagnants: [6, 7, 8, 9, 10], machine: [] },
+        { id: '3', drawName: 'Reveil', date: '2026-10-25', gagnants: [11, 12, 13, 14, 15], machine: [] },
+      ];
 
-      const keyResolved2 = globalCache.getInterDrawKey('unknown', 'Akwaba');
-      expect(keyResolved2).toBe('nexus_interdraw_quotidien_akwaba');
-
-      const keyResolved3 = globalCache.getInterDrawKey('unknown', 'TirageInconnuHorsReseau');
-      expect(keyResolved3).toBe('nexus_interdraw_quotidien_tirageinconnuhorsreseau');
-    });
-
-    it('empêche la contamination croisée entre réseaux fermés', () => {
-      expect(areDrawsInSameNetwork('Monday Special', 'National')).toBe(true);
-      expect(areDrawsInSameNetwork('Reveil', 'Etoile')).toBe(true);
-
-      // Croisement interdit : lundi 19h55 (Hebdo) et lundi 10h (Quotidien) sont étanches
-      expect(areDrawsInSameNetwork('Monday Special', 'Reveil')).toBe(false);
-      expect(getDrawNetworkId('Monday Special')).toBe('hebdomadaire');
-      expect(getDrawNetworkId('Reveil')).toBe('quotidien');
+      expect(purifyHistoryForDraw('Monday Special', draws).map((d) => d.id)).toEqual(['1']);
+      expect(purifyHistoryForDraw('Reveil', draws).map((d) => d.id)).toEqual(['3']);
     });
   });
 
@@ -120,8 +111,8 @@ describe('Axe 3 : Persistance, Données & Caching Hermétique (AGENTS.md)', () =
       const audit = await auditHermeticPersistence();
       expect(audit).toBeDefined();
       expect(audit.timestamp).toBeGreaterThan(0);
-      expect(audit.networkHermeticityScore).toBeGreaterThanOrEqual(0);
-      expect(audit.networkHermeticityScore).toBeLessThanOrEqual(100);
+      expect(audit.drawIsolationScore).toBeGreaterThanOrEqual(0);
+      expect(audit.drawIsolationScore).toBeLessThanOrEqual(100);
       expect(['HEALTHY', 'DEGRADED', 'CORRUPTED']).toContain(audit.healthStatus);
     });
 

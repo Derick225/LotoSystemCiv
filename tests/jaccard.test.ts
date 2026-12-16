@@ -57,7 +57,6 @@ describe('Jaccard Algorithm Plugin', () => {
       machineTransferMap: new Float32Array(91).fill(0),
       shadowProbabilityMap: new Float32Array(91).fill(0.5),
       networkCorrelationMap: new Float32Array(91).fill(0.2),
-      interDrawMap: new Float32Array(91).fill(0.01)
     };
 
     const weights: any = {

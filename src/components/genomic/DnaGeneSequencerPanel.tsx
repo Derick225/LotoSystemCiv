@@ -16,14 +16,12 @@ import { useToast } from "../ui/Toast";
 import { audioEngine } from "../../utils/audioEngine";
 import {
   runUnifiedDnaGeneSequencer,
-  evaluateNetworkWalkForward,
   CHROMOSOMAL_ARM_LABELS,
   type ChromosomalArm,
   type GeneExpressionState,
   type DnaGeneSynthesisResult,
   type DnaGeneNode,
   type DnaGeneWalkForwardResult,
-  type NetworkWalkForwardResult,
   type EpigenomeDetectionSeverity,
   type DnaGeneProofStatus,
 } from "../../services/prediction/dnaGeneSequenceService";
@@ -32,12 +30,7 @@ import {
   blendWeightsWithEpigenome,
   computeContinuousEpigenomeApplyFactor,
 } from "../../services/prediction/epigenomeLiveAdapter";
-import {
-  drawHasMachineNumbers,
-  getDrawNetworkId,
-  INTER_DRAW_NETWORKS,
-} from "../../constants";
-import { fetchResults } from "../../services/lotteryService";
+import { drawHasMachineNumbers } from "../../constants";
 import type { DrawResult } from "../../types";
 import { AlgoKey } from "../../shared/prediction.types";
 import { OosBenchmarkContractStrip } from "../tabs/backtest/OosBenchmarkContractStrip";
@@ -185,8 +178,6 @@ export const DnaGeneSequencerPanel: React.FC<{
   const [sortAsc, setSortAsc] = useState<boolean>(true);
   const [walkForward, setWalkForward] = useState<DnaGeneWalkForwardResult | null>(null);
   const [wfLoading, setWfLoading] = useState<boolean>(false);
-  const [networkWf, setNetworkWf] = useState<NetworkWalkForwardResult | null>(null);
-  const [networkWfLoading, setNetworkWfLoading] = useState<boolean>(false);
   const [selectedCouplingPair, setSelectedCouplingPair] = useState<{
     geneA: AlgoKey;
     geneB: AlgoKey;
@@ -230,54 +221,8 @@ export const DnaGeneSequencerPanel: React.FC<{
     }
   }, [drawName, history, globalWeights, reports]);
 
-  const handleRunNetworkWalkForward = async () => {
-    const resolvedNetworkId = getDrawNetworkId(drawName);
-    if (!resolvedNetworkId) {
-      showToast(
-        `Tirage "${drawName}" hors réseau officiel LONACI : walk-forward réseau désactivé.`,
-        "info"
-      );
-      return;
-    }
-    try {
-      setNetworkWfLoading(true);
-      audioEngine.play("scan");
-      const drawNames = INTER_DRAW_NETWORKS[resolvedNetworkId].drawNames;
-      const entries = await Promise.all(
-        drawNames.map(async (name): Promise<[string, DrawResult[]]> => {
-          try {
-            const res = await fetchResults(name);
-            if (res.data && res.data.length > 0) return [name, res.data];
-          } catch {
-            // fallback local sur historique actif si correspondant
-          }
-          return [name, name.toLowerCase() === drawName.toLowerCase() ? history : []];
-        })
-      );
-      const historyByDraw = Object.fromEntries(entries);
-      const netRes = await evaluateNetworkWalkForward({
-        networkId: resolvedNetworkId,
-        history,
-        historyByDraw,
-        forensicReports: reports,
-      });
-      setNetworkWf(netRes);
-      audioEngine.play("success");
-      showToast(
-        `Évaluation réseau ${resolvedNetworkId} : N=${netRes.totalOosDrawsCount} pas OOS sur ${netRes.drawsEvaluated.length} tirage(s), p=${netRes.permutationTest.pValueTwoSided.toFixed(3)}.`,
-        netRes.totalOosDrawsCount > 0 ? "success" : "info"
-      );
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Erreur d'évaluation réseau";
-      showToast(`Erreur walk-forward réseau : ${msg}`, "error");
-    } finally {
-      setNetworkWfLoading(false);
-    }
-  };
-
   useEffect(() => {
     setWalkForward(null);
-    setNetworkWf(null);
     runDryAnalysis();
   }, [runDryAnalysis]);
 
@@ -441,10 +386,6 @@ export const DnaGeneSequencerPanel: React.FC<{
       : 0;
 
   const hasMachine = drawHasMachineNumbers(drawName, history);
-  const networkId = getDrawNetworkId(drawName);
-  const networkLabel = networkId
-    ? `${networkId === "hebdomadaire" ? "Hebdomadaire" : "Quotidien"} (${INTER_DRAW_NETWORKS[networkId].drawNames.length})`
-    : "Isolé";
   const { applyFactor: liveGammaEpi, weightedMeanEbCredibility } =
     computeContinuousEpigenomeApplyFactor(result);
   const liveBlendedWeights = blendWeightsWithEpigenome(
@@ -477,8 +418,6 @@ export const DnaGeneSequencerPanel: React.FC<{
               <span className="text-cyan-400 font-semibold">Séquenceur Épistasique ADN</span>
               <span aria-hidden="true">·</span>
               <span>{drawName}</span>
-              <span aria-hidden="true">·</span>
-              <span>Réseau {networkLabel}</span>
               <span aria-hidden="true">·</span>
               <span className="text-emerald-400 tabular-nums">
                 γ_epi {(liveGammaEpi * 100).toFixed(1)}%
@@ -1122,7 +1061,7 @@ export const DnaGeneSequencerPanel: React.FC<{
         })()}
       </section>
 
-      {/* Table complète des 25 gènes ADN */}
+      {/* Table complète des 24 gènes ADN */}
       <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <h4 className="text-base font-semibold text-white">
@@ -1358,26 +1297,11 @@ export const DnaGeneSequencerPanel: React.FC<{
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               onClick={handleRunWalkForward}
-              disabled={wfLoading || networkWfLoading || loading}
+              disabled={wfLoading || loading}
               className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
             >
               <RefreshCw size={14} className={wfLoading ? "animate-spin text-cyan-400" : "text-cyan-400"} />
               {wfLoading ? "Évaluation OOS..." : "Lancer Walk-Forward"}
-            </button>
-
-            <button
-              onClick={handleRunNetworkWalkForward}
-              disabled={!networkId || networkWfLoading || wfLoading || loading}
-              className="px-4 py-2.5 bg-slate-950 hover:bg-slate-800 text-cyan-300 border border-cyan-500/40 rounded-xl text-xs font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-            >
-              <Activity size={14} className={networkWfLoading ? "animate-spin" : ""} />
-              {networkWfLoading
-                ? "Agrégation Réseau..."
-                : networkId === "quotidien"
-                ? "Walk-Forward Réseau (Quotidien · 22)"
-                : networkId === "hebdomadaire"
-                ? "Walk-Forward Réseau (Hebdo · 6)"
-                : "Walk-Forward Réseau (Isolé)"}
             </button>
           </div>
         </div>
@@ -1636,124 +1560,6 @@ export const DnaGeneSequencerPanel: React.FC<{
           </div>
         )}
 
-        {networkWf && (
-          <div className="pt-4 border-t border-slate-800 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3 text-xs font-mono">
-              <div className="text-slate-200">
-                Agrégation Réseau <span className="text-cyan-400 font-semibold uppercase">{networkWf.networkId}</span>{" "}
-                (évaluation seule · {networkWf.drawsEvaluated.length} tirage(s) isolé(s), N={networkWf.totalOosDrawsCount} pas OOS)
-              </div>
-              <span
-                className={
-                  networkWf.verdict === "OUTPERFORMS_BASELINE"
-                    ? "text-emerald-400 font-semibold"
-                    : networkWf.verdict === "UNDERPERFORMS_BASELINE"
-                      ? "text-amber-400 font-semibold"
-                      : "text-slate-400"
-                }
-              >
-                {networkWf.verdict === "OUTPERFORMS_BASELINE"
-                  ? "Surperformance réseau vérifiée"
-                  : networkWf.verdict === "UNDERPERFORMS_BASELINE"
-                    ? "Sous la Baseline sur le réseau"
-                    : networkWf.verdict === "PARITY_WITH_BASELINE"
-                      ? "Parité statistique réseau"
-                      : "Données réseau insuffisantes"}
-              </span>
-            </div>
-
-            {networkWf.totalOosDrawsCount > 0 && (
-              <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                  <div className="p-3.5 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
-                    <div className="text-xs text-slate-400">Permutation Réseau (N={networkWf.permutationTest.sampleSize})</div>
-                    <div className="text-lg font-mono font-bold text-white tabular-nums">
-                      p={networkWf.permutationTest.pValueTwoSided.toFixed(3)} · p₁={networkWf.permutationTest.pValueOneSidedPositive.toFixed(3)}
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      IC95% [{networkWf.permutationTest.ciLower95 >= 0 ? "+" : ""}{networkWf.permutationTest.ciLower95.toFixed(3)} ; {networkWf.permutationTest.ciUpper95 >= 0 ? "+" : ""}{networkWf.permutationTest.ciUpper95.toFixed(3)}] · {networkWf.permutationTest.exactEnumeration ? "Exact 2^N" : "MC seedé"}
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
-                    <div className="text-xs text-slate-400">Hits Top-5 Réseau (Epi / Base)</div>
-                    <div className="text-lg font-mono font-bold text-white tabular-nums">
-                      {networkWf.meanHitsTop5Epigenome.toFixed(3)} / {networkWf.meanHitsTop5Baseline.toFixed(3)}
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      Δ = {networkWf.deltaMeanHitsTop5 >= 0 ? "+" : ""}{networkWf.deltaMeanHitsTop5.toFixed(4)}
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
-                    <div className="text-xs text-slate-400">BSS Réseau vs Baseline</div>
-                    <div
-                      className={`text-lg font-mono font-bold tabular-nums ${
-                        networkWf.brierSkillScoreVsBaseline >= 0 ? "text-emerald-400" : "text-amber-400"
-                      }`}
-                    >
-                      {networkWf.brierSkillScoreVsBaseline >= 0 ? "+" : ""}
-                      {(networkWf.brierSkillScoreVsBaseline * 100).toFixed(2)}%
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      Estimateurs strictement par tirage
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 bg-slate-950/60 border border-slate-800/80 rounded-xl space-y-1">
-                    <div className="text-xs text-slate-400">Log-Loss &amp; AUC Moyens</div>
-                    <div className="text-lg font-mono font-bold text-white tabular-nums">
-                      {networkWf.meanLogLossEpigenome.toFixed(4)} · AUC {networkWf.meanAucEpigenome.toFixed(3)}
-                    </div>
-                    <div className="text-[11px] font-mono text-slate-400 tabular-nums">
-                      {networkWf.drawsEvaluated.length} tirage(s) évalué(s)
-                    </div>
-                  </div>
-                </div>
-
-                <div className="overflow-x-auto border border-slate-800 rounded-xl">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="bg-slate-950/90 border-b border-slate-800 text-[11px] font-mono text-slate-400 uppercase tracking-wider">
-                        <th className="py-2 px-3">Tirage Isolé</th>
-                        <th className="py-2 px-3 text-right">Pas OOS</th>
-                        <th className="py-2 px-3 text-right">Hits Epi / Base</th>
-                        <th className="py-2 px-3 text-right">BSS</th>
-                        <th className="py-2 px-3 text-right">LogLoss / AUC</th>
-                        <th className="py-2 px-3 text-right">p (Perm.)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/70 text-xs font-mono tabular-nums">
-                      {networkWf.perDrawResults.map((d) => (
-                        <tr key={d.drawName} className="hover:bg-slate-950/50">
-                          <td className="py-2 px-3 text-slate-200 font-sans font-medium">{d.drawName}</td>
-                          <td className="py-2 px-3 text-right text-slate-400">{d.evaluatedDrawsCount}</td>
-                          <td className="py-2 px-3 text-right text-slate-200">
-                            {d.meanHitsTop5Epigenome.toFixed(2)} / {d.meanHitsTop5Baseline.toFixed(2)}
-                          </td>
-                          <td
-                            className={`py-2 px-3 text-right ${
-                              d.brierSkillScoreVsBaseline >= 0 ? "text-emerald-400" : "text-amber-400"
-                            }`}
-                          >
-                            {d.brierSkillScoreVsBaseline >= 0 ? "+" : ""}
-                            {(d.brierSkillScoreVsBaseline * 100).toFixed(2)}%
-                          </td>
-                          <td className="py-2 px-3 text-right text-slate-300">
-                            {d.meanLogLossEpigenome.toFixed(4)} · {d.meanAucEpigenome.toFixed(3)}
-                          </td>
-                          <td className="py-2 px-3 text-right text-slate-300">
-                            {d.permutationTest.pValueTwoSided.toFixed(3)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </>
-            )}
-          </div>
-        )}
       </section>
 
       {/* Piste d'audit causal */}

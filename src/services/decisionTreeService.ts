@@ -8,7 +8,7 @@ import { getMirrorNumber, getComplement90 } from '../config/networks';
 export const FEATURES_LABELS = [
   'Critical Gap', 'Frequency', 'Shadow',
   'Consensus Trap', 'Neighbor', 'Machine Leak', 'Norm Gap',
-  'Harmonic Resonance', 'Inter-Draw Flux', 'Spectral Memory'
+  'Harmonic Resonance', 'Flux Carry-Over', 'Spectral Memory'
 ];
 
 // Cache stable basé sur une clé string unique (drawName + historique + head draw id)
@@ -415,12 +415,12 @@ const extractNumericFeatures = (
   }
   const harmonicFeature = Math.min(1.0, harmonicSum / Math.max(1, contextState.lastDrawWinners.length));
 
-  // F. Inter-Draw Flux (Report direct carry-over et advection de voisinage)
+  // F. Flux Carry-Over (Report direct intra-tirage et advection de voisinage)
   let carrySum = 0;
   for (const w of contextState.lastDrawWinners) {
     if (w === num) carrySum += 1.0;
   }
-  const interDrawFluxFeature = Math.min(1.0, carrySum * 0.7 + neighborFeature * 0.3);
+  const carryOverSpatialFeature = Math.min(1.0, carrySum * 0.7 + neighborFeature * 0.3);
 
   // G. Spectral Memory (Résonance harmonique sur le cycle moyen d'apparition 90/5 = 18 tirages)
   const expectedPeriod = 90.0 / 5.0;
@@ -436,7 +436,7 @@ const extractNumericFeatures = (
     machineFeature,
     normGapFeature,
     harmonicFeature,
-    interDrawFluxFeature,
+    carryOverSpatialFeature,
     spectralMemoryFeature
   ];
 
@@ -719,7 +719,7 @@ const computeSubVoteSignals = (
   featureValues: number[],
   effectiveFeatures: string[]
 ): { spatial: number; structural: number } => {
-  const spatialLabels = new Set(['Neighbor', 'Harmonic Resonance', 'Inter-Draw Flux']);
+  const spatialLabels = new Set(['Neighbor', 'Harmonic Resonance', 'Flux Carry-Over']);
   const structuralLabels = new Set(['Critical Gap', 'Norm Gap', 'Spectral Memory', 'Frequency']);
 
   let spatialSum = 0;

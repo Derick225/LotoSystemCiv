@@ -2,11 +2,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { useNexusStore } from "../../store/useNexusStore";
 import { generateGlobalForensicSynthesis } from "../../services/geminiService";
 import { getLocalForensicReports } from "../../services/postPredictionAnalysisService";
-import {
-  drawHasMachineNumbers,
-  getPrimaryInterDrawFamily,
-  isDrawInInterDrawFamily,
-} from "../../constants";
+import { drawHasMachineNumbers } from "../../constants";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { ForensicReport } from "../../types";
 import { LABELS_MAP } from "../../hooks/useAlgorithmSync";
@@ -154,16 +150,12 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
   >("entropy");
 
   useEffect(() => {
-    const family = getPrimaryInterDrawFamily(drawName);
     const fetchReports = async () => {
       const rawReports = (await getLocalForensicReports()) || [];
-      // ISOLATION INTER-FAMILLES (AGENTS.md) : l'agrégat affiché (courbes, compteurs) ne
-      // croise JAMAIS deux familles étanches. Hors-famille => périmètre réduit au tirage actif.
-      const scopedReports = family
-        ? rawReports.filter((r) => isDrawInInterDrawFamily(r.drawName, family.id))
-        : rawReports.filter((r) => r.drawName === drawName);
+      // ISOLATION STRICTEMENT PAR TIRAGE : aucun croisement avec d'autres tirages.
+      const scopedReports = rawReports.filter((r) => r.drawName === drawName);
       setAllReports(scopedReports);
-      setReports(rawReports.filter((r) => r.drawName === drawName));
+      setReports(scopedReports);
     };
     fetchReports();
   }, [drawName]);
@@ -450,7 +442,7 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
     return list;
   }, [weightStats, globalRegime, activePolicy, forcedOutsiderCount]);
 
-  // Radar Data — Couvre les 25 canaux canoniques (LABELS_MAP) et compare poids base vs régulé EpiGenome-SQ
+  // Radar Data — Couvre les 24 canaux canoniques (LABELS_MAP) et compare poids base vs régulé EpiGenome-SQ
   const radarData = useMemo(() => {
     if (!weightStats) return [];
     const activeRows = channelGovernance.rows.filter(
@@ -617,10 +609,8 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
                   Historique forensic insuffisant
                 </span>
                 <p className="text-[10px] text-slate-400 max-w-sm leading-relaxed">
-                  Aucune métrique d'audit persistée pour la famille «{" "}
-                  {getPrimaryInterDrawFamily(drawName)?.name ||
-                    "Hors-Famille (Tirage Isolé)"}
-                  ». Les courbes s'affichent uniquement à partir de mesures
+                  Aucune métrique d'audit persistée pour le tirage « {drawName} ».
+                  Les courbes s'affichent uniquement à partir de mesures
                   réelles — aucune tendance n'est extrapolée.
                 </p>
               </div>
@@ -1175,7 +1165,7 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
         </div>
       </div>
 
-      {/* Gouvernance des 25 Canaux Actifs & Régulation Live EpiGenome-SQ */}
+      {/* Gouvernance des 24 Canaux Actifs & Régulation Live EpiGenome-SQ */}
       <section className="bg-slate-900 rounded-2xl border border-slate-800 p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-slate-800 pb-4">
           <div className="space-y-1">
@@ -1306,7 +1296,7 @@ export const StrategicSynthesisTab: React.FC<{ drawName: string }> = ({
           )}
         </div>
 
-        {/* Table exhaustive des 25 canaux */}
+        {/* Table exhaustive des 24 canaux */}
         <div className="overflow-x-auto border border-slate-800 rounded-xl">
           <table className="w-full text-left text-[11px] font-mono">
             <thead className="bg-slate-950 border-b border-slate-800 text-[10px] uppercase text-slate-400">

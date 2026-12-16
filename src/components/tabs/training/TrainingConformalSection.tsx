@@ -1,20 +1,13 @@
 import React from "react";
-import { Activity, RefreshCw, ShieldCheck } from "lucide-react";
-import type {
-  DnaGeneWalkForwardResult,
-  NetworkWalkForwardResult,
-} from "../../../services/prediction/dnaGeneSequenceService";
-import { getDrawNetworkId } from "../../../constants";
+import { RefreshCw, ShieldCheck } from "lucide-react";
+import type { DnaGeneWalkForwardResult } from "../../../services/prediction/dnaGeneSequenceService";
 
 interface TrainingConformalSectionProps {
   drawName: string;
   cleanHistoryLength: number;
   conformalWfResult: DnaGeneWalkForwardResult | null;
   isRunningConformalWf: boolean;
-  networkWfResult: NetworkWalkForwardResult | null;
-  isRunningNetworkWf: boolean;
   onRunConformalCalibration: () => void;
-  onRunNetworkWalkForward: () => void;
 }
 
 export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> = ({
@@ -22,14 +15,8 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
   cleanHistoryLength,
   conformalWfResult,
   isRunningConformalWf,
-  networkWfResult,
-  isRunningNetworkWf,
   onRunConformalCalibration,
-  onRunNetworkWalkForward,
 }) => {
-  const networkId = getDrawNetworkId(drawName);
-  const networkSize = networkId === "quotidien" ? 22 : networkId === "hebdomadaire" ? 6 : 1;
-
   return (
     <div className="bg-slate-950/80 p-5 rounded-xl border border-slate-800 space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 pb-3">
@@ -39,15 +26,14 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
             Calibration Conforme & Intervalles par Régime (EpiGenome-SQ OOS)
           </h4>
           <p className="text-[11px] text-slate-400 mt-0.5">
-            Couverture distribution-free 1 − 1/√(n+1) · calibration monotone PAVA + Hermite LOO ·{" "}
-            {networkId ? `réseau ${networkId} (${networkSize} tirages)` : "tirage isolé (hors réseau LONACI)"}
+            Couverture distribution-free 1 − 1/√(n+1) · calibration monotone PAVA + Hermite LOO · isolation stricte sur {drawName}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={onRunConformalCalibration}
-            disabled={isRunningConformalWf || isRunningNetworkWf || cleanHistoryLength < 11}
+            disabled={isRunningConformalWf || cleanHistoryLength < 11}
             className="px-3 py-1.5 rounded-lg bg-cyan-600/90 hover:bg-cyan-500 disabled:opacity-40 text-white text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
           >
             <RefreshCw size={12} className={isRunningConformalWf ? "animate-spin" : ""} />
@@ -56,20 +42,6 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
               : conformalWfResult
               ? "Actualiser OOS"
               : "Évaluer calibration conforme"}
-          </button>
-
-          <button
-            type="button"
-            onClick={onRunNetworkWalkForward}
-            disabled={!networkId || isRunningNetworkWf || isRunningConformalWf}
-            className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-cyan-300 border border-cyan-500/40 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-          >
-            <Activity size={12} className={isRunningNetworkWf ? "animate-spin" : ""} />
-            {isRunningNetworkWf
-              ? "Réseau..."
-              : networkId
-              ? `Walk-Forward Réseau (${networkSize})`
-              : "Réseau isolé"}
           </button>
         </div>
       </div>
@@ -219,60 +191,6 @@ export const TrainingConformalSection: React.FC<TrainingConformalSectionProps> =
         </div>
       )}
 
-      {networkWfResult && (
-        <div className="pt-3 border-t border-slate-800/80 space-y-2">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-            <span className="text-slate-300">
-              Agrégation Réseau{" "}
-              <span className="text-cyan-400 uppercase font-semibold">
-                {networkWfResult.networkId}
-              </span>{" "}
-              (étanche · {networkWfResult.drawsEvaluated.length} tirage(s), N={networkWfResult.totalOosDrawsCount} pas OOS)
-            </span>
-            <span
-              className={
-                networkWfResult.verdict === "OUTPERFORMS_BASELINE"
-                  ? "text-emerald-400 font-semibold"
-                  : networkWfResult.verdict === "UNDERPERFORMS_BASELINE"
-                  ? "text-amber-400 font-semibold"
-                  : "text-slate-300"
-              }
-            >
-              {networkWfResult.verdict === "OUTPERFORMS_BASELINE"
-                ? "● Gain réseau vérifié"
-                : networkWfResult.verdict === "UNDERPERFORMS_BASELINE"
-                ? "● Sous la Baseline"
-                : networkWfResult.verdict === "PARITY_WITH_BASELINE"
-                ? "● Parité statistique"
-                : "● Données réseau insuffisantes"}
-            </span>
-          </div>
-          {networkWfResult.totalOosDrawsCount > 0 && (
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 py-2.5 px-3 bg-slate-900/60 border border-slate-800 rounded-lg text-[11px] font-mono tabular-nums text-slate-300">
-              <div>
-                <span className="text-slate-400 block">
-                  Permutation N={networkWfResult.permutationTest.sampleSize}
-                </span>
-                p={networkWfResult.permutationTest.pValueTwoSided.toFixed(3)} · p₁={networkWfResult.permutationTest.pValueOneSidedPositive.toFixed(3)}
-              </div>
-              <div>
-                <span className="text-slate-400 block">
-                  IC95% ΔHits ({networkWfResult.permutationTest.exactEnumeration ? "Exact 2^N" : "MC seedé"})
-                </span>
-                [{networkWfResult.permutationTest.ciLower95 >= 0 ? "+" : ""}{networkWfResult.permutationTest.ciLower95.toFixed(3)} ; {networkWfResult.permutationTest.ciUpper95 >= 0 ? "+" : ""}{networkWfResult.permutationTest.ciUpper95.toFixed(3)}]
-              </div>
-              <div>
-                <span className="text-slate-400 block">Hits Top-5 / BSS</span>
-                {networkWfResult.meanHitsTop5Epigenome.toFixed(3)} vs {networkWfResult.meanHitsTop5Baseline.toFixed(3)} ({networkWfResult.brierSkillScoreVsBaseline >= 0 ? "+" : ""}{(networkWfResult.brierSkillScoreVsBaseline * 100).toFixed(2)}%)
-              </div>
-              <div>
-                <span className="text-slate-400 block">LogLoss / AUC Réseau</span>
-                {networkWfResult.meanLogLossEpigenome.toFixed(4)} · AUC {networkWfResult.meanAucEpigenome.toFixed(3)}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 };

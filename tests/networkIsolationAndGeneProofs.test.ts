@@ -2,23 +2,16 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import {
   ALL_DRAWS,
   DRAW_SCHEDULE,
-  INTER_DRAW_NETWORKS,
-  areDrawsInSameNetwork,
-  getDrawNetworkId,
+  resolveCanonicalOfficialDrawName,
 } from '../src/constants';
-import {
-  getStoreNetworkId,
-  getInterDrawCacheKey,
-  computeInterDrawCouplingHpc,
-} from '../src/services/wasm/interDrawPhysicsBridge';
 import {
   appendSingleDrawToStore,
   clearStoreTimeline,
+  getStoreDrawCount,
 } from '../src/services/wasm/inMemoryStoreBridge';
 import { globalCache } from '../src/services/cache/CacheService';
 import { algorithmRegistry, type AlgorithmContext } from '../src/services/prediction/algorithmRegistry';
 import '../src/services/prediction/algorithms';
-import { interDrawResonancePlugin } from '../src/services/prediction/algorithms/interDrawResonance';
 import { extractFeatures } from '../src/services/prediction/featureExtractor';
 import {
   buildPredictionRequestContext,
@@ -127,67 +120,33 @@ function makeProofMap(overrides?: Partial<Record<AlgoKey, AlgoProofMetric>>): Re
   return map;
 }
 
-describe('Audit Réseaux (6 Hebdo / 22 Quotidien), Exclusivité Inter-Tirages & Preuves par Gène', () => {
+describe('Audit Isolation Par Tirage (28 Tirages, 24 Gènes Actifs) & Preuves par Gène', () => {
   beforeEach(() => {
     globalCache.clearAll();
   });
 
-  describe('1. Audit de correspondance exacte des 28 tirages & étanchéité des 2 réseaux', () => {
-    it('mappe les 28 tirages officiels sans chevauchement ni oubli entre Hebdomadaire (6) et Quotidien (22)', () => {
+  describe('1. Audit des 28 tirages officiels & isolation du store en mémoire', () => {
+    it('mappe les 28 tirages officiels sans doublon dans ALL_DRAWS et DRAW_SCHEDULE', () => {
       expect(ALL_DRAWS).toHaveLength(28);
-      const hebdoNames = INTER_DRAW_NETWORKS.hebdomadaire.drawNames;
-      const quotNames = INTER_DRAW_NETWORKS.quotidien.drawNames;
+      const uniqueNames = new Set(ALL_DRAWS.map((s) => s.name));
+      expect(uniqueNames.size).toBe(28);
 
-      expect(hebdoNames).toHaveLength(6);
-      expect(quotNames).toHaveLength(22);
-
-      const expectedHebdo = new Set([
-        'Monday Special',
-        'Lucky Tuesday',
-        'Midweek',
-        'Fortune Thursday',
-        'Friday Bonanza',
-        'National',
-      ]);
-
-      for (const slot of ALL_DRAWS) {
-        const net = getDrawNetworkId(slot.name);
-        const storeNet = getStoreNetworkId(slot.name);
-        if (expectedHebdo.has(slot.name)) {
-          expect(net).toBe('hebdomadaire');
-          expect(storeNet).toBe('hebdomadaire');
-          expect(slot.time).toBe('19:55');
-          expect(slot.day).not.toBe('Dimanche');
-        } else {
-          expect(net).toBe('quotidien');
-          expect(storeNet).toBe('quotidien');
-        }
-      }
-
-      // Vérifie également via DRAW_SCHEDULE qu'aucun tirage n'est orphelin
-      const allFromNetworks = new Set([...hebdoNames, ...quotNames]);
-      expect(allFromNetworks.size).toBe(28);
       for (const dayTimes of Object.values(DRAW_SCHEDULE)) {
         for (const name of Object.values(dayTimes)) {
-          expect(allFromNetworks.has(name)).toBe(true);
+          expect(uniqueNames.has(name)).toBe(true);
+          expect(resolveCanonicalOfficialDrawName(name)).toBe(name);
         }
       }
-
-      // Aucune paire inter-réseaux autorisée
-      expect(areDrawsInSameNetwork('National', 'Espoir')).toBe(false);
-      expect(areDrawsInSameNetwork('Fortune', 'Fortune Thursday')).toBe(false);
-      expect(areDrawsInSameNetwork('Monday Special', 'National')).toBe(true);
-      expect(areDrawsInSameNetwork('Fortune', 'Espoir')).toBe(true);
     });
 
-    it('bloque le couplage bridge WASM/TS inter-réseaux et isole les clés de cache', () => {
+    it('isole strictement les timelines du store WASM et les clés de cache par tirage', () => {
       clearStoreTimeline('NATIONAL');
       clearStoreTimeline('ESPOIR');
       clearStoreTimeline('MONDAY SPECIAL');
 
       const natHist = makeHistory('National', 12, 101);
-      const espHist = makeHistory('Espoir', 12, 101);
-      const monHist = makeHistory('Monday Special', 12, 202);
+      const espHist = makeHistory('Espoir', 8, 101);
+      const monHist = makeHistory('Monday Special', 5, 202);
 
       natHist.forEach((d, idx) =>
         appendSingleDrawToStore('NATIONAL', 1735689600 + idx * 86400, d.gagnants, d.machine || [])
@@ -199,23 +158,21 @@ describe('Audit Réseaux (6 Hebdo / 22 Quotidien), Exclusivité Inter-Tirages & 
         appendSingleDrawToStore('MONDAY SPECIAL', 1735689600 + idx * 86400, d.gagnants, d.machine || [])
       );
 
-      // National (hebdo) vs Espoir (quotidien) -> strictement 0 même avec gagnants identiques
-      expect(computeInterDrawCouplingHpc('National', 'Espoir')).toBe(0);
-      expect(computeInterDrawCouplingHpc('Fortune', 'Fortune Thursday')).toBe(0);
+      expect(getStoreDrawCount('NATIONAL')).toBe(12);
+      expect(getStoreDrawCount('ESPOIR')).toBe(8);
+      expect(getStoreDrawCount('MONDAY SPECIAL')).toBe(5);
 
-      // Clés de cache isolées AGENTS.md
-      expect(getInterDrawCacheKey('Monday Special')).toBe('nexus_interdraw_hebdomadaire_monday_special');
-      expect(getInterDrawCacheKey('Espoir')).toBe('nexus_interdraw_quotidien_espoir');
-      expect(getInterDrawCacheKey('Fortune')).not.toBe(getInterDrawCacheKey('Fortune Thursday'));
+      expect(globalCache.generateKey('history', 'Fortune')).not.toBe(
+        globalCache.generateKey('history', 'Fortune Thursday')
+      );
     });
   });
 
-  describe('2. Exclusivité stricte : seul AlgoKey.INTER_DRAW_RESONANCE étudie le réseau du tirage', () => {
-    it('laisse les 24 autres algorithmes bit-à-bit invariants quand le cache réseau change', async () => {
+  describe('2. Isolation hermétique : les 24 algorithmes restent bit-à-bit invariants quand le cache des autres tirages change', () => {
+    it('laisse tous les plugins invariants lorsque des tirages tiers sont chargés en cache', async () => {
       const weights = normalizeWeights(getDefaultWeights());
       const fortuneHist = makeHistory('Fortune', 24, 303, { withMachine: true });
 
-      // 1. Exécution avec cache réseau complètement vide
       const ctxEmpty = await buildAlgoContext('Fortune', fortuneHist, weights);
       const scoresEmpty = new Map<AlgoKey, number[]>();
       for (const plugin of algorithmRegistry) {
@@ -226,8 +183,6 @@ describe('Audit Réseaux (6 Hebdo / 22 Quotidien), Exclusivité Inter-Tirages & 
         );
       }
 
-      // 2. Peupler le cache avec le prédécesseur quotidien ("Premiere Heure"), un autre noeud quotidien ("Espoir")
-      // ET des tirages du réseau hebdomadaire ("National", "Fortune Thursday")
       const predHist = makeHistory('Premiere Heure', 24, 404, { withMachine: true });
       const espoirHist = makeHistory('Espoir', 24, 505, { withMachine: true });
       const nationalHist = makeHistory('National', 24, 606, { withMachine: true });
@@ -237,92 +192,13 @@ describe('Audit Réseaux (6 Hebdo / 22 Quotidien), Exclusivité Inter-Tirages & 
       await globalCache.set(globalCache.generateKey('history', 'National'), nationalHist, 3600, 'National');
 
       const ctxPopulated = await buildAlgoContext('Fortune', fortuneHist, weights);
-      let interDrawChanged = false;
 
       for (const plugin of algorithmRegistry) {
         plugin.precompute?.(ctxPopulated);
         const popScores = Array.from({ length: 90 }, (_, idx) => plugin.evaluate(idx + 1, ctxPopulated).score);
         const baseScores = scoresEmpty.get(plugin.key)!;
-
-        if (plugin.key === AlgoKey.INTER_DRAW_RESONANCE) {
-          interDrawChanged = popScores.some((val, idx) => Math.abs(val - baseScores[idx]) > 1e-6);
-        } else {
-          expect(popScores).toEqual(baseScores);
-        }
+        expect(popScores).toEqual(baseScores);
       }
-
-      expect(interDrawChanged).toBe(true);
-    });
-
-    it('verrouille interDrawResonancePlugin sur le réseau du tirage, rejette forcedFamilyId étranger et coupe au causalCutoffTs', async () => {
-      const weights = normalizeWeights(getDefaultWeights());
-      const fortuneHist = makeHistory('Fortune', 20, 707, { withMachine: true });
-      const predHist = makeHistory('Premiere Heure', 20, 808, { withMachine: true });
-
-      await globalCache.set(globalCache.generateKey('history', 'Premiere Heure'), predHist, 3600, 'Premiere Heure');
-      await globalCache.set(
-        globalCache.generateKey('history', 'National'),
-        makeHistory('National', 20, 909),
-        3600,
-        'National'
-      );
-
-      // Tenter de forcer 'hebdomadaire' sur un tirage 'quotidien' ('Fortune') doit être ignoré
-      const ctxForcedCross = await buildAlgoContext('Fortune', fortuneHist, weights, {
-        forcedFamilyId: 'hebdomadaire',
-      });
-      interDrawResonancePlugin.precompute(ctxForcedCross);
-      const resFortune = interDrawResonancePlugin.evaluate(12, ctxForcedCross);
-      expect(resFortune.metadata.familyId).toBe('quotidien');
-      expect(resFortune.metadata.predecessorName).toBe('Premiere Heure');
-
-      // Vérifier sur un tirage hebdomadaire ('National') -> reste exclusivement dans 'hebdomadaire'
-      const nationalHist = makeHistory('National', 20, 909, { withMachine: true });
-      const fridayHist = makeHistory('Friday Bonanza', 20, 910, { withMachine: true });
-      await globalCache.set(globalCache.generateKey('history', 'Friday Bonanza'), fridayHist, 3600, 'Friday Bonanza');
-
-      const ctxNat = await buildAlgoContext('National', nationalHist, weights, {
-        forcedFamilyId: 'quotidien',
-      });
-      interDrawResonancePlugin.precompute(ctxNat);
-      const resNat = interDrawResonancePlugin.evaluate(12, ctxNat);
-      expect(resNat.metadata.familyId).toBe('hebdomadaire');
-      expect(resNat.metadata.predecessorName).toBe('Friday Bonanza');
-
-      // Causalité stricte : si un tirage futur 2099 existe dans le cache du prédécesseur,
-      // causalCutoffTs doit l'ignorer complètement
-      const ctxBaselineCutoff = await buildAlgoContext('Fortune', fortuneHist, weights, {
-        causalCutoffTs: Date.UTC(2026, 0, 1),
-      });
-      interDrawResonancePlugin.precompute(ctxBaselineCutoff);
-      const scoresBeforeFuture = Array.from({ length: 90 }, (_, i) =>
-        interDrawResonancePlugin.evaluate(i + 1, ctxBaselineCutoff).score
-      );
-
-      await globalCache.set(
-        globalCache.generateKey('history', 'Premiere Heure'),
-        [
-          {
-            id: 'future_leak_ph',
-            drawName: 'Premiere Heure',
-            date: '31/12/2099',
-            gagnants: [1, 2, 3, 4, 5],
-          },
-          ...predHist,
-        ],
-        3600,
-        'Premiere Heure'
-      );
-
-      const ctxWithFutureCutoff = await buildAlgoContext('Fortune', fortuneHist, weights, {
-        causalCutoffTs: Date.UTC(2026, 0, 1),
-      });
-      interDrawResonancePlugin.precompute(ctxWithFutureCutoff);
-      const scoresWithCutoff = Array.from({ length: 90 }, (_, i) =>
-        interDrawResonancePlugin.evaluate(i + 1, ctxWithFutureCutoff).score
-      );
-
-      expect(scoresWithCutoff).toEqual(scoresBeforeFuture);
     });
   });
 

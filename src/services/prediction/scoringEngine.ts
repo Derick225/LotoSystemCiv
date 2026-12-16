@@ -465,9 +465,6 @@ export const calculateScores = (
     maxFreq: Math.max(1, ...Array.from(features.freqMap || [])),
     maxMarkov: Math.max(0.001, ...Array.from(features.markovMap || [])),
     maxMachineTransfer: Math.max(0.001, ...Array.from(features.machineTransferMap || [])),
-    ...((advancedMetrics as any)?.networkHistories
-      ? { networkHistories: (advancedMetrics as any).networkHistories }
-      : {}),
   } as AlgorithmContext;
 
   // Filtrage strict : les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"

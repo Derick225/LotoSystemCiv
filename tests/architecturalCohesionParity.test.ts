@@ -32,18 +32,15 @@ import {
   reconstructDeterministicGeneScores as reconstructEdgeGeneScores,
 } from '../supabase/functions/_shared/forensic-learning-engine.ts';
 import {
-  INTER_DRAW_NETWORKS,
-  getDrawNetworkId,
-  resolveInterDrawNetworkKey,
+  ALL_DRAWS,
   resolveCanonicalOfficialDrawName,
   normalizeDrawName,
 } from '../src/config/networks';
 import {
-  HEBDOMADAIRE_DRAW_NAMES,
-  QUOTIDIEN_DRAW_NAMES,
-  getOfficialDrawNetworkId,
+  ALL_OFFICIAL_DRAW_NAMES,
+  resolveCanonicalDrawName,
+  isOfficialDrawWithoutMachine,
 } from '../supabase/functions/_shared/lotobonheur-parser.ts';
-import { computeInterDrawCouplingHpc } from '../src/services/wasm/interDrawPhysicsBridge';
 import { buildFrozenBallGeneSnapshot } from '../src/services/prediction/snapshotFreezeService';
 import { savePredictionSnapshot, savePredictionToHistory } from '../src/services/predictionHistoryService';
 import {
@@ -84,10 +81,10 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
     vi.clearAllMocks();
   });
 
-  it('garantit la parité 1:1 ordonnée des 25 gènes entre AlgoKey et CANONICAL_GENE_KEYS + zéro machine sur Fortune Thursday', async () => {
+  it('garantit la parité 1:1 ordonnée des 24 gènes entre AlgoKey et CANONICAL_GENE_KEYS + zéro machine sur Fortune Thursday', async () => {
     const frontendGenes = Object.values(AlgoKey);
-    expect(frontendGenes).toHaveLength(25);
-    expect(CANONICAL_GENE_KEYS).toHaveLength(25);
+    expect(frontendGenes).toHaveLength(24);
+    expect(CANONICAL_GENE_KEYS).toHaveLength(24);
     expect(Array.from(CANONICAL_GENE_KEYS)).toEqual(frontendGenes);
 
     expect(isDrawWithoutMachineCanonical('Fortune Thursday')).toBe(true);
@@ -130,30 +127,17 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
     expect(frozen.gene_keys).toContain('inter_monthly_resonance');
   });
 
-  it('garantit la parité 1:1 des 2 réseaux fermés (6 hebdomadaire + 22 quotidien = 28 tirages) et l’isolation des inconnus', () => {
-    const feHebdo = INTER_DRAW_NETWORKS.hebdomadaire.drawNames.map(normalizeDrawName);
-    const edgeHebdo = HEBDOMADAIRE_DRAW_NAMES.map(normalizeDrawName);
-    expect(feHebdo).toHaveLength(6);
-    expect(edgeHebdo).toEqual(feHebdo);
+  it('garantit la parité 1:1 des 28 tirages officiels et l’isolation des tirages inconnus', () => {
+    const feDraws = ALL_DRAWS.map((d) => normalizeDrawName(d.name));
+    const edgeDraws = ALL_OFFICIAL_DRAW_NAMES.map(normalizeDrawName);
+    expect(feDraws).toHaveLength(28);
+    expect(new Set(edgeDraws)).toEqual(new Set(feDraws));
 
-    const feQuotidien = INTER_DRAW_NETWORKS.quotidien.drawNames.map(normalizeDrawName);
-    const edgeQuotidien = QUOTIDIEN_DRAW_NAMES.map(normalizeDrawName);
-    expect(feQuotidien).toHaveLength(22);
-    expect(new Set(edgeQuotidien)).toEqual(new Set(feQuotidien));
-
-    expect(getDrawNetworkId('Espoir')).toBe('quotidien');
-    expect(getOfficialDrawNetworkId('ESPOIR')).toBe('quotidien');
-    expect(getDrawNetworkId('National')).toBe('hebdomadaire');
-    expect(getOfficialDrawNetworkId('NATIONAL')).toBe('hebdomadaire');
-    expect(getDrawNetworkId('Fortune')).toBe('quotidien');
-    expect(getDrawNetworkId('Fortune Thursday')).toBe('hebdomadaire');
-
-    // Aucun fallback silencieux pour un tirage inconnu
-    expect(getDrawNetworkId('TIRAGE_INCONNU_XYZ')).toBeNull();
-    expect(getOfficialDrawNetworkId('TIRAGE_INCONNU_XYZ')).toBeNull();
-    expect(resolveInterDrawNetworkKey('TIRAGE_INCONNU_XYZ')).toBe('isolated');
-    expect(computeInterDrawCouplingHpc('TIRAGE_INCONNU_XYZ', 'National')).toBe(0);
-    expect(computeInterDrawCouplingHpc('National', 'Espoir')).toBe(0);
+    expect(resolveCanonicalOfficialDrawName('tirage espoir')).toBe('Espoir');
+    expect(resolveCanonicalDrawName('TIRAGE NATIONAL')).toBe('National');
+    expect(isOfficialDrawWithoutMachine('Fortune Thursday')).toBe(true);
+    expect(isOfficialDrawWithoutMachine('Fortune')).toBe(false);
+    expect(resolveCanonicalOfficialDrawName('TIRAGE_INCONNU_XYZ')).toBeNull();
   });
 
   it('bannit toute requête active sur algo_weights et maintient la parité complète du schéma SQL', () => {
@@ -297,7 +281,7 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
     }
   });
 
-  it('exécute handlePredictElite avec les 25 gènes canoniques, marginales cohérentes (somme=5) et zéro machine sur Fortune Thursday', async () => {
+  it('exécute handlePredictElite avec les 24 gènes canoniques, marginales cohérentes (somme=5) et zéro machine sur Fortune Thursday', async () => {
     const historyFt = makeDeterministicHistory('Fortune Thursday', 18, false).map((d) => ({
       date: d.date,
       gagnants: d.gagnants,
@@ -331,7 +315,7 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
     expect(probValues).toHaveLength(90);
     expect(probValues.reduce((a, b) => a + b, 0)).toBeCloseTo(5.0, 4);
 
-    // Chaque boule 1..90 possède les 25 gènes canoniques + les 8 clés résumé + score
+    // Chaque boule 1..90 possède les 24 gènes canoniques + les 8 clés résumé + score
     const row7 = body.breakdown[7];
     expect(row7).toBeDefined();
     for (const gene of CANONICAL_GENE_KEYS) {
@@ -344,7 +328,7 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
     expect(typeof row7.score).toBe('number');
   });
 
-  it('exécute runNative25GenePredictionHpc de façon déterministe sur 25 gènes avec simplexe Σ=5 et zéro machine sur Fortune Thursday', () => {
+  it('exécute runNative25GenePredictionHpc de façon déterministe sur 24 gènes actifs avec simplexe Σ=5 et zéro machine sur Fortune Thursday', () => {
     const historyFt = makeDeterministicHistory('Fortune Thursday', 20, true);
     const flatW = new Uint8Array(historyFt.length * 5);
     const flatM = new Uint8Array(historyFt.length * 5);
@@ -376,11 +360,11 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
     expect(r1.top10).toEqual(r2.top10);
     expect(r1.hasMachineSignal).toBe(false);
     expect(r1.appliedWeights[AlgoKey.MACHINE_TRANSFER]).toBe(0);
-    expect(r1.geneMatrixFlat).toHaveLength(90 * 25);
+    expect(r1.geneMatrixFlat).toHaveLength(90 * 24);
 
     const machineGeneIdx = Object.values(AlgoKey).indexOf(AlgoKey.MACHINE_TRANSFER);
     for (let b = 0; b < 90; b++) {
-      expect(r1.geneMatrixFlat[b * 25 + machineGeneIdx]).toBe(0);
+      expect(r1.geneMatrixFlat[b * 24 + machineGeneIdx]).toBe(0);
     }
 
     let sumProb = 0;
@@ -434,9 +418,9 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
     ).toBe(false);
   });
 
-  it('maintient la parité 1:1 des labels des 25 gènes et l’isomorphisme client/Edge de reconstructDeterministicGeneScores', () => {
-    expect(CANONICAL_GENE_REGISTRY).toHaveLength(25);
-    expect(Object.keys(CANONICAL_GENE_LABELS)).toHaveLength(25);
+  it('maintient la parité 1:1 des labels des 24 gènes et l’isomorphisme client/Edge de reconstructDeterministicGeneScores', () => {
+    expect(CANONICAL_GENE_REGISTRY).toHaveLength(24);
+    expect(Object.keys(CANONICAL_GENE_LABELS)).toHaveLength(24);
     expect(LABELS_MAP).toEqual(CANONICAL_GENE_LABELS);
     expect(ALGO_DISPLAY_NAMES).toEqual(CANONICAL_GENE_LABELS);
     for (const key of CANONICAL_GENE_KEYS) {
@@ -470,7 +454,6 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
       'echo_state',
       'isolation_anomaly',
       'gap_band_sequence',
-      'inter_draw_resonance',
     ];
     for (let i = 0; i < distinctKeys.length; i++) {
       for (let j = i + 1; j < distinctKeys.length; j++) {
@@ -534,7 +517,6 @@ describe('Cohésion Architecturale & Parité Inter-Modules (v12.4)', () => {
 
     const storeRs = readRepoFile('crates/loto-engine/src/in_memory_store.rs');
     expect(storeRs).toContain('exact_civil_posix_seconds');
-    expect(storeRs).toContain('"isolated"');
 
     const pipelineRs = readRepoFile('crates/loto-engine/src/prediction_pipeline.rs');
     expect(pipelineRs).toContain('canonicalize_weights_25');

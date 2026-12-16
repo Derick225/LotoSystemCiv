@@ -131,7 +131,7 @@ export const IAPredictionInferencePanel: React.FC<IAPredictionInferencePanelProp
                 </span>
               </div>
               <span className="text-[10px] text-slate-400 block leading-normal">
-                Exécution déterministe 100% locale via le noyau Rust/WASM HPC et les 25 canaux stochastiques (zéro appel Cloud externe).
+                Exécution déterministe 100% locale via le noyau Rust/WASM HPC et les {ACTIVE_ALGO_COUNT} canaux stochastiques (zéro appel Cloud externe).
               </span>
             </div>
           </div>

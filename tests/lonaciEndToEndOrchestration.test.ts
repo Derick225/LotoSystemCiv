@@ -9,7 +9,7 @@ import {
   runLocalPredictionPipeline
 } from '../src/services/prediction/predictionOrchestrator';
 import { DrawResult } from '../src/types';
-import { INTER_DRAW_FAMILIES, getPrimaryInterDrawFamily } from '../src/constants';
+import { resolveCanonicalOfficialDrawName } from '../src/constants';
 import { globalCache } from '../src/services/cache/CacheService';
 
 describe('Validation de Bout en Bout LONACI (10H, 13H, 16H, 19H55) & Recuit Simulé HPC', () => {
@@ -59,31 +59,27 @@ describe('Validation de Bout en Bout LONACI (10H, 13H, 16H, 19H55) & Recuit Simu
     {
       slot: '10:00 (10H)',
       drawName: 'Reveil',
-      expectedFamily: 'quotidien',
       seed: 101,
     },
     {
       slot: '13:00 (13H)',
       drawName: 'Etoile',
-      expectedFamily: 'quotidien',
       seed: 131,
     },
     {
       slot: '16:00 (16H)',
       drawName: 'Akwaba',
-      expectedFamily: 'quotidien',
       seed: 161,
     },
     {
       slot: '19:55 (19H55)',
       drawName: 'Monday Special',
-      expectedFamily: 'hebdomadaire',
       seed: 195,
     },
   ];
 
   describe('1. Inférence Complète E2E pour Chaque Tirage Réel LONACI', () => {
-    lonaciDrawConfigs.forEach(({ slot, drawName, expectedFamily, seed }) => {
+    lonaciDrawConfigs.forEach(({ slot, drawName, seed }) => {
       it(`doit exécuter le pipeline d'inférence avec succès sur ${slot} - ${drawName}`, async () => {
         const history = generateMockHistory(drawName, 18, seed);
         const context = buildPredictionRequestContext(
@@ -114,10 +110,8 @@ describe('Validation de Bout en Bout LONACI (10H, 13H, 16H, 19H55) & Recuit Simu
         const breakdownKeys = Object.keys(prediction.breakdown);
         expect(breakdownKeys.length).toBeGreaterThanOrEqual(5);
 
-        // 3. Vérification de la famille fermée associée
-        const detectedFamily = getPrimaryInterDrawFamily(drawName);
-        expect(detectedFamily).not.toBeNull();
-        expect(detectedFamily?.id).toBe(expectedFamily);
+        // 3. Vérification de l'identité canonique du tirage
+        expect(resolveCanonicalOfficialDrawName(drawName)).toBe(drawName);
       });
     });
   });
@@ -138,41 +132,15 @@ describe('Validation de Bout en Bout LONACI (10H, 13H, 16H, 19H55) & Recuit Simu
     });
   });
 
-  describe('3. Étanchéité Stricte des 2 Réseaux Inter-Tirages (AGENTS.md)', () => {
-    it('doit garantir que les clés de cache et relations respectent les cloisons hermétiques', () => {
-      const keyReveil10H = globalCache.getInterDrawKey(
-        'quotidien',
-        'Reveil',
-        'hawkes'
-      );
-      const keyAkwaba16H = globalCache.getInterDrawKey(
-        'quotidien',
-        'Akwaba',
-        'hawkes'
-      );
-      const keyEtoile13H = globalCache.getInterDrawKey(
-        'quotidien',
-        'Etoile',
-        'hawkes'
-      );
-      const keyNationalHebdo = globalCache.getInterDrawKey(
-        'hebdomadaire',
-        'National',
-        'hawkes'
-      );
+  describe('3. Isolation Stricte des Clés de Cache Par Tirage (AGENTS.md)', () => {
+    it('doit garantir que les clés de cache restent strictement isolées entre tirages', () => {
+      const keyReveil10H = globalCache.generateKey('hawkes', 'Reveil');
+      const keyAkwaba16H = globalCache.generateKey('hawkes', 'Akwaba');
+      const keyEtoile13H = globalCache.generateKey('hawkes', 'Etoile');
+      const keyNational = globalCache.generateKey('hawkes', 'National');
 
-      // Quotidien regroupe 10H, 13H et 16H
-      expect(keyReveil10H).toContain('quotidien');
-      expect(keyAkwaba16H).toContain('quotidien');
-      expect(keyEtoile13H).toContain('quotidien');
-
-      // National appartient exclusivement au réseau hebdomadaire
-      expect(keyNationalHebdo).toContain('hebdomadaire');
-      expect(keyNationalHebdo).toContain('national');
-
-      // Zéro collision entre réseaux
-      expect(keyReveil10H).not.toEqual(keyNationalHebdo);
-      expect(keyEtoile13H).not.toEqual(keyNationalHebdo);
+      expect(new Set([keyReveil10H, keyAkwaba16H, keyEtoile13H, keyNational]).size).toBe(4);
+      expect(keyNational).toContain('National');
     });
   });
 });

@@ -3,8 +3,8 @@ import { AlgoKey } from "../../../shared/prediction.types";
 import { sanitizeWeightsForDraw } from "../../../services/prediction/weightsManager";
 
 /**
- * Séquence canonique complète des 25 canaux algorithmiques actifs
- * (du fréquentiel & cadence vers le spectral, topologique et inter-tirages).
+ * Séquence canonique complète des 24 canaux algorithmiques actifs
+ * (du fréquentiel & cadence vers le spectral et topologique).
  */
 export const ALGO_SEQUENCE: AlgoKey[] = [
   AlgoKey.FREQUENCY,
@@ -30,7 +30,6 @@ export const ALGO_SEQUENCE: AlgoKey[] = [
   AlgoKey.ECHO_STATE,
   AlgoKey.DERIVED_NEIGHBOR,
   AlgoKey.JACCARD,
-  AlgoKey.INTER_DRAW_RESONANCE,
   AlgoKey.MACHINE_TRANSFER,
 ];
 
@@ -63,7 +62,7 @@ export const ALGO_SLIDER_CATEGORIES: Array<{ name: string; keys: AlgoKey[] }> = 
     ],
   },
   {
-    name: "Topologie, Réseau & Inter-Tirages",
+    name: "Topologie & Réseau",
     keys: [
       AlgoKey.SPATIAL,
       AlgoKey.AFFINITY,
@@ -71,7 +70,6 @@ export const ALGO_SLIDER_CATEGORIES: Array<{ name: string; keys: AlgoKey[] }> = 
       AlgoKey.ECHO_STATE,
       AlgoKey.DERIVED_NEIGHBOR,
       AlgoKey.JACCARD,
-      AlgoKey.INTER_DRAW_RESONANCE,
       AlgoKey.MACHINE_TRANSFER,
     ],
   },

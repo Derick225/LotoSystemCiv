@@ -43,10 +43,6 @@ import {
   MathematicalProofMetadata,
 } from '../forensic/forensicProofStandard';
 import {
-  auditInterDrawPatternsPostMortem,
-  InterDrawPostMortemAudit,
-} from './interDrawPostMortemService';
-import {
   computeChannelAttribution,
   ChannelCounterfactualImpact,
 } from './channelAttributionService';
@@ -165,7 +161,6 @@ export interface ClosedLoopAutopsyReport {
   scenarioEvaluations?: ScenarioPostMortemEvaluation[];
   bestPerformingScenario?: ScenarioPostMortemEvaluation;
   mathProofMetadata?: MathematicalProofMetadata;
-  interDrawAudit?: InterDrawPostMortemAudit;
   /** Attribution causale par contrefactuel continu : ablation + réallocation par canal */
   channelAttribution?: ChannelCounterfactualImpact[];
   /** Échantillon brut de calibration : marginales cohérentes (Σ = 5, index n−1 ↔ numéro n) et issues */
@@ -802,10 +797,6 @@ export const executeClosedLoopAutopsy = async (
     brierScore,
   });
 
-  // Audit Rétrospectif des Signaux Inter-Tirages & Calibration Bayesienne (Famille étanche, zéro donnée synthétique)
-  const interDrawAudit =
-    auditInterDrawPatternsPostMortem(canonicalDraw, targetDrawIndex, rawHistory) || undefined;
-
   return {
     drawName: canonicalDraw,
     targetDrawDate: targetDraw.date,
@@ -843,7 +834,6 @@ export const executeClosedLoopAutopsy = async (
     scenarioEvaluations,
     bestPerformingScenario,
     mathProofMetadata,
-    interDrawAudit,
     channelAttribution,
     calibrationSample: {
       probabilities: marginalEval.marginals90,

@@ -83,7 +83,7 @@ const executeSimulation = (
     const actualDraw = simulationWindow[i];
     const recentHistory = simulationWindow.slice(0, i).reverse().slice(0, 64);
 
-    // Scoring canonique à 25 gènes sur l'historique strictement antérieur (domaine exact 1..90)
+    // Scoring canonique à 24 gènes sur l'historique strictement antérieur (domaine exact 1..90)
     const geneScores = reconstructDeterministicGeneScores(recentHistory, [...CANONICAL_GENE_KEYS]);
     if (withoutMachine && geneScores.machine_transfer) {
       geneScores.machine_transfer.fill(0);

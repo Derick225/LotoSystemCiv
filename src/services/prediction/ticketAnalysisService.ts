@@ -304,7 +304,6 @@ export const getStrategyName = (weights: AlgoWeights): string => {
     [AlgoKey.ISOLATION_ANOMALY]: 'Anomalie d\'Isolement',
     [AlgoKey.GAP_BAND_SEQUENCE]: 'Transitions par Déciles',
     [AlgoKey.MACHINE_TRANSFER]: 'Transfert Symbiotique Machine',
-    [AlgoKey.INTER_DRAW_RESONANCE]: 'Résonance Inter-Tirages Réseau',
     [AlgoKey.JACCARD]: 'Similitude d\'Intersection de Jaccard',
   };
   return strategies[topAlgo] || `Hybride (${topAlgo})`;

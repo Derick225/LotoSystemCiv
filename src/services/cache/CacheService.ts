@@ -1,6 +1,6 @@
 import { get, set, del, keys as idbKeys, clear } from "idb-keyval";
 import { getCanonicalDrawHistoryHash } from "../../utils/mathUtils";
-import { getDrawNetworkId, normalizeDrawName } from "../../config/networks";
+import { normalizeDrawName } from "../../config/networks";
 import { logger } from "../../utils/logger";
 
 /**
@@ -105,56 +105,6 @@ class CacheService {
   ): string {
     const canonicalHash = getCanonicalDrawHistoryHash(drawName, history);
     return `nexus_${domain}_${canonicalHash}${subKey ? `_${subKey}` : ""}`;
-  }
-
-  /**
-   * Génère la clé d'isolation canonique stricte pour les relations inter-tirages (AGENTS.md) :
-   * nexus_interdraw_${networkId}_${drawName} avec networkId ∈ {hebdomadaire, quotidien}
-   */
-  public getInterDrawKey(
-    networkOrFamilyId: string,
-    drawName: string,
-    subKey?: string
-  ): string {
-    const cleanDraw = drawName.toLowerCase().trim().replace(/[\s-]+/g, "_");
-    let networkId = networkOrFamilyId.toLowerCase().trim();
-    if (networkId !== "hebdomadaire" && networkId !== "quotidien") {
-      const officialNetwork = getDrawNetworkId(drawName);
-      if (officialNetwork) {
-        networkId = officialNetwork;
-      } else if (networkId.includes("19h55") || networkId.includes("hebdo")) {
-        networkId = "hebdomadaire";
-      } else if (networkId === "isolated" || networkId.includes("isole")) {
-        networkId = "isolated";
-      } else {
-        networkId = "quotidien";
-      }
-    }
-    return `nexus_interdraw_${networkId}_${cleanDraw}${subKey ? `_${subKey}` : ""}`;
-  }
-
-  /**
-   * Vérifie si une clé de cache respecte la stricte isolation canonique AGENTS.md.
-   */
-  public isHermeticInterDrawKey(key: string): boolean {
-    if (!key.startsWith("nexus_interdraw_")) return false;
-    const parts = key.split("_");
-    if (parts.length < 4) return false;
-    const net = parts[2];
-    return net === "hebdomadaire" || net === "quotidien" || net === "isolated";
-  }
-
-  /**
-   * Calcule un TTL adaptatif continu pour les matrices et rapports inter-tirages
-   * basé sur le volume d'échantillons (N) et la stabilité stochastique.
-   * TTL(N) = Base * (1 + ln(1 + N / 50)), borné de manière continue entre 30 min et 12 heures.
-   */
-  public getAdaptiveInterDrawTTL(sampleSize: number = 50, entropy: number = 0.5): number {
-    const BASE_TTL = 30 * 60 * 1000; // 30 minutes
-    const sampleFactor = Math.log(1.0 + Math.max(1, sampleSize) / 50.0);
-    const entropyFactor = Math.exp(-0.5 * Math.abs(entropy - 0.5)); // Stabilité maximale autour d'entropie équilibrée
-    const adaptiveMs = BASE_TTL * (1.0 + sampleFactor) * entropyFactor;
-    return Math.min(12 * 60 * 60 * 1000, Math.max(15 * 60 * 1000, Math.round(adaptiveMs)));
   }
 
   /**
@@ -310,7 +260,7 @@ class CacheService {
   /**
    * Invalidation ciblée de tous les caches dépendant des poids d'un tirage donné
    * (prédictions, EpiGenome-SQ live/épistasie, backtests, simulations, entraînements).
-   * Préserve strictement les historiques bruts (`nexus_history_*`) et les matrices inter-tirages (`nexus_interdraw_*`).
+   * Préserve strictement les historiques bruts (`nexus_history_*`).
    */
   public async invalidateDrawWeightCaches(drawName: string): Promise<number> {
     const rawTrimmed = (drawName || "").trim();

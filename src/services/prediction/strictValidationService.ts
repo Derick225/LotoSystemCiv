@@ -2,7 +2,7 @@ import { DrawResult, Prediction, AlgoWeights } from "../../types";
 import { AlgoKey, EmpiricalCalibration, FALLBACK_CALIBRATION } from "../../shared/prediction.types";
 import { generateEmpiricalCalibration } from "./ticketAnalysisService";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
-import { getPrimaryInterDrawFamily, drawHasMachineNumbers, THEORETICAL_CARRYOVER_PROB } from "../../constants";
+import { drawHasMachineNumbers, THEORETICAL_CARRYOVER_PROB } from "../../constants";
 import { getAlgoWeights, getDefaultWeights, normalizeWeights, validateAlgoWeightsByProof, AlgoWeightsProofReport } from "./weightsManager";
 import { calculateShannonEntropy, calculateFractalIndex } from "../mathService";
 import { calculateACValue } from "../mathCore";
@@ -33,11 +33,6 @@ const hypergeometricAtLeastOneHit = (ticketSize: number): number => {
 
 export interface DrawAlgorithmicParameters {
   drawName: string;
-  family: {
-    id: string;
-    name: string;
-    shortName: string;
-  } | null;
   historySize: number;
   temporalDepth: number;
   isForensicOptimized: boolean;
@@ -204,27 +199,20 @@ export const extractDrawAlgorithmicParameters = async (
   }
   activeWeights = normalizeWeights(activeWeights);
 
-  // 3. Réseau inter-tirages étanche (AGENTS.md : Hebdomadaire 6 tirages ou Quotidien 22 tirages)
-  const primaryFam = getPrimaryInterDrawFamily(drawName);
-  const family = primaryFam
-    ? { id: primaryFam.id, name: primaryFam.name, shortName: primaryFam.shortName }
-    : null;
-
-  // 4. Métriques fondamentales
+  // 3. Métriques fondamentales
   const hurst = cleanHistory.length >= 5 ? calculateFractalIndex(cleanHistory) : 0.5;
   const entropy = cleanHistory.length >= 5 ? calculateShannonEntropy(cleanHistory).normalized : 0.95;
 
-  // 5. Calibration empirique temporelle continue
+  // 4. Calibration empirique temporelle continue
   const empiricalCalibration = cleanHistory.length >= 5
     ? generateEmpiricalCalibration(cleanHistory, hurst, entropy)
     : FALLBACK_CALIBRATION;
 
-  // 6. Validation stricte du poids des algorithmes par preuve empirique de réussite
+  // 5. Validation stricte du poids des algorithmes par preuve empirique de réussite
   const algoWeightsProof = validateAlgoWeightsByProof(drawName, cleanHistory, activeWeights);
 
   return {
     drawName,
-    family,
     historySize: cleanHistory.length,
     temporalDepth: runtimeConfig?.temporalDepth ?? 100,
     isForensicOptimized: runtimeConfig?.isForensicOptimized ?? false,
@@ -649,14 +637,6 @@ export const runStrictDrawValidation = async (
       description: parameters.hasMachineNumbers
         ? "Tirage avec données machines validées."
         : `Tirage sans machine : Poids Transfert Machine = ${parameters.machineTransferWeight.toFixed(4)} (Strictement 0.0 requis).`,
-    },
-    {
-      id: "rule_families",
-      principle: "Réseau Inter-Tirages Étanche (2 Réseaux AGENTS.md)",
-      status: parameters.family ? "CONFORME" : "ATTENTION",
-      description: parameters.family
-        ? `Rattaché au ${parameters.family.name} (${parameters.family.shortName}). Zéro couplage inter-réseau.`
-        : "Tirage autonome ou hors classification standard des 2 réseaux étanches.",
     },
     {
       id: "rule_deterministic",

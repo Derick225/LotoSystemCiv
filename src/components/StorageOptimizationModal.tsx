@@ -396,11 +396,11 @@ export const StorageOptimizationModal: React.FC<StorageOptimizationModalProps> =
                       <div className="flex items-center gap-2">
                         <ShieldCheck size={14} className="text-emerald-400" />
                         <h4 className="text-xs font-bold text-white uppercase">
-                          Étanchéité des Réseaux &amp; Données Réelles (AGENTS.md)
+                          Étanchéité des Tirages &amp; Données Réelles (AGENTS.md)
                         </h4>
                       </div>
                       <p className="text-[11px] text-slate-300 leading-relaxed">
-                        Score d'étanchéité : <strong className="text-emerald-400">{hermeticAudit.networkHermeticityScore}%</strong> | Tirages conformes : <span className="font-mono text-white">{hermeticAudit.validDrawsCount}</span> | Doublons : <span className="font-mono text-amber-400">{hermeticAudit.exactDuplicatesCount}</span> | Synthétiques résiduels : <span className="font-mono text-rose-400">{hermeticAudit.syntheticDrawsDetected}</span>
+                        Score d'étanchéité : <strong className="text-emerald-400">{hermeticAudit.drawIsolationScore}%</strong> | Tirages conformes : <span className="font-mono text-white">{hermeticAudit.validDrawsCount}</span> | Doublons : <span className="font-mono text-amber-400">{hermeticAudit.exactDuplicatesCount}</span> | Synthétiques résiduels : <span className="font-mono text-rose-400">{hermeticAudit.syntheticDrawsDetected}</span>
                       </p>
                     </div>
                     <button

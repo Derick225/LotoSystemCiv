@@ -18,7 +18,6 @@ import { gapTrendPlugin } from './gapTrend';
 import { interMonthlyResonancePlugin } from './interMonthlyResonance';
 import { gapRangeSequencePlugin } from './gapRangeSequence';
 import { machineTransferPlugin } from './machineTransfer';
-import { interDrawResonancePlugin } from './interDrawResonance';
 import { jaccardPlugin } from './jaccard';
 import { 
   shadowProbabilityPlugin, 
@@ -60,7 +59,6 @@ export const initCoreAlgorithms = () => {
   registerAlgorithm(interMonthlyResonancePlugin);
   registerAlgorithm(gapRangeSequencePlugin);
   registerAlgorithm(machineTransferPlugin);
-  registerAlgorithm(interDrawResonancePlugin);
   registerAlgorithm(jaccardPlugin);
 };
 

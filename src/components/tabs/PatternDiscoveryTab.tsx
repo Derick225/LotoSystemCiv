@@ -14,7 +14,6 @@ import { refinalizePredictionSelection } from '../../services/prediction/predict
 import { PREDICTION_SOURCE_LABELS } from '../../services/prediction/engineConfig';
 import { savePredictionToHistory } from '../../services/predictionHistoryService';
 import { saveTicket } from '../../services/userPreferencesService';
-import { getDrawNetworkId, INTER_DRAW_NETWORKS } from '../../constants';
 import { purifyHistoryForDraw } from '../../utils/arrayUtils';
 import { NumberBall } from '../NumberBall';
 import {
@@ -37,7 +36,6 @@ import {
   CheckCircle2,
   Send,
   Layers,
-  Lock,
 } from 'lucide-react';
 import { audioEngine } from '../../utils/audioEngine';
 import { useToast } from '../ui/Toast';
@@ -124,9 +122,6 @@ export const PatternDiscoveryTab: React.FC<PatternDiscoveryTabProps> = ({ drawNa
         : purifiedHistory,
     [purifiedHistory, effectiveDepth]
   );
-
-  const networkId = useMemo(() => getDrawNetworkId(drawName), [drawName]);
-  const networkMeta = networkId ? INTER_DRAW_NETWORKS[networkId] : null;
 
   // Multi-scale analysis across [5, 8, 10, 15, 20]
   const multiScale = useMemo(() => {
@@ -492,14 +487,6 @@ export const PatternDiscoveryTab: React.FC<PatternDiscoveryTabProps> = ({ drawNa
               </span>
               <span className="text-slate-600">·</span>
               <span className="text-emerald-400 font-bold">{drawName}</span>
-              {networkMeta && (
-                <>
-                  <span className="text-slate-600">·</span>
-                  <span className="inline-flex items-center gap-1 text-slate-400">
-                    <Lock size={10} /> {networkMeta.label}
-                  </span>
-                </>
-              )}
               <span className="text-slate-600">·</span>
               <span
                 className={

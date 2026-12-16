@@ -9,7 +9,7 @@
  */
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { getDrawFullTimestamp, getDrawNetworkId, INTER_DRAW_NETWORKS } from '../src/config/networks';
+import { getDrawFullTimestamp } from '../src/config/networks';
 
 const TOTAL = 90;
 const PICK = 5;
@@ -32,7 +32,6 @@ interface Draw {
 
 interface DrawSeries {
   name: string;
-  network: 'hebdomadaire' | 'quotidien' | null;
   draws: Draw[];
 }
 
@@ -208,7 +207,6 @@ function toSeries(rows: Draw[]): DrawSeries[] {
   return [...map.entries()]
     .map(([name, draws]) => ({
       name,
-      network: getDrawNetworkId(name),
       draws: draws.sort((a, b) =>
         getDrawFullTimestamp(a.date, a.draw_name) - getDrawFullTimestamp(b.date, b.draw_name)),
     }))
@@ -377,114 +375,6 @@ function carryOver(series: DrawSeries[]) {
     z: quantize(hyperOverlapZ(overlapSum, pairs), 2),
     zeroRate: quantize(zero / pairs, 4),
     expectedZeroRate: quantize(pZero, 4),
-  };
-}
-
-function sameSlotNextDay(series: DrawSeries[]) {
-  let pairs = 0, sum = 0;
-  for (const s of series) {
-    for (let i = 1; i < s.draws.length; i++) {
-      const prev = new Set(s.draws[i - 1].gagnants);
-      sum += s.draws[i].gagnants.filter((n) => prev.has(n)).length;
-      pairs++;
-    }
-  }
-  return { pairs, meanOverlap: quantize(sum / pairs, 4), z: quantize(hyperOverlapZ(sum, pairs), 2) };
-}
-
-function interDrawEdges(rows: Draw[], series: DrawSeries[]) {
-  const edgeStats = new Map<string, {
-    pairs: number; sum: number; mirror: number; mirrorExp: number; mirrorVar: number;
-    complement: number; machineToNext: number; machinePairs: number;
-  }>();
-  const bump = (key: string) => {
-    let s = edgeStats.get(key);
-    if (!s) {
-      s = {
-        pairs: 0, sum: 0, mirror: 0, mirrorExp: 0, mirrorVar: 0,
-        complement: 0, machineToNext: 0, machinePairs: 0,
-      };
-      edgeStats.set(key, s);
-    }
-    return s;
-  };
-  const mirror = (n: number) => {
-    if (n < 10) return n * 10 <= 90 ? n * 10 : n;
-    if (n % 10 === 0) return n / 10;
-    const rev = parseInt(String(n).split('').reverse().join(''), 10);
-    return rev >= 1 && rev <= TOTAL ? rev : n;
-  };
-
-  for (const netSeries of series) {
-    const a = netSeries.draws;
-    for (let i = 1; i < a.length; i++) {
-      const prev = a[i - 1], cur = a[i];
-      if (getDrawNetworkId(prev.draw_name) !== getDrawNetworkId(cur.draw_name)) continue;
-      const setPrev = new Set(prev.gagnants);
-      const s = bump(`${prev.draw_name} -> ${cur.draw_name}`);
-      s.pairs++;
-      s.sum += cur.gagnants.filter((n) => setPrev.has(n)).length;
-      const mirrorSet = new Set(prev.gagnants.map(mirror));
-      s.mirror += cur.gagnants.filter((n) => mirrorSet.has(n)).length;
-      const k = mirrorSet.size;
-      s.mirrorExp += PICK * k / TOTAL;
-      s.mirrorVar += PICK * (k / TOTAL) * (1 - k / TOTAL) * (TOTAL - PICK) / (TOTAL - 1);
-      const compSet = new Set(prev.gagnants.map((n) => TOTAL + 1 - n));
-      s.complement += cur.gagnants.filter((n) => compSet.has(n)).length;
-      if (prev.machine && prev.machine.length > 0) {
-        const machineSet = new Set(prev.machine);
-        s.machinePairs++;
-        s.machineToNext += cur.gagnants.filter((n) => machineSet.has(n)).length;
-      }
-    }
-  }
-
-  let leakagePairs = 0, leakageSum = 0;
-  const byDate = new Map<string, Draw[]>();
-  for (const r of rows) {
-    const list = byDate.get(r.date) ?? [];
-    list.push(r);
-    byDate.set(r.date, list);
-  }
-  const dates = [...byDate.keys()].sort();
-  for (let di = 1; di < dates.length; di++) {
-    const prevDay = byDate.get(dates[di - 1])!;
-    const curDay = byDate.get(dates[di])!;
-    for (const a of prevDay) {
-      for (const b of curDay) {
-        const netA = getDrawNetworkId(a.draw_name);
-        const netB = getDrawNetworkId(b.draw_name);
-        if (netA && netB && netA !== netB) {
-          leakagePairs++;
-          const setA = new Set(a.gagnants);
-          leakageSum += b.gagnants.filter((n) => setA.has(n)).length;
-        }
-      }
-    }
-  }
-
-  const edges = [...edgeStats.entries()]
-    .map(([key, s]) => ({
-      edge: key,
-      pairs: s.pairs,
-      overlapMean: quantize(s.sum / s.pairs, 4),
-      overlapZ: quantize(hyperOverlapZ(s.sum, s.pairs), 2),
-      mirrorMean: quantize(s.mirror / s.pairs, 4),
-      mirrorZ: quantize((s.mirror - s.mirrorExp) / Math.sqrt(Math.max(1e-12, s.mirrorVar)), 2),
-      complementMean: quantize(s.complement / s.pairs, 4),
-      complementZ: quantize(hyperOverlapZ(s.complement, s.pairs), 2),
-      machineToNextMean: s.machinePairs ? quantize(s.machineToNext / s.machinePairs, 4) : null,
-      machineToNextZ: s.machinePairs ? quantize(hyperOverlapZ(s.machineToNext, s.machinePairs), 2) : null,
-      machinePairs: s.machinePairs,
-    }))
-    .sort((a, b) => a.edge.localeCompare(b.edge));
-  return {
-    edges,
-    crossNetworkLeakage: {
-      pairs: leakagePairs,
-      meanOverlap: quantize(leakageSum / leakagePairs, 4),
-      z: quantize(hyperOverlapZ(leakageSum, leakagePairs), 2),
-    },
   };
 }
 
@@ -667,8 +557,6 @@ function evaluateBacktest(series: DrawSeries[]) {
   }
   const scopes: Array<{ key: string; list: DrawSeries[] }> = [
     { key: 'global', list: series },
-    { key: 'hebdomadaire', list: series.filter((s) => s.network === 'hebdomadaire') },
-    { key: 'quotidien', list: series.filter((s) => s.network === 'quotidien') },
   ];
   const rows: Row[] = [];
   const perDrawRows: Array<Row & { draw: string }> = [];
@@ -811,24 +699,10 @@ async function main() {
   const integrity = auditIntegrity(rows);
 
   const uniformityPerDraw = series
-    .map((s) => ({ draw: s.name, network: s.network, ...uniformity(s.draws, s.name) }))
+    .map((s) => ({ draw: s.name, ...uniformity(s.draws, s.name) }))
     .sort((a, b) => a.chi2PValue - b.chi2PValue);
   const qUniformity = bh(uniformityPerDraw.map((u) => ({ key: u.draw, p: u.chi2PValue })));
   const uniformityWithQ = uniformityPerDraw.map((u) => ({ ...u, q: quantize(qUniformity.get(u.draw) ?? 1, 4) }));
-
-  const byNetwork = (['hebdomadaire', 'quotidien'] as const).map((net) => {
-    const netSeries = series.filter((s) => s.network === net);
-    const netDraws = netSeries.flatMap((s) => s.draws);
-    return {
-      network: net,
-      ...uniformity(netDraws, net),
-      splitHalf: splitHalfPersistence(netDraws),
-      sums: sumStats(netDraws),
-      carryOver: carryOver(netSeries),
-      sameSlotNextDay: sameSlotNextDay(netSeries),
-      pairCooccurrence: pairCooccurrence(netDraws),
-    };
-  });
 
   const global = {
     ...uniformity(globalDraws, 'global'),
@@ -838,10 +712,9 @@ async function main() {
     pairCooccurrence: pairCooccurrence(globalDraws),
   };
 
-  const edges = interDrawEdges(globalDraws, series);
   const machine = sameDrawMachineTransfer(globalDraws);
   const persistence = series
-    .map((s) => ({ draw: s.name, network: s.network, ...splitHalfPersistence(s.draws) }))
+    .map((s) => ({ draw: s.name, ...splitHalfPersistence(s.draws) }))
     .sort((a, b) => (a?.z ?? 0) - (b?.z ?? 0));
 
   const backtest = evaluateBacktest(series);
@@ -851,19 +724,15 @@ async function main() {
     meta: {
       rows: rows.length,
       draws: series.length,
-      networks: Object.fromEntries(
-        (['hebdomadaire', 'quotidien'] as const).map((net) => [net, series.filter((s) => s.network === net).length]),
-      ),
       dateMin: integrity.dateMin,
       dateMax: integrity.dateMax,
       windowDefinitions: WINDOWS,
       strategyCount: STRATEGIES.length,
     },
     integrity,
-    uniformity: { global, perDraw: uniformityWithQ, byNetwork },
+    uniformity: { global, perDraw: uniformityWithQ },
     dependence: {
       carryOver: global.carryOver,
-      edges,
       machineTransfer: machine,
       pairCooccurrence: global.pairCooccurrence,
       sums: global.sums,
@@ -885,19 +754,10 @@ async function main() {
   for (const u of uniformityWithQ.slice(0, 5)) {
     console.log(`  [uniformite] ${u.draw.padEnd(18)} chi2=${u.chi2} p=${u.chi2PValue} q=${u.q}`);
   }
-  for (const net of byNetwork) {
-    console.log(`  [reseau ${net.network}] p=${net.chi2PValue} carry-over=${net.carryOver.meanOverlap} (z=${net.carryOver.z}) split-half r=${net.splitHalf?.r} (z=${net.splitHalf?.z})`);
-  }
   console.log(`Carry-over global : ${global.carryOver.meanOverlap} vs ${global.carryOver.expectedOverlap} (z=${global.carryOver.z}), P0=${global.carryOver.zeroRate} vs ${global.carryOver.expectedZeroRate}`);
   console.log(`Machine -> tirage suivant : ${machine.nextDrawMeanOverlap} vs ${machine.nextDrawExpected} (z=${machine.nextDrawZ}, n=${machine.nextDrawPairs})`);
   console.log(`Paires : max ${global.pairCooccurrence.maxPair}=${global.pairCooccurrence.maxCount} (z=${global.pairCooccurrence.maxZ}), BH10=${global.pairCooccurrence.bh10Significant}`);
   console.log(`Somme : moyenne ${global.sums.meanSum} vs ${global.sums.theoreticalMeanSum} (z=${global.sums.sumMeanZ}), lag1 z=${global.sums.lag1Z}`);
-  console.log(`Fuites inter-reseaux : ${edges.crossNetworkLeakage.meanOverlap} vs ${MEAN_OVERLAP.toFixed(4)} (z=${edges.crossNetworkLeakage.z})`);
-  console.log(`\n--- Edges inter-tirages (top 8 par |z|) ---`);
-  const topEdges = [...edges.edges].sort((a, b) => Math.abs(b.overlapZ) - Math.abs(a.overlapZ)).slice(0, 8);
-  for (const e of topEdges) {
-    console.log(`  ${e.edge.padEnd(34)} overlap=${e.overlapMean} z=${e.overlapZ} | miroir z=${e.mirrorZ} complement z=${e.complementZ} | machine->suivant ${e.machineToNextMean ?? '-'} z=${e.machineToNextZ ?? '-'}`);
-  }
   console.log(`\n--- Backtest walk-forward (references : rang=${NULL_MEAN_RANK}, hits5=${MEAN_OVERLAP.toFixed(4)}, P(>=3)=${P_AT_LEAST_3.toExponential(3)}, Brier uniforme=${(P * (1 - P)).toFixed(5)}) ---`);
   for (const r of backtest.pooled.filter((x) => x.scope === 'global').slice(0, 14)) {
     console.log(`  ${r.strategy.padEnd(24)} n=${r.draws} rang=${r.meanRank} z=${r.rankZ} q=${r.q} hits5=${r.hits5Mean} z5=${r.hits5Z} ge3=${r.ge3}/${r.expectedGe3} brier=${r.brier} skill=${r.brierSkill}`);

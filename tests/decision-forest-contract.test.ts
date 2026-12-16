@@ -34,7 +34,7 @@ describe('CONTRAT DU MODULE ARBRES DE DÉCISION & FORÊTS (AGENTS.md)', () => {
     expect(FEATURES_LABELS).toContain('Machine Leak');
     expect(FEATURES_LABELS).toContain('Norm Gap');
     expect(FEATURES_LABELS).toContain('Harmonic Resonance');
-    expect(FEATURES_LABELS).toContain('Inter-Draw Flux');
+    expect(FEATURES_LABELS).toContain('Flux Carry-Over');
     expect(FEATURES_LABELS).toContain('Spectral Memory');
   });
 

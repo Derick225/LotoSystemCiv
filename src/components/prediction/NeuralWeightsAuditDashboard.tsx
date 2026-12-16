@@ -272,15 +272,6 @@ const ALGO_REGISTRY: LayerMeta[] = [
     iconName: "Zap",
   },
   {
-    key: AlgoKey.INTER_DRAW_RESONANCE,
-    label: "Résonance Inter-Tirages Réseau",
-    category: "markov_point",
-    categoryLabel: "Couche 3 : Transitions & Processus Ponctuels",
-    description: "Transitions Markov et cooccurrences au sein du réseau hermétique de tirages.",
-    formula: "Res(A, B) = Cov(D_A, D_B) / (sigma_A * sigma_B)",
-    iconName: "Network",
-  },
-  {
     key: AlgoKey.JACCARD,
     label: "Similitude de Jaccard",
     category: "markov_point",

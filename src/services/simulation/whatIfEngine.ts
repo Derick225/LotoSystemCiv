@@ -560,7 +560,6 @@ const compute25ChannelBreakdown = (
     [AlgoKey.ISOLATION_ANOMALY]: new Float64Array(91),
     [AlgoKey.GAP_BAND_SEQUENCE]: new Float64Array(91),
     [AlgoKey.MACHINE_TRANSFER]: new Float64Array(91),
-    [AlgoKey.INTER_DRAW_RESONANCE]: new Float64Array(91),
     [AlgoKey.JACCARD]: new Float64Array(91),
   };
 
@@ -624,8 +623,6 @@ const compute25ChannelBreakdown = (
     const bandIdx = Math.min(8, Math.floor((n - 1) / 10));
     rawCols[AlgoKey.GAP_BAND_SEQUENCE][n] = bandFreq[bandIdx] / Math.max(1, totalDraws * 5);
     rawCols[AlgoKey.MACHINE_TRANSFER][n] = hasMachine ? machineTransfer[n] : 0;
-    rawCols[AlgoKey.INTER_DRAW_RESONANCE][n] =
-      0.5 * shadowSum[n] + 0.5 * (affinitySum[n] / Math.max(1, totalDraws));
     rawCols[AlgoKey.JACCARD][n] =
       affinitySum[n] / Math.max(1, freq[n] + latestArr.length - affinitySum[n]);
   }
@@ -650,7 +647,7 @@ const compute25ChannelBreakdown = (
 };
 
 /**
- * Évalue les scores 90D sur l'ensemble des 25 canaux actifs de manière pure et déterministe
+ * Évalue les scores 90D sur l'ensemble des 24 canaux actifs de manière pure et déterministe
  * (zéro constante magique, respect de l'isolation par tirage et de la règle Fortune Thursday).
  */
 export const evaluate25ChannelGridScores = (

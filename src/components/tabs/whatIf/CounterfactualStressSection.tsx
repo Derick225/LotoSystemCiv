@@ -41,7 +41,7 @@ export const CounterfactualStressSection: React.FC<CounterfactualStressSectionPr
             </h3>
             <p className="text-[11px] text-slate-400 mt-0.5">
               Estime le vecteur de poids W* qui propulse un numéro cible dans le Top 5 par gradient
-              sur les 25 canaux.
+              sur les 24 canaux.
             </p>
           </div>
         </div>

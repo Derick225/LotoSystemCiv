@@ -5,91 +5,43 @@ import { fileURLToPath } from 'node:url';
 
 import { globalCache } from '../src/services/cache/CacheService';
 import { purifyHistoryForDraw } from '../src/utils/arrayUtils';
-import { INTER_DRAW_NETWORKS, normalizeDrawName } from '../src/constants';
-import type { InterDrawNetworkId } from '../src/constants';
+import { ALL_DRAWS, DRAW_SCHEDULE, normalizeDrawName } from '../src/constants';
 
 /**
  * TESTS-GARDIENS DES INVARIANTS AGENTS.md
- * Verrouillent les propriétés structurelles requises par AGENTS.md :
- * - Invariant #5 : Format canonique des clés de cache nexus_interdraw_${networkId}_${drawName}
- * - Invariant #4 : Étanchéité absolue des 2 réseaux fermés (hebdomadaire 6, quotidien 22, zéro croisement National/Espoir)
+ * Verrouillent les propriétés structurelles requises :
+ * - Invariant #5 : Clés de cache isolées strictement par tirage (zéro clé inter-tirages)
+ * - Invariant #4 : Isolation absolue de chacun des 28 tirages officiels LONACI (purifyHistoryForDraw)
  * - Invariant #2 : Zéro hasard dans le moteur d'inférence (100% déterministe)
  */
 
 const SERVICES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'services');
 
-describe('Invariant #5 — Isolation des clés de cache inter-tirages (AGENTS.md)', () => {
-  it('encode networkId ET drawName dans le format canonique nexus_interdraw_${networkId}_${drawName}', () => {
-    const key = globalCache.getInterDrawKey('quotidien', 'Fortune');
-    expect(key).toBe('nexus_interdraw_quotidien_fortune');
-    expect(key.startsWith('nexus_interdraw_')).toBe(true);
-    expect(key).toContain('quotidien');
-    expect(key).toContain('fortune');
+describe('Invariant #5 — Isolation des clés de cache par tirage (AGENTS.md)', () => {
+  it('produit des clés canoniques isolées par tirage via generateKey et generateCanonicalDrawKey', () => {
+    const kFortune = globalCache.generateKey('history', 'Fortune');
+    const kFortuneThu = globalCache.generateKey('history', 'Fortune Thursday');
+    expect(kFortune).not.toEqual(kFortuneThu);
+
+    const drawHist = [{ date: '01/01/2026', gagnants: [1, 2, 3, 4, 5] }];
+    const c1 = globalCache.generateCanonicalDrawKey('metrics', 'Fortune', drawHist, 'spectral');
+    const c2 = globalCache.generateCanonicalDrawKey('metrics', 'Fortune Thursday', drawHist, 'spectral');
+    expect(c1.startsWith('nexus_metrics_')).toBe(true);
+    expect(c1).not.toEqual(c2);
   });
 
-  it('normalise le nom du tirage (minuscules, espaces/tirets → underscore)', () => {
-    const key = globalCache.getInterDrawKey('hebdomadaire', '  Fortune Thursday ');
-    expect(key).toBe('nexus_interdraw_hebdomadaire_fortune_thursday');
-  });
-
-  it('produit des clés distinctes pour des réseaux ou des tirages distincts', () => {
-    const a = globalCache.getInterDrawKey('quotidien', 'Fortune');
-    const b = globalCache.getInterDrawKey('hebdomadaire', 'Fortune');
-    const c = globalCache.getInterDrawKey('hebdomadaire', 'Fortune Thursday');
-    expect(new Set([a, b, c]).size).toBe(3);
-  });
-
-  it('préserve le sous-secteur optionnel sans casser l\'isolation réseau/tirage', () => {
-    const key = globalCache.getInterDrawKey('quotidien', 'Fortune', 'matrix');
-    expect(key).toBe('nexus_interdraw_quotidien_fortune_matrix');
-    expect(key).toContain('quotidien');
-    expect(key).toContain('fortune');
-  });
-
-  it('aligne la normalisation du nom sur normalizeDrawName (cohérence inter-modules)', () => {
-    const drawName = 'Fortune Thursday';
-    const key = globalCache.getInterDrawKey('hebdomadaire', normalizeDrawName(drawName));
-    expect(key).toContain(normalizeDrawName(drawName).toLowerCase().replace(/[\s-]+/g, '_'));
+  it('normalise de manière cohérente les clés générées sur normalizeDrawName', () => {
+    const a = globalCache.generateKey('prediction', normalizeDrawName('  Fortune Thursday '));
+    const b = globalCache.generateKey('prediction', normalizeDrawName('FORTUNE THURSDAY'));
+    expect(a).toBe(b);
   });
 });
 
-describe('Invariant #4 — Étanchéité des 2 réseaux fermés (AGENTS.md)', () => {
-  const networkIds = Object.keys(INTER_DRAW_NETWORKS) as InterDrawNetworkId[];
-
-  const namesOf = (id: InterDrawNetworkId): string[] =>
-    INTER_DRAW_NETWORKS[id].sequence.map(s => s.name);
-
-  it('compte exactement 2 réseaux fermés', () => {
-    expect(networkIds.length).toBe(2);
-    expect(networkIds).toContain('hebdomadaire');
-    expect(networkIds).toContain('quotidien');
-  });
-
-  it('le Réseau Hebdomadaire compte exactement 6 tirages et le Réseau Quotidien 22 tirages', () => {
-    expect(INTER_DRAW_NETWORKS.hebdomadaire.drawNames.length).toBe(6);
-    expect(INTER_DRAW_NETWORKS.quotidien.drawNames.length).toBe(22);
-    const allNames = [
-      ...INTER_DRAW_NETWORKS.hebdomadaire.drawNames,
-      ...INTER_DRAW_NETWORKS.quotidien.drawNames
-    ];
-    expect(new Set(allNames.map(normalizeDrawName)).size).toBe(28);
-  });
-
-  it('chaque tirage n\'appartient qu\'à un seul réseau (zéro pollution inter-réseaux)', () => {
-    const hebdoNames = new Set(INTER_DRAW_NETWORKS.hebdomadaire.drawNames.map(normalizeDrawName));
-    const quotNames = new Set(INTER_DRAW_NETWORKS.quotidien.drawNames.map(normalizeDrawName));
-
-    // Intersection strictement vide : aucun tirage partagé
-    const intersection = [...hebdoNames].filter(name => quotNames.has(name));
-    expect(intersection).toHaveLength(0);
-
-    // National appartient exclusivement à l'hebdomadaire
-    expect(hebdoNames.has(normalizeDrawName('National'))).toBe(true);
-    expect(quotNames.has(normalizeDrawName('National'))).toBe(false);
-
-    // Espoir appartient exclusivement au quotidien
-    expect(quotNames.has(normalizeDrawName('Espoir'))).toBe(true);
-    expect(hebdoNames.has(normalizeDrawName('Espoir'))).toBe(false);
+describe('Invariant #4 — Isolation hermétique des 28 tirages officiels (AGENTS.md)', () => {
+  it('compte exactement 28 tirages officiels uniques dans ALL_DRAWS et DRAW_SCHEDULE', () => {
+    expect(ALL_DRAWS.length).toBe(28);
+    const allScheduleNames = Object.values(DRAW_SCHEDULE).flatMap((slots) => Object.values(slots));
+    expect(new Set(allScheduleNames.map(normalizeDrawName)).size).toBe(28);
   });
 
   it('purifyHistoryForDraw isole strictement deux tirages aux noms proches', () => {
@@ -107,7 +59,6 @@ describe('Invariant #4 — Étanchéité des 2 réseaux fermés (AGENTS.md)', ()
 
     expect(fortune.map(d => d.id).sort()).toEqual(['a', 'c']);
     expect(thursday.map(d => d.id).sort()).toEqual(['b', 'e']);
-    // Aucune intersection → zéro pollution croisée.
     expect(fortune.filter(d => thursday.some(t => t.id === d.id))).toHaveLength(0);
   });
 

@@ -1,18 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import {
   computeMachineCoverage,
-  areDrawsInSameNetwork,
+  isDrawWithoutMachine,
 } from '../src/config/networks';
 import { computeOrthogonalUniquenessWeights } from '../src/services/prediction/scoringEngine';
 import { gapTrendPlugin } from '../src/services/prediction/algorithms/gapTrend';
-import { interDrawResonancePlugin } from '../src/services/prediction/algorithms/interDrawResonance';
 import { resolveTargetDrawDateIso } from '../src/services/prediction/snapshotFreezeService';
 import { computeWalkForwardCalibrationHpc } from '../src/services/wasm/calibrationStackingBridge';
 import {
   computeCautiousAggregatedWeightUpdate,
   computeCounterfactualGeneAttributions,
-  getCanonicalNetworkIdServer,
-  getSameNetworkDrawNamesServer,
   DOMAIN_SIZE,
 } from '../supabase/functions/_shared/forensic-learning-engine.ts';
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS, AlgoWeights } from '../src/shared/prediction.types';
@@ -147,30 +144,12 @@ describe('Améliorations de Précision, Calibration, Contexte Réseau & Hygiène
     expect(threeAppearances.score).not.toBe(50);
   });
 
-  it('3. interDrawResonancePlugin uses ctx.networkHistories with strict 2-network isolation', () => {
-    const fridayHistory = makeDraws(12, 'FRIDAY BONANZA', true, 1);
-    const nationalHistory = makeDraws(12, 'NATIONAL', true, 2);
-    const espoirHistory = makeDraws(12, 'ESPOIR', true, 3); // Different network (quotidien)
-
-    // Predecessor of NATIONAL is FRIDAY BONANZA; ESPOIR must NEVER bleed into NATIONAL
-    const ctxWithNetwork = makeMinimalAlgorithmContext(nationalHistory, 'NATIONAL', {
-      networkHistories: {
-        'FRIDAY BONANZA': fridayHistory,
-        ESPOIR: espoirHistory,
-      },
-    });
-    interDrawResonancePlugin.precompute!(ctxWithNetwork);
-    const scores = Array.from({ length: 90 }, (_, i) => interDrawResonancePlugin.evaluate(i + 1, ctxWithNetwork).score);
-    const uniqueScores = new Set(scores.map((s) => Number(s.toFixed(4))));
-    expect(uniqueScores.size).toBeGreaterThan(5);
-
-    // Cross-network only: ESPOIR alone cannot feed NATIONAL (falls back safely inside hebdomadaire)
-    expect(areDrawsInSameNetwork('NATIONAL', 'ESPOIR')).toBe(false);
-    expect(areDrawsInSameNetwork('NATIONAL', 'FRIDAY BONANZA')).toBe(true);
-    expect(getCanonicalNetworkIdServer('NATIONAL')).toBe('hebdomadaire');
-    expect(getCanonicalNetworkIdServer('ESPOIR')).toBe('quotidien');
-    expect(getSameNetworkDrawNamesServer('NATIONAL')).toHaveLength(6);
-    expect(getSameNetworkDrawNamesServer('ESPOIR')).toHaveLength(22);
+  it('3. Strict per-draw isolation: every draw operates independently with canonical machine exclusion', () => {
+    expect(isDrawWithoutMachine('FORTUNE THURSDAY')).toBe(true);
+    expect(isDrawWithoutMachine('NATIONAL')).toBe(false);
+    expect(isDrawWithoutMachine('ESPOIR')).toBe(false);
+    expect(AlgoKey.INTER_MONTHLY_RESONANCE).toBe('inter_monthly_resonance');
+    expect((AlgoKey as Record<string, string>).INTER_DRAW_RESONANCE).toBeUndefined();
   });
 
   it('4. computeMachineCoverage returns [0, 1] strictly isolated to drawName (0 for Fortune Thursday)', () => {
@@ -236,36 +215,25 @@ describe('Améliorations de Précision, Calibration, Contexte Réseau & Hygiène
     const flatAttr = attrs.find((a) => a.key === 'flat')!;
     expect(flatAttr.counterfactualScore).toBe(0);
 
-    const smallPool = Array.from({ length: 10 }, () => ({
-      exactHits: 2,
-      brierScore: 0.041,
-      logLoss: 0.175,
-      ece: 0.015,
-    }));
-    const cautiousPooled = computeCautiousAggregatedWeightUpdate({
+    const smallSampleUpdate = computeCautiousAggregatedWeightUpdate({
       currentWeights: { good: 0.4, bad: 0.4, flat: 0.2 },
       drawAttributionsWindow: [attrs],
       windowMetrics: [{ exactHits: 2, brierScore: 0.042, logLoss: 0.18, ece: 0.02 }],
-      networkPoolMetrics: smallPool,
     });
-    expect(cautiousPooled.audit.networkPoolingActive).toBe(true);
-    expect(cautiousPooled.audit.prudenceModeActive).toBe(true);
+    expect(smallSampleUpdate.audit.prudenceModeActive).toBe(true);
 
-    const strongPool = Array.from({ length: 32 }, () => ({
+    const strongWindow = Array.from({ length: 24 }, () => ({
       exactHits: 2,
       brierScore: 0.041,
       logLoss: 0.175,
       ece: 0.015,
     }));
-    const pooledUpdate = computeCautiousAggregatedWeightUpdate({
+    const strongUpdate = computeCautiousAggregatedWeightUpdate({
       currentWeights: { good: 0.4, bad: 0.4, flat: 0.2 },
-      drawAttributionsWindow: [attrs],
-      windowMetrics: [{ exactHits: 2, brierScore: 0.042, logLoss: 0.18, ece: 0.02 }],
-      networkPoolMetrics: strongPool,
+      drawAttributionsWindow: Array.from({ length: 24 }, () => attrs),
+      windowMetrics: strongWindow,
     });
-    expect(pooledUpdate.audit.networkPoolingActive).toBe(true);
-    expect(pooledUpdate.audit.effectiveSampleSize).toBeGreaterThanOrEqual(18);
-    expect(pooledUpdate.audit.prudenceModeActive).toBe(false);
-    expect(pooledUpdate.updatedWeights.good).toBeGreaterThan(pooledUpdate.updatedWeights.bad);
+    expect(strongUpdate.audit.prudenceModeActive).toBe(false);
+    expect(strongUpdate.updatedWeights.good).toBeGreaterThan(strongUpdate.updatedWeights.bad);
   });
 });

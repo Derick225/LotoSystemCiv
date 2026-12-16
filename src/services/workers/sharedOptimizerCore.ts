@@ -170,7 +170,7 @@ export const solveGaussianLinearSystem = (A: number[][], B: number[]): number[] 
 };
 
 /**
- * Calcule la matrice causale 90 x 25 des canaux algorithmiques à partir d'un historique strictement antécédent.
+ * Calcule la matrice causale 90 x 24 des canaux algorithmiques à partir d'un historique strictement antécédent.
  * Utilisé de manière unifiée par les workers d'optimisation et par l'extraction Micro-ADN.
  */
 export const computeCausalChannelMatrixFromPast = (
@@ -329,8 +329,6 @@ export const computeCausalChannelMatrixFromPast = (
       [AlgoKey.ISOLATION_ANOMALY]: (1.0 - Math.exp(-minLinearDist / DRAW_SIZE)) * 100.0,
       [AlgoKey.GAP_BAND_SEQUENCE]: clamp(0.5 * gapSurvival + 0.5 * isingVal, 0, 100),
       [AlgoKey.MACHINE_TRANSFER]: machScore,
-      [AlgoKey.INTER_DRAW_RESONANCE]:
-        (prevSet.has(n) ? 55.0 : 25.0) + (prevSet.has(compN) ? 35.0 : 0.0),
       [AlgoKey.JACCARD]: normJaccard,
     };
   }
@@ -339,7 +337,7 @@ export const computeCausalChannelMatrixFromPast = (
 };
 
 /**
- * Construit de manière strictement causale les tenseurs multi-canaux 90 x 25 à partir d'un historique brut.
+ * Construit de manière strictement causale les tenseurs multi-canaux 90 x 24 à partir d'un historique brut.
  * Garantit qu'aucun worker (Genetic, Bayesian, SA, PSO) n'évalue sur un tenseur vide ou sur 2 canaux seulement.
  */
 export const buildMultiChannelTensorsFromHistory = (

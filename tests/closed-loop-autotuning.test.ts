@@ -268,33 +268,6 @@ describe('Option 1 : Câblage de l’Apprentissage Fermé (Post-Mortem ➔ Micro
     );
   });
 
-  it('n’invente jamais d’historique synthétique lors de l’audit inter-tirages si le prédécesseur est absent', async () => {
-    const { auditInterDrawPatternsPostMortem } = await import(
-      '../src/services/prediction/interDrawPostMortemService'
-    );
-
-    const singleDrawOnlyHistory: DrawResult[] = mockHistory.map((d) => ({
-      ...d,
-      drawName: 'NATIONAL',
-    }));
-
-    const audit = auditInterDrawPatternsPostMortem(
-      'NATIONAL',
-      0,
-      singleDrawOnlyHistory
-    );
-
-    expect(audit).toBeNull();
-
-    const report = await executeClosedLoopAutopsy(
-      'NATIONAL',
-      0,
-      singleDrawOnlyHistory,
-      DEFAULT_ALGO_WEIGHTS
-    );
-    expect(report.interDrawAudit).toBeUndefined();
-  });
-
   it('extrait des features distinctes dans l’optimiseur neural avec séparation Walk-Forward et cohérence des biais experts', async () => {
     const {
       computeFastHistoricalFeatures,
@@ -452,36 +425,6 @@ describe('Option 1 : Câblage de l’Apprentissage Fermé (Post-Mortem ➔ Micro
 
     // Le modulateur dynamique pour l'algo 'frequency' doit être renseigné
     expect(result.dynamicWeightModifiers[16]?.frequency).toBeGreaterThan(0);
-  });
-
-  it('valide la rétro-injection bayésienne de l’alpha de Laplace post-mortem', async () => {
-    const { deriveRetrospectiveOptimalAlpha } = await import('../src/services/interDrawService');
-    const { globalCache } = await import('../src/services/cache/CacheService');
-
-    const paired = [
-      { predWinners: [1, 2, 3, 4, 5], targetWinners: [1, 10, 20, 30, 40] },
-      { predWinners: [2, 3, 4, 5, 6], targetWinners: [2, 11, 21, 31, 41] },
-      { predWinners: [3, 4, 5, 6, 7], targetWinners: [3, 12, 22, 32, 42] },
-      { predWinners: [4, 5, 6, 7, 8], targetWinners: [4, 13, 23, 33, 43] },
-      { predWinners: [5, 6, 7, 8, 9], targetWinners: [5, 14, 24, 34, 44] },
-      { predWinners: [6, 7, 8, 9, 10], targetWinners: [6, 15, 25, 35, 45] },
-      { predWinners: [7, 8, 9, 10, 11], targetWinners: [7, 16, 26, 36, 46] },
-    ];
-
-    // Calcul sans cache
-    const alphaBaseline = deriveRetrospectiveOptimalAlpha(paired, undefined, 'LUCKY TUESDAY', 'MONDAY SPECIAL');
-    expect(alphaBaseline).toBeDefined();
-    expect(alphaBaseline!).toBeGreaterThan(0);
-
-    // Injection dans le cache d'un alpha post-mortem étalonné (ex: 0.85)
-    const cacheKey = globalCache.getInterDrawKey('hebdomadaire', 'LUCKY TUESDAY', 'optimal_laplace_monday_special');
-    await globalCache.set(cacheKey, 0.85, 60000, 'LUCKY TUESDAY');
-
-    // Nouveau calcul avec fusion bayésienne continue
-    const alphaFused = deriveRetrospectiveOptimalAlpha(paired, undefined, 'LUCKY TUESDAY', 'MONDAY SPECIAL');
-    expect(alphaFused).toBeDefined();
-    // L'alpha fusionné doit être influencé vers 0.85
-    expect(alphaFused!).not.toEqual(alphaBaseline);
   });
 
   it('valide la robustesse 64-bit et la gestion des seeds dans le bridge WASM', async () => {

@@ -66,8 +66,8 @@ export const FEATURE_DESCRIPTORS: Record<string, FeatureDescriptor> = {
     highReading: "Couplage involutif miroir ou complément à 90 actif.",
     lowReading: "Symétrie harmonique modérée.",
   },
-  "Inter-Draw Flux": {
-    key: "Inter-Draw Flux",
+  "Flux Carry-Over": {
+    key: "Flux Carry-Over",
     shortLabel: "Advection Carry-Over",
     axis: "Spatial",
     highReading: "Report direct ou advection de voisinage du tirage précédent.",

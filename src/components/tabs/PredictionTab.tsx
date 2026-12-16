@@ -36,7 +36,6 @@ import {
 } from "../../services/backtest/oosBenchmarkContract";
 import { exportUnifiedScenarioToJSON } from "../../services/forensic/forensicProofStandard";
 import {
-  getPrimaryInterDrawFamily,
   drawHasMachineNumbers,
   normalizeDrawName,
 } from "../../constants";
@@ -128,16 +127,6 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
     null
   );
   const [oosSavedNotice, setOosSavedNotice] = useState(false);
-
-  const interDrawFamily = useMemo(() => {
-    return (
-      getPrimaryInterDrawFamily(drawName) || {
-        id: "ISOLATED",
-        name: "Hors-Réseau (Tirage Isolé)",
-        shortName: "Isolé",
-      }
-    );
-  }, [drawName]);
 
   const { session } = useSession();
 
@@ -633,8 +622,6 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                 <span aria-hidden="true">·</span>
                 <span>{activeHistory.length} tirages réels</span>
                 <span aria-hidden="true">·</span>
-                <span>{interDrawFamily.shortName}</span>
-                <span aria-hidden="true">·</span>
                 <span>{effectiveActiveAlgosCount} canaux</span>
                 {gameRegimeInfo && (
                   <>
@@ -826,13 +813,13 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
 
             <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5">
               <div className="text-[10px] font-mono uppercase tracking-wider text-amber-400 font-bold">
-                Réseau Inter-Tirages Étanche
+                Isolation Hermétique Par Tirage
               </div>
               <div className="text-sm font-black text-white truncate">
-                {interDrawFamily.name}
+                Tirage Isolé ({drawName})
               </div>
               <p className="text-[11px] text-slate-400">
-                Zéro fuite inter-réseaux · Isolation stricte par tirage.
+                Zéro fuite inter-tirages · Historique strictement cloisonné.
               </p>
             </div>
 
@@ -1491,7 +1478,7 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                               highlight: true,
                             },
                             {
-                              label: "Prior Équipondéré (Baseline 25 Canaux)",
+                              label: `Prior Équipondéré (Baseline ${ACTIVE_ALGO_COUNT} Canaux)`,
                               metrics: oosComparison.uniformPriorMetrics,
                               highlight: false,
                             },

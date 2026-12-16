@@ -82,7 +82,6 @@ const LABELS_FRIENDLY: Record<string, string> = {
   [AlgoKey.ISOLATION_ANOMALY]: "Anomalie d'Isolation (Espace d'États)",
   [AlgoKey.GAP_BAND_SEQUENCE]: "Transitions de Bandes d'Écarts",
   [AlgoKey.MACHINE_TRANSFER]: "Transfert Machine ➔ Gagnants",
-  [AlgoKey.INTER_DRAW_RESONANCE]: "Résonance Inter-Tirages Hermétique",
   [AlgoKey.JACCARD]: "Similitude d'Ensembles (Jaccard)",
   quantum: "Interférence Quantique",
   hawkes: "Auto-Excitation Hawkes",

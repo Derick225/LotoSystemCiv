@@ -17,7 +17,6 @@ describe('Scoring Engine', () => {
         machineTransferMap: new Float32Array(91).map(() => 0.15),
         shadowProbabilityMap: new Float32Array(91).map(() => 0.08),
         networkCorrelationMap: new Float32Array(91).map(() => 0.22),
-        interDrawMap: new Float32Array(91).map(() => 0.05),
     };
 
     // 2. Initialisation des poids

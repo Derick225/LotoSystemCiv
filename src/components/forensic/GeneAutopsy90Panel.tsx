@@ -23,7 +23,6 @@ import {
   type GeneWalkForwardSummary,
 } from '../../services/forensic/geneLeaderboardService';
 import { formatDateSafely } from '../../utils/dateUtils';
-import { getDrawNetworkId } from '../../config/networks';
 
 interface GeneAutopsy90PanelProps {
   drawName: string;
@@ -155,7 +154,6 @@ export const GeneAutopsy90Panel: React.FC<GeneAutopsy90PanelProps> = ({
     }
     return map;
   }, [walkForwardSummary]);
-  const networkId = getDrawNetworkId(drawName);
   const geneAutopsy = activeReport?.geneAutopsy;
 
   const handleSort = (field: GeneSortField) => {
@@ -621,36 +619,15 @@ export const GeneAutopsy90Panel: React.FC<GeneAutopsy90PanelProps> = ({
             </div>
 
             <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setLeaderboardScope('draw')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    leaderboardScope === 'draw'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  Tirage isolé ({drawName})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setLeaderboardScope('network')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    leaderboardScope === 'network'
-                      ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 shadow-sm'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  Réseau {networkId === 'hebdomadaire' ? 'Hebdomadaire' : 'Quotidien'}
-                </button>
-              </div>
+              <span className="px-3 py-1 text-xs font-medium rounded-md bg-slate-100 dark:bg-slate-800 text-slate-900 dark:text-slate-100">
+                Tirage isolé ({drawName})
+              </span>
             </div>
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Classement moyen de séparation Gagnantes vs Non-Gagnantes et évolution récente de l&apos;AUC par gène (étanchéité stricte entre les 2 réseaux).
+              Classement moyen de séparation Gagnantes vs Non-Gagnantes et évolution récente de l&apos;AUC par gène (isolation stricte par tirage).
             </p>
             <div className="relative w-full sm:w-64">
               <Search

@@ -20,13 +20,7 @@ import {
 import { useToast } from "../ui/Toast";
 import { useDeleteDrawMutation } from "../../hooks/useLottery";
 import { audioEngine } from "../../utils/audioEngine";
-import {
-  INTER_DRAW_FAMILIES,
-  INTER_DRAW_NETWORKS,
-  InterDrawFamilyConfig,
-  InterDrawFamilyId,
-  isDrawWithoutMachine,
-} from "../../constants";
+import { isDrawWithoutMachine } from "../../constants";
 import {
   analyzeMissingExpectedDraws,
   DRAW_EXCEPTIONS_UPDATED_EVENT,
@@ -100,24 +94,11 @@ export interface DetailedIntegrityReport {
   missingAnalysis?: MissingDrawAnalysis;
 }
 
-export interface FamilyAuditSummary {
-  familyId: InterDrawFamilyId;
-  familyName: string;
-  totalDraws: number;
-  drawsBreakdown: { name: string; count: number; health: number | null }[];
-  /** Nombre réel de tirages déclarés dans plusieurs réseaux (mesuré, jamais supposé). */
-  crossFamilyContaminationCount: number;
-  measuredDrawsCount: number;
-  globalHealthScore: number | null;
-}
-
 export const DataIntegrityMonitor: React.FC<{ drawName: string }> = ({
   drawName,
 }) => {
   const { showToast } = useToast();
-  const [activeTab, setActiveTab] = useState<"draw" | "families">("draw");
   const [report, setReport] = useState<DetailedIntegrityReport | null>(null);
-  const [familySummaries, setFamilySummaries] = useState<FamilyAuditSummary[]>([]);
   const [loading, setLoading] = useState(false);
   const [fixing, setFixing] = useState(false);
   const [selectedAnomalyFilter, setSelectedAnomalyFilter] = useState<string>("all");
@@ -346,63 +327,9 @@ export const DataIntegrityMonitor: React.FC<{ drawName: string }> = ({
     audioEngine.play("scan");
     setLoading(true);
     try {
-      // 1. Audit single draw
+      // Audit single draw
       const singleReport = await analyzeSingleDrawIntegrity(drawName);
       setReport(singleReport);
-
-      // 2. Audit the 2 strictly isolated closed networks (AGENTS.md)
-      const summaries: FamilyAuditSummary[] = [];
-      const familyList: InterDrawFamilyConfig[] = Object.values(INTER_DRAW_NETWORKS);
-
-      // Étanchéité réellement mesurée : un tirage déclaré dans plusieurs réseaux
-      // constitue une contamination structurelle de la configuration.
-      const membership = new Map<string, InterDrawFamilyId[]>();
-      for (const family of familyList) {
-        for (const name of family.drawNames) {
-          membership.set(name, [...(membership.get(name) || []), family.id]);
-        }
-      }
-
-      for (const family of familyList) {
-        let familyDrawsTotal = 0;
-        let familyHealthSum = 0;
-        let measuredCount = 0;
-        const breakdown: { name: string; count: number; health: number | null }[] = [];
-
-        // Tous les tirages du réseau sont audités (un échantillon faussait le score global)
-        const sampleDraws = family.drawNames;
-        for (const dName of sampleDraws) {
-          const res = await analyzeSingleDrawIntegrity(dName);
-          familyDrawsTotal += res.totalDraws;
-          breakdown.push({
-            name: dName,
-            count: res.totalDraws,
-            health: res.healthScore,
-          });
-          if (res.healthScore != null) {
-            familyHealthSum += res.healthScore;
-            measuredCount++;
-          }
-        }
-
-        const avgHealth =
-          measuredCount > 0 ? Math.round(familyHealthSum / measuredCount) : null;
-        const contaminated = sampleDraws.filter(
-          (name: string) => (membership.get(name)?.length || 0) > 1,
-        ).length;
-
-        summaries.push({
-          familyId: family.id,
-          familyName: family.name,
-          totalDraws: familyDrawsTotal,
-          drawsBreakdown: breakdown,
-          crossFamilyContaminationCount: contaminated,
-          measuredDrawsCount: measuredCount,
-          globalHealthScore: avgHealth,
-        });
-      }
-
-      setFamilySummaries(summaries);
       audioEngine.play("success");
     } catch (e) {
       audioEngine.play("error");
@@ -512,34 +439,11 @@ export const DataIntegrityMonitor: React.FC<{ drawName: string }> = ({
             <ShieldCheck className="w-6 h-6 text-indigo-600" /> Moniteur d'Intégrité Mathématique HPC
           </h3>
           <p className="text-slate-400 text-xs font-medium mt-1">
-            Validation continue, métriques sans nombres magiques et respect des 2 réseaux fermés étanches
+            Validation continue, métriques sans nombres magiques et isolation stricte par tirage
           </p>
         </div>
 
         <div className="flex items-center gap-2">
-          <div className="flex p-1 bg-slate-100 dark:bg-slate-900 rounded-xl text-xs font-black uppercase">
-            <button
-              onClick={() => setActiveTab("draw")}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                activeTab === "draw"
-                  ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-sm"
-                  : "text-slate-400 hover:text-slate-600"
-              }`}
-            >
-              {drawName}
-            </button>
-            <button
-              onClick={() => setActiveTab("families")}
-              className={`px-3 py-1.5 rounded-lg transition-all ${
-                activeTab === "families"
-                  ? "bg-white dark:bg-slate-800 text-indigo-600 dark:text-white shadow-sm"
-                  : "text-slate-400 hover:text-slate-600"
-              }`}
-            >
-              2 Réseaux Étanches
-            </button>
-          </div>
-
           <button
             onClick={analyzeAll}
             disabled={loading}
@@ -554,8 +458,8 @@ export const DataIntegrityMonitor: React.FC<{ drawName: string }> = ({
         </div>
       </div>
 
-      {/* TAB 1: CURRENT DRAW AUDIT */}
-      {activeTab === "draw" && report && (
+      {/* CURRENT DRAW AUDIT */}
+      {report && (
         <div className="space-y-8 animate-fade-in">
           <div className="grid md:grid-cols-3 gap-6">
             {/* Health Score KPI */}
@@ -867,103 +771,6 @@ export const DataIntegrityMonitor: React.FC<{ drawName: string }> = ({
                 )}
               </div>
             )}
-        </div>
-      )}
-
-      {/* TAB 2: AUDIT DES 2 RÉSEAUX ÉTANCHES */}
-      {activeTab === "families" && (
-        <div className="space-y-6 animate-fade-in">
-          <div className="p-4 bg-indigo-50 dark:bg-indigo-900/20 rounded-2xl border border-indigo-100 dark:border-indigo-800 text-xs text-indigo-800 dark:text-indigo-300">
-            <h5 className="font-black uppercase tracking-wider mb-1 flex items-center gap-2">
-              <Layers size={14} /> Règle Architecturale d'Étanchéité (AGENTS.md)
-            </h5>
-            <p className="leading-relaxed text-[11px] opacity-90">
-              Conformément à AGENTS.md, les 2 réseaux fermés (Réseau Hebdomadaire 6 tirages et Réseau Quotidien 22 tirages) sont strictement isolés. Aucune corrélation ni interférence de données ne franchit la frontière d'un réseau.
-            </p>
-          </div>
-
-          <div className="grid md:grid-cols-2 gap-6">
-            {familySummaries.map((f) => (
-              <div
-                key={f.familyId}
-                className="bg-slate-50 dark:bg-slate-900 p-6 rounded-3xl border border-slate-200 dark:border-slate-800 flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex justify-between items-start mb-4">
-                    <div>
-                      <h4 className="font-black text-sm text-slate-800 dark:text-white uppercase tracking-tight">
-                        {f.familyName}
-                      </h4>
-                      <p className="text-[10px] text-slate-400 font-mono mt-0.5">
-                        {f.totalDraws} tirages échantillonnés ·{" "}
-                        {f.measuredDrawsCount} score{f.measuredDrawsCount > 1 ? "s" : ""} mesuré
-                        {f.measuredDrawsCount > 1 ? "s" : ""}
-                      </p>
-                    </div>
-                    <span
-                      className={`text-lg font-black ${
-                        f.globalHealthScore == null
-                          ? "text-slate-400"
-                          : f.globalHealthScore >= 80
-                          ? "text-emerald-500"
-                          : "text-amber-500"
-                      }`}
-                    >
-                      {f.globalHealthScore != null
-                        ? `${f.globalHealthScore}%`
-                        : "n/d"}
-                    </span>
-                  </div>
-
-                  <div className="space-y-2 mt-4">
-                    {f.drawsBreakdown.map((d) => (
-                      <div
-                        key={d.name}
-                        className="flex justify-between items-center text-[11px] p-2 bg-white dark:bg-slate-800 rounded-xl border border-slate-100 dark:border-slate-700"
-                      >
-                        <span className="font-bold text-slate-700 dark:text-slate-300">
-                          {d.name}
-                        </span>
-                        <div className="flex items-center gap-2">
-                          <span className="text-slate-400 font-mono text-[10px]">
-                            {d.count} tirages
-                          </span>
-                          <span
-                            className={`font-black ${
-                              d.health == null
-                                ? "text-slate-400"
-                                : d.health >= 80
-                                ? "text-emerald-500"
-                                : "text-amber-500"
-                            }`}
-                          >
-                            {d.health != null ? `${d.health}%` : "n/d"}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400 uppercase font-black text-[10px]">
-                    Contamination Croisée (mesurée)
-                  </span>
-                  {f.crossFamilyContaminationCount === 0 ? (
-                    <span className="text-emerald-500 font-black flex items-center gap-1">
-                      <CheckCircle2 size={12} /> Aucun tirage partagé
-                    </span>
-                  ) : (
-                    <span className="text-rose-500 font-black flex items-center gap-1">
-                      <AlertTriangle size={12} />{" "}
-                      {f.crossFamilyContaminationCount} tirage
-                      {f.crossFamilyContaminationCount > 1 ? "s" : ""} en conflit
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
-          </div>
         </div>
       )}
     </div>

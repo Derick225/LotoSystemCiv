@@ -6,13 +6,11 @@ import { getTunedHyperparameters } from './hyperParameterTuner';
 import { logger } from '../../utils/logger';
 import { EnhancedMetrics } from './metrics.types';
 import { globalCache, CACHE_TTL } from '../cache/CacheService';
-import { getPrimaryInterDrawFamily } from '../../constants';
 import { getLocalForensicReports } from '../postPredictionAnalysisService';
 import { handleScenarioADegradedPrediction } from './predictionScenarios';
 import { getModelDnaHistory, type ModelDnaRecord } from './modelDnaKnowledgeBase';
 import {
   TICKET_SIZE,
-  preloadAsyncSameNetworkHistories,
   buildPredictionRequestContext,
   runLocalSimplifiedPipeline,
   hashWeights,
@@ -102,7 +100,6 @@ const runLocalPredictionViaWorker = async (
       resolvedWeights,
       resolvedReports,
       resolvedLineage,
-      resolvedNetworkHistories,
       resolvedTunedHyperparams,
       resolvedCalibratedHyperparams,
     ] = await Promise.all([
@@ -113,7 +110,6 @@ const runLocalPredictionViaWorker = async (
       context.preloadedDnaLineage
         ? Promise.resolve(context.preloadedDnaLineage)
         : getModelDnaHistory(context.drawName, 40).catch(() => [] as ModelDnaRecord[]),
-      preloadAsyncSameNetworkHistories(context.drawName, context.networkHistories),
       getTunedHyperparameters(context.drawName).catch(() => undefined),
       getPreloadedCalibratedHyperparametersForWorker(context.drawName).catch(() => undefined),
     ]);
@@ -171,7 +167,6 @@ const runLocalPredictionViaWorker = async (
           useSpatioTemporalHawkes: context.useSpatioTemporalHawkes ?? true,
           preloadedForensicReports: resolvedReports,
           preloadedDnaLineage: resolvedLineage,
-          networkHistories: resolvedNetworkHistories,
           preloadedTunedHyperparams: resolvedTunedHyperparams,
           preloadedCalibratedHyperparams: resolvedCalibratedHyperparams,
           predictionStrategy: context.predictionStrategy ?? 'optimal_selection'
@@ -246,15 +241,13 @@ export const generateMasterPrediction = async (
   }
 
   const weightsHash = hashWeights(context.weightsToUse);
-  const family = getPrimaryInterDrawFamily(context.drawName);
-  const familyId = family ? family.id : "isolated";
   const engineType = context.useCloudEngine ? "cloud" : "oracle_base";
   const resolvedStrategy = context.predictionStrategy ?? 'optimal_selection';
   const resolvedOutsiderKey =
     typeof context.forcedOutsiderCount === "number" && Number.isFinite(context.forcedOutsiderCount)
       ? Math.max(0, Math.min(TICKET_SIZE, Math.round(context.forcedOutsiderCount)))
       : "auto";
-  const keyParams = `${engineType}_strat_${resolvedStrategy}_fam_${familyId}_${context.history.length}_${context.contentHash}_w_${weightsHash}_adv_${context.adversarialMode}_outsider_${resolvedOutsiderKey}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}_hawkes_${context.useSpatioTemporalHawkes}`;
+  const keyParams = `${engineType}_strat_${resolvedStrategy}_${context.history.length}_${context.contentHash}_w_${weightsHash}_adv_${context.adversarialMode}_outsider_${resolvedOutsiderKey}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}_hawkes_${context.useSpatioTemporalHawkes}`;
   const cacheKey = globalCache.generateKey('prediction', context.drawName, keyParams);
 
   return globalCache.getOrCompute(

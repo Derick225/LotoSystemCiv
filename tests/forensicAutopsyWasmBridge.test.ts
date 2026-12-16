@@ -158,7 +158,7 @@ describe('Noyau Forensique 90 Boules & Walk-Forward Génique (Rust/WASM Bridge)'
     expect(r1.ensembleBrierSkillScore).toBe(r2.ensembleBrierSkillScore);
   });
 
-  it('isole strictement les réseaux hebdomadaire et quotidien dans evaluateGeneWalkForwardHpcFromSnapshots', () => {
+  it('isole strictement chaque tirage dans evaluateGeneWalkForwardHpcFromSnapshots', () => {
     const buildMatrix = (winners: number[], markovHit: number, markovMiss: number): number[][] => {
       const wSet = new Set(winners);
       return Array.from({ length: 90 }, (_, idx) => {
@@ -181,12 +181,11 @@ describe('Noyau Forensique 90 Boules & Walk-Forward Génique (Rust/WASM Bridge)'
         drawName: 'MONDAY SPECIAL',
         drawDate: '2026-01-05',
         actualWinners: [2, 14, 26, 38, 50],
-        frozenMatrix: buildMatrix([2, 14, 26, 38, 50], 0.95, 0.12),
+        frozenMatrix: buildMatrix([2, 14, 26, 38, 50], 0.05, 0.95),
         geneKeys: ['markov', 'spectral'],
         decisionDna: { markov: 0.7, spectral: 0.3 },
         snapshotHashVerified: true,
       },
-      // Tirage du réseau Quotidien : ne doit JAMAIS contaminer le réseau Hebdomadaire
       {
         drawName: 'ESPOIR',
         drawDate: '2026-01-06',
@@ -198,23 +197,21 @@ describe('Noyau Forensique 90 Boules & Walk-Forward Génique (Rust/WASM Bridge)'
       },
     ];
 
-    const weeklySummary = evaluateGeneWalkForwardHpcFromSnapshots(records, {
+    const nationalSummary = evaluateGeneWalkForwardHpcFromSnapshots(records, {
       drawName: 'NATIONAL',
-      scope: 'network',
+      scope: 'draw',
     });
 
-    expect(weeklySummary.networkId).toBe('hebdomadaire');
-    expect(weeklySummary.evaluatedDrawsCount).toBe(2);
-    const weeklyMarkov = weeklySummary.entries.find((e) => e.geneKey === 'markov')!;
-    expect(weeklyMarkov.meanRocAuc).toBeCloseTo(1.0, 4);
+    expect(nationalSummary.evaluatedDrawsCount).toBe(1);
+    const natMarkov = nationalSummary.entries.find((e) => e.geneKey === 'markov')!;
+    expect(natMarkov.meanRocAuc).toBeCloseTo(1.0, 4);
 
-    const dailySummary = evaluateGeneWalkForwardHpcFromSnapshots(records, {
+    const espoirSummary = evaluateGeneWalkForwardHpcFromSnapshots(records, {
       drawName: 'ESPOIR',
-      scope: 'network',
+      scope: 'draw',
     });
-    expect(dailySummary.networkId).toBe('quotidien');
-    expect(dailySummary.evaluatedDrawsCount).toBe(1);
-    const dailyMarkov = dailySummary.entries.find((e) => e.geneKey === 'markov')!;
-    expect(dailyMarkov.meanRocAuc).toBeCloseTo(0.0, 4);
+    expect(espoirSummary.evaluatedDrawsCount).toBe(1);
+    const espMarkov = espoirSummary.entries.find((e) => e.geneKey === 'markov')!;
+    expect(espMarkov.meanRocAuc).toBeCloseTo(0.0, 4);
   });
 });

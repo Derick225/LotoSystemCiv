@@ -58,7 +58,6 @@ export const MACRO_ALGO_FAMILIES = {
     AlgoKey.GAP_SEQUENCE,
     AlgoKey.SEQUENCE_PATTERN,
     AlgoKey.MACHINE_TRANSFER,
-    AlgoKey.INTER_DRAW_RESONANCE,
     AlgoKey.SHADOW_PROBABILITY
   ]
 };
