@@ -12,6 +12,7 @@ import {
   getFallbackTimeline,
   getOrCreateNativeStoreInstance,
 } from './inMemoryStoreBridge';
+import { AlgoKey } from '../../shared/prediction.types';
 
 export interface DecileCalibrationBucket {
   decile: number;
@@ -72,7 +73,7 @@ function applyLogisticPlattSimplex(probs: Float64Array, alpha: number, beta: num
   projectToMarginalSimplex(probs, 5.0);
 }
 
-const OOF_CHANNEL_NAMES = [
+export const OOF_CHANNEL_NAMES = [
   'freq',
   'gap',
   'mom',
@@ -83,9 +84,55 @@ const OOF_CHANNEL_NAMES = [
   'machine_bayes',
 ] as const;
 
-const NUM_OOF_CHANNELS = OOF_CHANNEL_NAMES.length;
+export type OofChannelName = (typeof OOF_CHANNEL_NAMES)[number];
 
-function buildPriorChannelWeights(
+const NUM_OOF_CHANNELS = OOF_CHANNEL_NAMES.length;
+const OOF_CHANNEL_INDEX: Record<OofChannelName, number> = {
+  freq: 0,
+  gap: 1,
+  mom: 2,
+  markov: 3,
+  coocc: 4,
+  spatial: 5,
+  harmonic: 6,
+  machine_bayes: 7,
+};
+
+/**
+ * Mapping exhaustif des 24 gènes canoniques (`AlgoKey`) vers les 8 méta-canaux OOF orthogonaux.
+ * Typé `Record<AlgoKey, OofChannelName>` pour garantir à la compilation qu'aucun gène actif
+ * ne reste non mappé ou mappé vers une ancienne clé obsolète.
+ */
+export const ALGO_TO_OOF_CHANNEL_MAP: Readonly<Record<AlgoKey, OofChannelName>> = {
+  [AlgoKey.FREQUENCY]: 'freq',
+  [AlgoKey.GAPS]: 'gap',
+  [AlgoKey.SPECTRAL]: 'spatial',
+  [AlgoKey.MARKOV]: 'markov',
+  [AlgoKey.BAYES]: 'machine_bayes',
+  [AlgoKey.MOMENTUM]: 'mom',
+  [AlgoKey.AFFINITY]: 'coocc',
+  [AlgoKey.SPATIAL]: 'spatial',
+  [AlgoKey.TEMPORAL]: 'mom',
+  [AlgoKey.FRACTAL]: 'spatial',
+  [AlgoKey.SHADOW_PROBABILITY]: 'harmonic',
+  [AlgoKey.NETWORK_CORRELATION]: 'coocc',
+  [AlgoKey.ECHO_STATE]: 'mom',
+  [AlgoKey.GAP_SEQUENCE]: 'gap',
+  [AlgoKey.DERIVED_NEIGHBOR]: 'coocc',
+  [AlgoKey.GAP_PATTERN]: 'gap',
+  [AlgoKey.SEQUENCE_PATTERN]: 'markov',
+  [AlgoKey.GAP_CADENCE]: 'gap',
+  [AlgoKey.GAP_TREND]: 'gap',
+  [AlgoKey.INTER_MONTHLY_RESONANCE]: 'harmonic',
+  [AlgoKey.ISOLATION_ANOMALY]: 'harmonic',
+  [AlgoKey.GAP_BAND_SEQUENCE]: 'gap',
+  [AlgoKey.MACHINE_TRANSFER]: 'machine_bayes',
+  [AlgoKey.JACCARD]: 'coocc',
+};
+
+const CANONICAL_ALGO_KEY_SET = new Set<string>(Object.values(AlgoKey));
+
+export function buildPriorChannelWeights(
   channelWeightsOverride?: Record<string, number>
 ): Float64Array {
   const weights = new Float64Array(NUM_OOF_CHANNELS);
@@ -95,29 +142,25 @@ function buildPriorChannelWeights(
     return weights;
   }
 
-  const getW = (k: string) => Math.max(0, Number(channelWeightsOverride[k]) || 0);
-  // Mappage continu des 24 gènes vers les 8 méta-canaux orthogonaux OOF
-  const raw = [
-    getW('frequency') + getW('poisson') + 0.5 * getW('ai_intuition'),
-    getW('gaps') +
-      getW('gap_cadence') +
-      getW('gap_trend') +
-      getW('gap_pattern') +
-      getW('gap_sequence') +
-      getW('gap_range_sequence') +
-      getW('gap_band_sequence') +
-      getW('gap_velocity'),
-    getW('temporal') + getW('echo_state') + getW('resistance'),
-    getW('markov') + getW('leader_succession') + getW('sequence_pattern'),
-    getW('affinity') + getW('derived_neighbor'),
-    getW('spatial') + getW('fractal') + getW('spectral'),
-    getW('digital_root') + getW('quantum_superposition') + getW('anomaly'),
-    getW('bayes') + getW('machine_transfer'),
-  ];
+  const raw = new Float64Array(NUM_OOF_CHANNELS);
+  const getW = (k: string): number => {
+    const val = Number(channelWeightsOverride[k]);
+    return Number.isFinite(val) && val > 0 ? val : 0;
+  };
 
-  // Si les clés déjà au niveau méta-canal sont passées directement (ex: tests), les honorer aussi
+  // Projection exacte des 24 gènes canoniques vers les 8 méta-canaux OOF
+  for (const algoKey of Object.values(AlgoKey)) {
+    const targetChannel = ALGO_TO_OOF_CHANNEL_MAP[algoKey];
+    raw[OOF_CHANNEL_INDEX[targetChannel]] += getW(algoKey);
+  }
+
+  // Prise en charge directe des clés de méta-canaux OOF non présentes dans AlgoKey
+  // (évite le double-comptage de 'gap', 'markov' et 'spatial' qui existent dans AlgoKey)
   for (let k = 0; k < NUM_OOF_CHANNELS; k++) {
-    raw[k] += getW(OOF_CHANNEL_NAMES[k]);
+    const channelName = OOF_CHANNEL_NAMES[k];
+    if (!CANONICAL_ALGO_KEY_SET.has(channelName)) {
+      raw[k] += getW(channelName);
+    }
   }
 
   let total = 0;

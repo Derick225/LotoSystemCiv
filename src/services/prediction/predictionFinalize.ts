@@ -10,15 +10,21 @@ import { evaluateAdversarialSurvival } from "./adversarialProxy";
 import { calculateCyclicPhaseProfileMatrix } from "./dynamicProfileMatrix";
 import { TUNING } from "./microSgd";
 import { HONEST_NOTE, generateProbabilisticScenarioMatrix, type ScenarioCoherenceCalibration } from "./predictionScenarios";
-import { STABILITY_POLYHARMONIC_WEIGHTS, REALITY_ALIGNMENT_WEIGHTS, PLATT_SCORE_STANDARDIZATION } from "./calibrationConstants";
+import {
+  SHRINKAGE_CALIBRATION,
+  STABILITY_POLYHARMONIC_WEIGHTS,
+  REALITY_ALIGNMENT_WEIGHTS,
+  PLATT_SCORE_STANDARDIZATION,
+} from "./calibrationConstants";
 import { logger } from "../../utils/logger";
 import type { PredictionRuntimeContext } from "./predictionOrchestratorCore";
 import { generateXAPNarratives } from "./xapExplainabilityService";
-import { computeWalkForwardCalibrationHpc } from "../wasm/lotoEngineBridge";
+import { computeWalkForwardCalibrationHpc, type CalibrationReportHpc } from "../wasm/lotoEngineBridge";
 import {
   deriveSkillShrinkage,
   shrinkProbabilityVector,
   summarizePredictionEdge,
+  type EmpiricalSkillEstimate,
 } from "./empiricalSkillCalibration";
 import { EXACT_SUM_MOMENTS } from "../../shared/drawTheory";
 import { buildAppliedInferenceConfig, PREDICTION_SOURCE_LABELS } from "./engineConfig";
@@ -179,6 +185,241 @@ export const createStabilityPerturbedWeights = (weights: AlgoWeights): AlgoWeigh
   return normalizeWeights(perturbedWeights, { bypassCap: true });
 };
 
+export type CalibratedHyperparamsSnapshot = Awaited<ReturnType<typeof getCalibratedHyperparameters>>;
+
+export interface PreSelectionCalibrationResult {
+  walkForwardCalibration: CalibrationReportHpc;
+  skillEstimate: EmpiricalSkillEstimate;
+  calibratedParams: CalibratedHyperparamsSnapshot;
+  currentEntropy: number;
+  rawProbabilityVector: number[];
+  plattCalibratedVector: number[];
+  probabilityVector: number[];
+  shrinkageApplied: boolean;
+  shrinkageFactor: number;
+  calibratedScores: ScoredNumber[];
+}
+
+const projectSimplexMarginals = (masses: ReadonlyArray<number>, targetMass: number): number[] => {
+  const count = masses.length;
+  const target = Math.max(0, Math.min(count, targetMass));
+  const out = new Array<number>(count).fill(0);
+  if (count === 0 || target === 0) return out;
+
+  let totalMass = 0;
+  for (let i = 0; i < count; i++) {
+    const m = masses[i];
+    if (Number.isFinite(m) && m > 0) totalMass += m;
+  }
+  if (totalMass <= 0) {
+    return new Array<number>(count).fill(target / count);
+  }
+
+  const safeMass = (idx: number): number => (Number.isFinite(masses[idx]) ? Math.max(0, masses[idx]) : 0);
+  const orderedIndices = Array.from({ length: count }, (_, idx) => idx)
+    .sort((a, b) => safeMass(b) - safeMass(a) || a - b);
+
+  let remainingTarget = target;
+  let remainingMass = totalMass;
+
+  for (let pos = 0; pos < orderedIndices.length; pos++) {
+    const idx = orderedIndices[pos];
+    if (remainingTarget <= 0) break;
+    if (remainingMass <= Number.EPSILON * totalMass) {
+      const uniformMass = remainingTarget / (orderedIndices.length - pos);
+      for (let rest = pos; rest < orderedIndices.length; rest++) {
+        out[orderedIndices[rest]] = uniformMass;
+      }
+      break;
+    }
+
+    const mass = safeMass(idx);
+    const scale = remainingTarget / remainingMass;
+    if (scale * mass <= 1) {
+      for (let rest = pos; rest < orderedIndices.length; rest++) {
+        const remIdx = orderedIndices[rest];
+        out[remIdx] = safeMass(remIdx) * scale;
+      }
+      break;
+    }
+
+    out[idx] = 1;
+    remainingTarget -= 1;
+    remainingMass -= mass;
+  }
+
+  return out;
+};
+
+const applyPlattSimplexCalibration = (
+  probabilities: ReadonlyArray<number>,
+  plattAlpha: number,
+  plattBeta: number
+): number[] => {
+  const safeAlpha = Number.isFinite(plattAlpha) && plattAlpha > 0 ? plattAlpha : 1.0;
+  const safeBeta = Number.isFinite(plattBeta) ? plattBeta : 0.0;
+  const calibratedMasses = probabilities.map((p) => {
+    const pClamp = Math.max(1e-9, Math.min(1.0 - 1e-9, Number.isFinite(p) ? p : TICKET_SIZE / 90.0));
+    const logit = Math.log(pClamp / (1.0 - pClamp));
+    const z = Math.max(-20.0, Math.min(20.0, safeAlpha * logit + safeBeta));
+    return 1.0 / (1.0 + Math.exp(-z));
+  });
+  return projectSimplexMarginals(calibratedMasses, TICKET_SIZE);
+};
+
+/**
+ * Exécute la calibration Walk-Forward OOF, la mise à l'échelle logistique de Platt et
+ * le shrinkage Empirical-Bayes AVANT la sélection combinatoire afin que les scores,
+ * les probabilités marginales et le recuit simulé soient strictement alignés.
+ */
+export const calibrateAndShrinkBeforeSelection = async (
+  context: PredictionRuntimeContext,
+  scoredNumbers: ScoredNumber[],
+  weights: AlgoWeights
+): Promise<PreSelectionCalibrationResult> => {
+  const boundedHistory = context.history.slice(0, context.validTemporalDepth);
+  const currentEntropy = calculateShannonEntropy(context.history).normalized;
+
+  const walkForwardCalibration = computeWalkForwardCalibrationHpc(
+    context.drawName,
+    15,
+    boundedHistory,
+    weights as Record<string, number>
+  );
+  const skillEstimate = deriveSkillShrinkage(walkForwardCalibration);
+  const calibratedParams = await getCalibratedHyperparameters(context.drawName, currentEntropy);
+
+  const uniformMarginal = TICKET_SIZE / 90;
+  const rawProbabilityVector = new Array<number>(90).fill(uniformMarginal);
+  scoredNumbers.forEach((curr) => {
+    const idx = curr.num - 1;
+    if (idx >= 0 && idx < 90 && curr.explainability?.calibratedProbability !== undefined) {
+      rawProbabilityVector[idx] = curr.explainability.calibratedProbability;
+    }
+  });
+
+  const plattCalibratedVector =
+    walkForwardCalibration.evaluatedWindows > 0
+      ? applyPlattSimplexCalibration(
+          rawProbabilityVector,
+          walkForwardCalibration.plattAlpha,
+          walkForwardCalibration.plattBeta
+        )
+      : [...rawProbabilityVector];
+
+  const probabilityVector = shrinkProbabilityVector(plattCalibratedVector, skillEstimate.shrinkage);
+
+  const nScores = scoredNumbers.length;
+  let sumScores = 0;
+  for (let i = 0; i < nScores; i++) {
+    sumScores += scoredNumbers[i].score;
+  }
+  const meanScore = sumScores / Math.max(1, nScores);
+
+  let sumSqDiff = 0;
+  for (let i = 0; i < nScores; i++) {
+    const diff = scoredNumbers[i].score - meanScore;
+    sumSqDiff += diff * diff;
+  }
+  const stdDevScore = Math.sqrt(sumSqDiff / Math.max(1, nScores));
+  const cvScore = stdDevScore / (meanScore + 1e-6);
+
+  const shrinkageSigmoid =
+    1.0 /
+    (1.0 + Math.exp(-SHRINKAGE_CALIBRATION.SIGMOID_STEEPNESS * (cvScore - SHRINKAGE_CALIBRATION.CV_MIDPOINT)));
+  const dispersionShrinkage =
+    SHRINKAGE_CALIBRATION.FACTOR_FLOOR + SHRINKAGE_CALIBRATION.FACTOR_SPAN * shrinkageSigmoid;
+  const skillDamping =
+    SHRINKAGE_CALIBRATION.FACTOR_FLOOR + SHRINKAGE_CALIBRATION.FACTOR_SPAN * skillEstimate.shrinkage;
+  const shrinkageFactor = parseFloat((dispersionShrinkage * skillDamping).toFixed(4));
+  const shrinkageApplied = shrinkageFactor < SHRINKAGE_CALIBRATION.APPLIED_THRESHOLD;
+
+  if (shrinkageApplied) {
+    logger.info(
+      {
+        meanScore: parseFloat(meanScore.toFixed(2)),
+        stdDevScore: parseFloat(stdDevScore.toFixed(2)),
+        cvScore: parseFloat(cvScore.toFixed(4)),
+        skillShrinkage: skillEstimate.shrinkage,
+        shrinkageFactor,
+      },
+      "[predictionOrchestrator] Calibration OOF & Shrinkage Empirical-Bayes appliqués avant sélection."
+    );
+  }
+
+  const meanShap: Record<string, number> = {};
+  if (shrinkageApplied && nScores > 0) {
+    for (let i = 0; i < nScores; i++) {
+      const sh = scoredNumbers[i].explainability?.shapValues;
+      if (!sh) continue;
+      for (const [k, v] of Object.entries(sh)) {
+        if (Number.isFinite(v)) {
+          meanShap[k] = (meanShap[k] || 0) + v / nScores;
+        }
+      }
+    }
+  }
+  const meanShapKeys = Object.keys(meanShap);
+
+  const calibratedScores: ScoredNumber[] = scoredNumbers.map((s) => {
+    const prevScore = s.score;
+    const newScore = shrinkageApplied ? meanScore + shrinkageFactor * (prevScore - meanScore) : prevScore;
+
+    let nextExplainability = s.explainability ? { ...s.explainability } : undefined;
+    if (nextExplainability) {
+      if (nextExplainability.shapValues) {
+        const contractedShap: Record<string, number> = {};
+        let contractedSum = 0;
+        const allKeys = new Set([...Object.keys(nextExplainability.shapValues), ...meanShapKeys]);
+        for (const k of allKeys) {
+          const prevV = nextExplainability.shapValues[k] || 0;
+          const priorV = meanShap[k] || 0;
+          const v = shrinkageApplied ? shrinkageFactor * prevV + (1.0 - shrinkageFactor) * priorV : prevV;
+          contractedShap[k] = v;
+          contractedSum += v;
+        }
+        if (contractedSum > 1e-12 && Math.abs(contractedSum - newScore) > 1e-9) {
+          const alignRatio = newScore / contractedSum;
+          for (const k of Object.keys(contractedShap)) {
+            contractedShap[k] *= alignRatio;
+          }
+        }
+        nextExplainability.shapValues = contractedShap;
+      }
+      const idx = s.num - 1;
+      if (idx >= 0 && idx < 90) {
+        nextExplainability.rawCalibratedProbability = rawProbabilityVector[idx];
+        nextExplainability.calibratedProbability = probabilityVector[idx];
+        nextExplainability.skillShrinkage = skillEstimate.shrinkage;
+      }
+    }
+
+    return {
+      ...s,
+      score: newScore,
+      ...(nextExplainability ? { explainability: nextExplainability } : {}),
+    };
+  });
+
+  calibratedScores.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.num - b.num;
+  });
+
+  return {
+    walkForwardCalibration,
+    skillEstimate,
+    calibratedParams,
+    currentEntropy,
+    rawProbabilityVector,
+    plattCalibratedVector,
+    probabilityVector,
+    shrinkageApplied,
+    shrinkageFactor,
+    calibratedScores,
+  };
+};
+
 export const finalizePredictionPayload = async (
   context: PredictionRuntimeContext,
   denoisedScores: ScoredNumber[],
@@ -190,7 +431,8 @@ export const finalizePredictionPayload = async (
   shrinkageApplied: boolean,
   shrinkageFactor: number,
   marginalRuptureVectors?: MarginalRuptureVector[],
-  conformalMeta?: ConformalRuptureMeta
+  conformalMeta?: ConformalRuptureMeta,
+  precomputedCalibration?: PreSelectionCalibrationResult
 ): Promise<Prediction> => {
   const sortedScores = [...denoisedScores].sort((a, b) => b.score - a.score);
   
@@ -198,22 +440,23 @@ export const finalizePredictionPayload = async (
   let averageScore = sortedScores.slice(0, TICKET_SIZE).reduce((a, b) => a + (b.score || 0), 0) / TICKET_SIZE;
   if (isNaN(averageScore) || averageScore <= 0) averageScore = (DOMAIN_SIZE + 1) / 2.0;
 
-  const currentEntropyResult = calculateShannonEntropy(context.history);
-  const currentEntropy = currentEntropyResult.normalized;
-
-  // Preuve out-of-fold évaluée AVANT toute exposition de probabilités : ce rapport pilote
-  // le shrinkage λ appliqué plus bas. Aucune probabilité n'est publiée sans ce contrôle.
-  // Utilisation de l'historique causal borné pour éliminer toute fuite de données futures.
   const boundedHistory = context.history.slice(0, context.validTemporalDepth);
-  const walkForwardCalibration = computeWalkForwardCalibrationHpc(
-    context.drawName,
-    15,
-    boundedHistory,
-    weights as Record<string, number>
-  );
-  const skillEstimate = deriveSkillShrinkage(walkForwardCalibration);
+  const currentEntropy =
+    precomputedCalibration?.currentEntropy ?? calculateShannonEntropy(context.history).normalized;
+
+  const walkForwardCalibration =
+    precomputedCalibration?.walkForwardCalibration ??
+    computeWalkForwardCalibrationHpc(
+      context.drawName,
+      15,
+      boundedHistory,
+      weights as Record<string, number>
+    );
+  const skillEstimate = precomputedCalibration?.skillEstimate ?? deriveSkillShrinkage(walkForwardCalibration);
   
-  const calibratedParams = await getCalibratedHyperparameters(context.drawName, currentEntropy);
+  const calibratedParams =
+    precomputedCalibration?.calibratedParams ??
+    (await getCalibratedHyperparameters(context.drawName, currentEntropy));
   const plattA = calibratedParams.sigmoid_slope;
   const plattB = calibratedParams.sigmoid_intercept;
   
@@ -308,18 +551,31 @@ export const finalizePredictionPayload = async (
   // Le simplexe log-linéaire est relatif : il ordonne les numéros mais ne prouve aucun
   // edge. On récupère donc les probabilités recalculées après débruitage PCA, puis on les
   // shrinke vers 5/90 avec le λ dérivé du BSS out-of-fold (empiricalSkillCalibration.ts).
-  const rawProbabilityVector = new Array<number>(DOMAIN_SIZE).fill(0);
-  denoisedScores.forEach((curr) => {
-    const idx = curr.num - 1;
-    if (idx >= 0 && idx < DOMAIN_SIZE) {
-      rawProbabilityVector[idx] = curr.explainability?.calibratedProbability ?? 0;
-    }
-  });
+  const rawProbabilityVector =
+    precomputedCalibration?.rawProbabilityVector ??
+    (() => {
+      const vec = new Array<number>(DOMAIN_SIZE).fill(0);
+      denoisedScores.forEach((curr) => {
+        const idx = curr.num - 1;
+        if (idx >= 0 && idx < DOMAIN_SIZE) {
+          vec[idx] = curr.explainability?.rawCalibratedProbability ?? curr.explainability?.calibratedProbability ?? 0;
+        }
+      });
+      return vec;
+    })();
 
-  const probabilityVector = shrinkProbabilityVector(
-    rawProbabilityVector,
-    skillEstimate.shrinkage
-  );
+  const probabilityVector =
+    precomputedCalibration?.probabilityVector ??
+    shrinkProbabilityVector(
+      walkForwardCalibration.evaluatedWindows > 0
+        ? applyPlattSimplexCalibration(
+            rawProbabilityVector,
+            walkForwardCalibration.plattAlpha,
+            walkForwardCalibration.plattBeta
+          )
+        : rawProbabilityVector,
+      skillEstimate.shrinkage
+    );
 
   const numberProbabilities: Record<number, number> = {};
   for (let n = 1; n <= DOMAIN_SIZE; n++) {
@@ -692,29 +948,34 @@ export const refinalizePredictionSelection = async (params: {
     drawName
   );
   const denoisedScores = await applyPCADenoising(rescored, effectiveWeights, enrichedMetrics, 0.90);
+  const preSelectionCalibration = await calibrateAndShrinkBeforeSelection(
+    syntheticContext,
+    denoisedScores,
+    effectiveWeights
+  );
 
   const selectedSet = new Set(normalizedSelection);
   const derivedCandidates =
     candidates && candidates.length > 0
       ? candidates.filter((n) => !selectedSet.has(n)).slice(0, 10)
-      : [...denoisedScores]
-          .sort((a, b) => b.score - a.score)
+      : preSelectionCalibration.calibratedScores
           .map((s) => s.num)
           .filter((n) => !selectedSet.has(n))
           .slice(0, 10);
 
   const refinalized = await finalizePredictionPayload(
     syntheticContext,
-    denoisedScores,
+    preSelectionCalibration.calibratedScores,
     normalizedSelection,
     derivedCandidates,
     effectiveWeights,
     enrichedMetrics,
     features,
-    Boolean(basePrediction?.shrinkageApplied),
-    basePrediction?.shrinkageFactor ?? 1.0,
+    basePrediction?.shrinkageApplied ?? preSelectionCalibration.shrinkageApplied,
+    basePrediction?.shrinkageFactor ?? preSelectionCalibration.shrinkageFactor,
     basePrediction?.marginalRuptureVectors,
-    basePrediction?.conformalMeta
+    basePrediction?.conformalMeta,
+    preSelectionCalibration
   );
 
   return {

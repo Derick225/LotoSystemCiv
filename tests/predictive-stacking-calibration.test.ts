@@ -1,13 +1,18 @@
 import { describe, it, expect } from "vitest";
 import {
+  ALGO_TO_OOF_CHANNEL_MAP,
+  buildPriorChannelWeights,
   computeStackedChannelWeightsHpc,
   computeWalkForwardCalibrationHpc,
+  OOF_CHANNEL_NAMES,
   CalibrationReportHpc,
 } from "../src/services/wasm/lotoEngineBridge";
 import {
   fuseChannelsLogLinearSimplex,
   calculateScores,
 } from "../src/services/prediction/scoringEngine";
+import { calibrateAndShrinkBeforeSelection } from "../src/services/prediction/predictionFinalize";
+import { buildPredictionRequestContext } from "../src/services/prediction/predictionOrchestratorCore";
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS, AlgoWeights } from "../src/shared/prediction.types";
 import { ExtractedFeatures } from "../src/services/prediction/featureExtractor";
 import { EnhancedMetrics } from "../src/services/prediction/metrics.types";
@@ -292,5 +297,93 @@ describe("Stacking Dense des 18 Canaux & Simplexe Bayésien (AGENTS.md)", () => 
     expect(scale.axisMax).toBeGreaterThanOrEqual(0.12);
     expect(scale.ticks[0]).toBe(0);
     expect(scale.ticks[4]).toBeCloseTo(scale.axisMax, 6);
+  });
+
+  it("mappe exhaustivement les 24 AlgoKey vers les 8 méta-canaux OOF sans oubli ni double-comptage", () => {
+    const allAlgoKeys = Object.values(AlgoKey);
+    expect(allAlgoKeys).toHaveLength(24);
+    const validChannels = new Set<string>(OOF_CHANNEL_NAMES);
+
+    // Chaque AlgoKey doit pointer vers un méta-canal OOF valide et faire réagir buildPriorChannelWeights
+    allAlgoKeys.forEach((algoKey) => {
+      const targetChannel = ALGO_TO_OOF_CHANNEL_MAP[algoKey];
+      expect(validChannels.has(targetChannel)).toBe(true);
+
+      const prior = buildPriorChannelWeights({ [algoKey]: 1.0 });
+      const targetIdx = OOF_CHANNEL_NAMES.indexOf(targetChannel);
+      // 0.75 * 1.0 + 0.25 * (1/8) = 0.78125
+      expect(prior[targetIdx]).toBeCloseTo(0.78125, 6);
+      const sumPrior = Array.from(prior).reduce((a, b) => a + b, 0);
+      expect(sumPrior).toBeCloseTo(1.0, 6);
+    });
+
+    // Aucun double-comptage pour 'gap', 'markov' et 'spatial' qui existent à la fois dans AlgoKey et OOF_CHANNEL_NAMES
+    const overlapTest = buildPriorChannelWeights({
+      [AlgoKey.GAPS]: 0.5,
+      [AlgoKey.FREQUENCY]: 0.5,
+    });
+    expect(overlapTest[OOF_CHANNEL_NAMES.indexOf("gap")]).toBeCloseTo(
+      overlapTest[OOF_CHANNEL_NAMES.indexOf("freq")],
+      6
+    );
+  });
+
+  it("exécute calibration OOF + Platt + shrinkage Empirical-Bayes AVANT la sélection combinatoire", async () => {
+    const history: DrawResult[] = [];
+    for (let i = 0; i < 24; i++) {
+      const base = (i * 3) % 80;
+      history.push({
+        id: `PRE-${i}`,
+        drawName: "NATIONAL",
+        date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`,
+        gagnants: [base + 1, base + 2, base + 3, base + 4, base + 5],
+        machine: [],
+      });
+    }
+
+    const features: ExtractedFeatures = {
+      freqMap: new Float32Array(91).fill(2),
+      gapsMap: new Int32Array(91).fill(5),
+      markovMap: new Float32Array(91).fill(0.1),
+      affinityMap: Array.from({ length: 91 }, () => new Float32Array(91).fill(0.05)),
+      momentumMap: new Float32Array(91).fill(0.5),
+      machineTransferMap: new Float32Array(91).fill(0),
+      shadowProbabilityMap: new Float32Array(91).fill(0.1),
+      networkCorrelationMap: new Float32Array(91).fill(0.1),
+    };
+    features.freqMap[7] = 18;
+    features.gapsMap[7] = 1;
+
+    const metrics: EnhancedMetrics = {
+      shannonEntropy: 0.92,
+      hurstExponent: 0.55,
+      statisticalBounds: {
+        median: 45,
+        q1: 22.5,
+        q3: 67.5,
+        variance: 12,
+        kurtosis: 0,
+        skewness: 0,
+        shannonEntropy: 0.92,
+        hurstExponent: 0.55,
+      },
+    };
+
+    const scored = calculateScores(features, { ...DEFAULT_ALGO_WEIGHTS }, metrics, history, 0.90, "NATIONAL");
+    const ctx = buildPredictionRequestContext("NATIONAL", history, 24);
+    const cal = await calibrateAndShrinkBeforeSelection(ctx, scored, { ...DEFAULT_ALGO_WEIGHTS });
+
+    expect(cal.calibratedScores).toHaveLength(90);
+    expect(cal.probabilityVector).toHaveLength(90);
+    const probSum = cal.probabilityVector.reduce((a, b) => a + b, 0);
+    expect(probSum).toBeCloseTo(5.0, 5);
+
+    // Cohérence entre scores calibrés, probabilités attachées et somme SHAP
+    for (const s of cal.calibratedScores) {
+      expect(s.explainability?.calibratedProbability).toBeCloseTo(cal.probabilityVector[s.num - 1], 8);
+      expect(s.explainability?.skillShrinkage).toBe(cal.skillEstimate.shrinkage);
+      const shapSum = Object.values(s.explainability?.shapValues || {}).reduce((a, b) => a + b, 0);
+      expect(shapSum).toBeCloseTo(s.score, 6);
+    }
   });
 });

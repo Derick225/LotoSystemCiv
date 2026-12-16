@@ -17,10 +17,12 @@ export {
 } from "./predictionScenarios";
 export type { SimulationScenarioItem } from "./predictionScenarios";
 export {
+  calibrateAndShrinkBeforeSelection,
   evaluatePredictionStability,
   finalizePredictionPayload,
   refinalizePredictionSelection,
 } from "./predictionFinalize";
+export type { PreSelectionCalibrationResult } from "./predictionFinalize";
 export {
   generateMasterPrediction,
   generateMasterPredictionCore,

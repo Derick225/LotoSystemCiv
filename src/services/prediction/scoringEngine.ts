@@ -31,6 +31,8 @@ export interface ScoredNumber {
     // en échec. Le re-score PCA le réutilise pour garantir une pondération IDENTIQUE entre les deux passes.
     effectiveWeights?: Record<string, number>;
     calibratedProbability?: number;
+    rawCalibratedProbability?: number;
+    skillShrinkage?: number;
     logLinearLogit?: number;
     epistaticSynergyBoost?: number;
     activeCodonHits?: number;

@@ -27,7 +27,11 @@ import { getLocalForensicReports } from "../postPredictionAnalysisService";
 import { TUNING, applyDeterministicMicroSgd, hashHistoryContent, getMedian, getStdDev } from "./microSgd";
 import { resolveForensicAdjustments } from "./forensicAdjustments";
 import { getStoreStateSafely, handleScenarioADegradedPrediction, tryCloudPrediction } from "./predictionScenarios";
-import { finalizePredictionPayload } from "./predictionFinalize";
+import {
+  calibrateAndShrinkBeforeSelection,
+  finalizePredictionPayload,
+  type PreSelectionCalibrationResult,
+} from "./predictionFinalize";
 import { SHRINKAGE_CALIBRATION } from "./calibrationConstants";
 import { calculatePoissonScores, calculateBayesianScore, calculateTemporalScores, calculateDigitalRootAnalysis, calculateResistanceScores, calculateGapVelocityScores, calculateLeaderSuccession, calculateAiIntuition, calculateFractalResonance, calculateSpatialHotSpots, calculateCoOccurrenceScores, calculateAnomalyScores, calculateHawkesExcitation, calculateTopologicalLyapunov } from '../advancedMathService';
 import { calculateSpatioTemporalHawkes } from '../../utils/engine/hawkesEngine';
@@ -187,19 +191,23 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
   const { rescored, enhancedMetrics } = rescoreWithAdjustments(context, features, weights, advancedMetrics, forensicAdjustments);
   await yieldToUi();
 
-  context.onProgress?.(90, "Désensibilisation au bruit (PCA)...");
+  context.onProgress?.(88, "Désensibilisation au bruit (PCA)...");
   const denoised = await applyPredictionDenoising(context, rescored, weights, enhancedMetrics);
   await yieldToUi();
 
-  context.onProgress?.(95, "Formulation finale et sélection des combinaisons...");
+  context.onProgress?.(92, "Calibration Walk-Forward OOF & Shrinkage Empirical-Bayes...");
+  const calibration = await calibrateAndShrinkBeforeSelection(context, denoised, weights);
+  await yieldToUi();
+
+  context.onProgress?.(96, "Formulation finale et sélection des combinaisons...");
   const { selection, candidates, marginalRuptureVectors, conformalMeta, shrinkageApplied, shrinkageFactor } =
-    await selectPredictionNumbers(context, denoised, features, enhancedMetrics);
+    await selectPredictionNumbers(context, calibration.calibratedScores, features, enhancedMetrics, calibration);
   await yieldToUi();
 
   context.onProgress?.(100, "Convergence de l'ADN algorithmique atteinte !");
   return await finalizePredictionPayload(
     context,
-    denoised,
+    calibration.calibratedScores,
     selection,
     candidates,
     weights,
@@ -208,7 +216,8 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
     shrinkageApplied,
     shrinkageFactor,
     marginalRuptureVectors,
-    conformalMeta
+    conformalMeta,
+    calibration
   );
 };
 
@@ -251,16 +260,20 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     subHistory
   );
 
-  context.onProgress?.(90, "Formulation finale et sélection (Mode Secours)...");
+  context.onProgress?.(85, "Calibration Walk-Forward OOF & Shrinkage Empirical-Bayes...");
+  await yieldToUi();
+  const calibration = await calibrateAndShrinkBeforeSelection(context, baseScores, weights);
+
+  context.onProgress?.(92, "Formulation finale et sélection (Mode Secours)...");
   await yieldToUi();
   const { selection, candidates, marginalRuptureVectors, conformalMeta, shrinkageApplied, shrinkageFactor } =
-    await selectPredictionNumbers(context, baseScores, features, advancedMetrics);
+    await selectPredictionNumbers(context, calibration.calibratedScores, features, advancedMetrics, calibration);
 
   context.onProgress?.(100, "Calcul de secours achevé avec succès !");
   await yieldToUi();
   return await finalizePredictionPayload(
     context,
-    baseScores,
+    calibration.calibratedScores,
     selection,
     candidates,
     weights,
@@ -269,7 +282,8 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     shrinkageApplied,
     shrinkageFactor,
     marginalRuptureVectors,
-    conformalMeta
+    conformalMeta,
+    calibration
   );
 };
 
@@ -469,7 +483,8 @@ export const selectPredictionNumbers = async (
   context: PredictionRuntimeContext,
   denoisedScores: ScoredNumber[],
   features: ExtractedFeatures,
-  enhancedMetrics?: EnhancedMetrics
+  enhancedMetrics?: EnhancedMetrics,
+  precomputedCalibration?: PreSelectionCalibrationResult
 ): Promise<{
   selection: number[];
   candidates: number[];
@@ -478,42 +493,47 @@ export const selectPredictionNumbers = async (
   shrinkageApplied: boolean;
   shrinkageFactor: number;
 }> => {
-  const sortedScores = [...denoisedScores].sort((a, b) => b.score - a.score);
-  
-  // --- CALIBRAGE DIFFÉRENTIABLE DU FACTEUR DE SHRINKAGE (ZÉRO NOMBRE MAGIQUE) ---
-  // Calcul continu de la dispersion (moyenne, écart-type et coefficient de variation) sur l'ensemble des 90 numéros
-  const nScores = sortedScores.length;
-  let sumScores = 0;
-  for (let i = 0; i < nScores; i++) {
-    sumScores += sortedScores[i].score;
-  }
-  const meanScore = sumScores / Math.max(1, nScores);
-  
-  let sumSqDiff = 0;
-  for (let i = 0; i < nScores; i++) {
-    sumSqDiff += Math.pow(sortedScores[i].score - meanScore, 2);
-  }
-  const stdDevScore = Math.sqrt(sumSqDiff / Math.max(1, nScores));
-  const cvScore = stdDevScore / (meanScore + 1e-6);
+  let sortedScores: ScoredNumber[];
+  let shrinkageApplied: boolean;
+  let shrinkageFactor: number;
 
-  // Fonction sigmoïdale continue de shrinkage : le facteur varie entre FACTOR_FLOOR et 1.00
-  // selon la clarté du signal (CV des scores). Lorsque les scores sont plats/indécis (faible
-  // CV), le facteur se contracte continûment vers FACTOR_FLOOR.
-  // Constantes centralisées et documentées dans calibrationConstants.SHRINKAGE_CALIBRATION.
-  const shrinkageSigmoid = 1.0 / (1.0 + Math.exp(-SHRINKAGE_CALIBRATION.SIGMOID_STEEPNESS * (cvScore - SHRINKAGE_CALIBRATION.CV_MIDPOINT)));
-  const shrinkageFactor = parseFloat((SHRINKAGE_CALIBRATION.FACTOR_FLOOR + SHRINKAGE_CALIBRATION.FACTOR_SPAN * shrinkageSigmoid).toFixed(4));
-  const shrinkageApplied = shrinkageFactor < SHRINKAGE_CALIBRATION.APPLIED_THRESHOLD;
+  if (precomputedCalibration) {
+    sortedScores = [...precomputedCalibration.calibratedScores];
+    shrinkageApplied = precomputedCalibration.shrinkageApplied;
+    shrinkageFactor = precomputedCalibration.shrinkageFactor;
+  } else {
+    sortedScores = [...denoisedScores].sort((a, b) => b.score - a.score);
 
-  if (shrinkageApplied) {
-    logger.info(
-      { meanScore: parseFloat(meanScore.toFixed(2)), stdDevScore: parseFloat(stdDevScore.toFixed(2)), cvScore: parseFloat(cvScore.toFixed(4)), shrinkageFactor },
-      "[predictionOrchestrator] Instabilité/Tension des scores détectée. Application d'un shrinkage continu différentiable."
-    );
-    // Vrai shrinkage empirique de James-Stein vers la moyenne : s' = μ + f · (s - μ)
-    sortedScores.forEach(s => {
-      s.score = meanScore + shrinkageFactor * (s.score - meanScore);
-    });
-    sortedScores.sort((a, b) => b.score - a.score);
+    // --- CALIBRAGE DIFFÉRENTIABLE DU FACTEUR DE SHRINKAGE (ZÉRO NOMBRE MAGIQUE) ---
+    // Calcul continu de la dispersion (moyenne, écart-type et coefficient de variation) sur l'ensemble des 90 numéros
+    const nScores = sortedScores.length;
+    let sumScores = 0;
+    for (let i = 0; i < nScores; i++) {
+      sumScores += sortedScores[i].score;
+    }
+    const meanScore = sumScores / Math.max(1, nScores);
+
+    let sumSqDiff = 0;
+    for (let i = 0; i < nScores; i++) {
+      sumSqDiff += Math.pow(sortedScores[i].score - meanScore, 2);
+    }
+    const stdDevScore = Math.sqrt(sumSqDiff / Math.max(1, nScores));
+    const cvScore = stdDevScore / (meanScore + 1e-6);
+
+    const shrinkageSigmoid = 1.0 / (1.0 + Math.exp(-SHRINKAGE_CALIBRATION.SIGMOID_STEEPNESS * (cvScore - SHRINKAGE_CALIBRATION.CV_MIDPOINT)));
+    shrinkageFactor = parseFloat((SHRINKAGE_CALIBRATION.FACTOR_FLOOR + SHRINKAGE_CALIBRATION.FACTOR_SPAN * shrinkageSigmoid).toFixed(4));
+    shrinkageApplied = shrinkageFactor < SHRINKAGE_CALIBRATION.APPLIED_THRESHOLD;
+
+    if (shrinkageApplied) {
+      logger.info(
+        { meanScore: parseFloat(meanScore.toFixed(2)), stdDevScore: parseFloat(stdDevScore.toFixed(2)), cvScore: parseFloat(cvScore.toFixed(4)), shrinkageFactor },
+        "[predictionOrchestrator] Instabilité/Tension des scores détectée. Application d'un shrinkage continu différentiable."
+      );
+      sortedScores.forEach(s => {
+        s.score = meanScore + shrinkageFactor * (s.score - meanScore);
+      });
+      sortedScores.sort((a, b) => b.score - a.score);
+    }
   }
 
   // --- DÉTECTION DYNAMIQUE DU RÉGIME DE JEU (RÉGULATION THERMODYNAMIQUE & DIVERGENCE JENSEN-SHANNON / WASSERSTEIN) ---
