@@ -98,14 +98,12 @@ pub fn run_simulation_hpc(
         let model_prob = (conf / 100.0).clamp(0.0, 1.0);
 
         // Sélection de stratégie continue
-        let mut bet = unit_bet;
-        match strategy_code {
+        let mut bet = match strategy_code {
             1 => {
                 // MARTINGALE DYNAMIQUE CONTINU
                 let growth_factor = (consecutive_losses as f64 * ln2).exp();
-                bet = unit_bet * growth_factor;
                 let dynamic_cap = balance * (-max_drawdown * euler).exp();
-                bet = bet.min(dynamic_cap).max(unit_bet);
+                (unit_bet * growth_factor).min(dynamic_cap).max(unit_bet)
             }
             2 => {
                 // KELLY CRITERION FRACTIONNAIRE CONTINU
@@ -129,7 +127,7 @@ pub fn run_simulation_hpc(
                     1.0
                 };
                 f *= variance_penalty;
-                bet = (balance * f).floor().max(unit_bet);
+                (balance * f).floor().max(unit_bet)
             }
             3 => {
                 // CONFIDENCE_SMART
@@ -137,16 +135,13 @@ pub fn run_simulation_hpc(
                 let form_z = if recent_form > 0.0 { (recent_form / theoretical_prob).ln() } else { 0.0 };
                 let form_weight = if i > 0 { 1.0 / ((i + 2) as f64).ln() } else { 0.0 };
                 let continuous_mult = (model_prob + form_z * form_weight).exp();
-                bet = (unit_bet * continuous_mult).floor();
+                let smart_bet = (unit_bet * continuous_mult).floor();
                 let min_bet_fraction = (unit_bet / balance.max(unit_bet)).clamp(domain_unit, 1.0);
                 let dynamic_cap = balance * min_bet_fraction.max(model_prob * (-max_drawdown * euler).exp());
-                bet = bet.min(dynamic_cap).max(unit_bet);
+                smart_bet.min(dynamic_cap).max(unit_bet)
             }
-            _ => {
-                // FLAT
-                bet = unit_bet;
-            }
-        }
+            _ => unit_bet,
+        };
 
         bet = bet.min(balance).max(1.0);
         let prev_balance = balance;

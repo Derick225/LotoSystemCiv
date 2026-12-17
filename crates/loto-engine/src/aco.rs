@@ -165,7 +165,7 @@ pub fn run_aco_optimization_wasm(
     let ticket_ratio = (TICKET_SIZE as f64) / (NUM_NODES as f64);
     let max_complement = 1.0 - ticket_ratio;
 
-    let mut adaptive_rho = rho.clamp(domain_unit, max_complement);
+    let mut adaptive_rho: f64;
     let mut adaptive_xi = (normalized_entropy / 2.0).clamp(domain_unit, 1.0 - domain_unit);
     let mut last_h_norm = 1.0 / E;
 
@@ -282,7 +282,9 @@ pub fn run_aco_optimization_wasm(
 
         // Modulateur Fermi-Dirac continu
         let damping_signal = 1.0 / (1.0 + (-E * (h_norm - (1.0 / E))).exp());
-        adaptive_rho = (1.0 / E.powi(3)) + (1.0 / E) * damping_signal;
+        let continuous_rho = (1.0 / E.powi(3)) + (1.0 / E) * damping_signal;
+        let base_rho = rho.clamp(domain_unit, max_complement);
+        adaptive_rho = base_rho * (1.0 - damping_signal) + continuous_rho * damping_signal;
         adaptive_xi = (1.0 / E.powi(3)) + (1.0 / E.powf(1.5)) * damping_signal;
 
         // Mise à jour globale ACS sur le meilleur chemin

@@ -213,7 +213,20 @@ export function buildUnifiedForensicScenario(params: {
   const now = new Date().toISOString();
   const fingerprint = computeModelDnaFingerprint(drawName, normalized);
   const family = 'ISOLATED';
-  const id = `SCENARIO_${scenarioType}_${drawName}_${Date.now().toString(36).toUpperCase()}`;
+  const deterministicPayload = JSON.stringify({
+    scenarioType,
+    drawName,
+    fingerprint,
+    summary,
+    payload,
+  });
+  let hash = 2166136261;
+  for (let i = 0; i < deterministicPayload.length; i++) {
+    hash ^= deterministicPayload.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const stableSuffix = (hash >>> 0).toString(36).padStart(7, '0').toUpperCase();
+  const id = `SCENARIO_${scenarioType}_${drawName}_${stableSuffix}`;
 
   return {
     schemaVersion: '12.0.0-UNIFIED-FORENSIC',

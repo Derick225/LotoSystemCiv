@@ -94,6 +94,7 @@ export interface AlgorithmPlugin {
  * Découplage total de la logique d'évaluation de ScoringEngine.
  */
 export const algorithmRegistry: AlgorithmPlugin[] = [];
+const guardedPlugins = new WeakSet<AlgorithmPlugin>();
 
 /**
  * Creates a robust AlgorithmContext for deterministic verification of plugins during registration.
@@ -213,6 +214,9 @@ export const registerAlgorithm = (plugin: AlgorithmPlugin) => {
       if (typeof confidence !== 'number' || isNaN(confidence) || !isFinite(confidence)) {
         throw new Error(`La confiance '${confidence}' retournée pour le numéro ${num} n'est pas un nombre fini.`);
       }
+      if (confidence < 0 || confidence > 1) {
+        throw new Error(`La confiance '${confidence}' retournée pour le numéro ${num} est hors de l'intervalle [0, 1].`);
+      }
     }
   } catch (error: any) {
     throw new Error(
@@ -221,7 +225,32 @@ export const registerAlgorithm = (plugin: AlgorithmPlugin) => {
     );
   }
 
-  // 4. ENREGISTREMENT (Pattern Plugin dynamique avec écrasement)
+  // 4. GARDE D'EXÉCUTION UNIVERSELLE
+  // Normalise tous les plugins au même contrat numérique, même après l'agrégation
+  // de contextes dynamiques ou le remplacement d'un cache calculé.
+  if (!guardedPlugins.has(plugin)) {
+    const evaluateOriginal = plugin.evaluate;
+    plugin.evaluate = (num, context) => {
+      const evaluated = evaluateOriginal.call(plugin, num, context);
+      const rawScore = Number(evaluated?.score);
+      const rawConfidence = Number(evaluated?.confidence);
+      const score = Number.isFinite(rawScore)
+        ? Math.max(0, Math.min(100, rawScore))
+        : 50;
+      const confidence = Number.isFinite(rawConfidence)
+        ? Math.max(0, Math.min(1, rawConfidence))
+        : 0;
+
+      return {
+        ...evaluated,
+        score,
+        confidence,
+      };
+    };
+    guardedPlugins.add(plugin);
+  }
+
+  // 5. ENREGISTREMENT (Pattern Plugin dynamique avec écrasement)
   const existingIndex = algorithmRegistry.findIndex(p => p.key === plugin.key);
   if (existingIndex >= 0) {
     console.warn(`[REGISTRY] Mise à jour de l'algorithme existant : ${plugin.key}`);

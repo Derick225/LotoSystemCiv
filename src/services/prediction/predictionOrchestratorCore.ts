@@ -35,6 +35,7 @@ import {
   calibrateAndShrinkBeforeSelection,
   finalizePredictionPayload,
   precalibrateWeightsWithOofStacking,
+  blendRankingScoresWithCalibratedProbability,
   type PreSelectionCalibrationResult,
 } from "./predictionFinalize";
 import { SHRINKAGE_CALIBRATION } from "./calibrationConstants";
@@ -551,7 +552,11 @@ export const selectPredictionNumbers = async (
   let shrinkageFactor: number;
 
   if (precomputedCalibration) {
-    sortedScores = [...precomputedCalibration.calibratedScores];
+    sortedScores = blendRankingScoresWithCalibratedProbability(
+      precomputedCalibration.calibratedScores,
+      precomputedCalibration.probabilityVector,
+      precomputedCalibration.skillEstimate.shrinkage
+    );
     shrinkageApplied = precomputedCalibration.shrinkageApplied;
     shrinkageFactor = precomputedCalibration.shrinkageFactor;
   } else {
