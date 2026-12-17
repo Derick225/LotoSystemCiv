@@ -77,12 +77,7 @@ export const OracleHub: React.FC<OracleHubProps> = ({ drawName }) => {
     const sub = (subRaw || "").toLowerCase();
     if (sub === "strategic" || sub === "synthesis" || sub === "portfolio") {
       setPillar("strategic");
-    } else if (
-      sub === "platinum" ||
-      sub === "meta" ||
-      sub === "meta_analyst" ||
-      sub === "stacking"
-    ) {
+    } else if (sub === "platinum" || sub === "meta" || sub === "meta_analyst") {
       setPillar("inference");
       setInferenceMode("platinum");
     } else if (

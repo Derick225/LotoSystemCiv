@@ -20,8 +20,6 @@ import { SharedStateBadge } from "../ui/SharedStateBadge";
 import { useToast } from "../ui/Toast";
 import { MobileBottomNav } from "./MobileBottomNav";
 import { ConfirmModal } from "../ui/ConfirmModal";
-import { ALL_DRAWS } from "../../constants";
-import { getNextScheduledDraw } from "../../services/lotteryService";
 
 const CommandPalette = lazy(() =>
   import("../ui/CommandPalette").then((m) => ({ default: m.CommandPalette })),
@@ -380,14 +378,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             if (v === "home" || v === "admin") {
               setViewMode(v as ViewMode);
             } else {
-              const storeDraw = useNexusStore.getState().drawName;
-              const targetDraw =
-                storeDraw && storeDraw !== "ALL"
-                  ? storeDraw
-                  : getNextScheduledDraw()?.name || ALL_DRAWS[0]?.name || "National";
               window.dispatchEvent(
                 new CustomEvent("CROSS_MODULE_NAVIGATE", {
-                  detail: { view: "home", drawName: targetDraw, mainTab: v },
+                  detail: { view: "home", mainTab: v },
                 }),
               );
             }
@@ -397,19 +390,9 @@ export const AppShell: React.FC<AppShellProps> = ({
               if (isAdmin) {
                 setViewMode("admin");
               } else {
-                const storeDraw = useNexusStore.getState().drawName;
-                const targetDraw =
-                  storeDraw && storeDraw !== "ALL"
-                    ? storeDraw
-                    : getNextScheduledDraw()?.name || ALL_DRAWS[0]?.name || "National";
                 window.dispatchEvent(
                   new CustomEvent("CROSS_MODULE_NAVIGATE", {
-                    detail: {
-                      view: "home",
-                      drawName: targetDraw,
-                      mainTab: "Oracle",
-                      subTab: "strategic",
-                    },
+                    detail: { view: "home", mainTab: "intelligence" },
                   }),
                 );
               }

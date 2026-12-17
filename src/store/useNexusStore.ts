@@ -90,28 +90,12 @@ interface NexusState {
   calibration: CalibrationData | null;
   empiricalCalibration: EmpiricalCalibration | null;
   loading: boolean;
-  pendingCombinationPool: {
-    drawName: string;
-    primary: number[];
-    secondary: number[];
-    sourceLabel?: string;
-    timestamp: number;
-  } | null;
 
   // Actions
   setDrawName: (name: string) => void;
   setInspectingNumber: (num: number | null) => void;
   setHoveredNumber: (num: number | null) => void;
   setFocusMode: (focus: boolean) => void;
-  setPendingCombinationPool: (
-    payload: {
-      drawName: string;
-      primary: number[];
-      secondary: number[];
-      sourceLabel?: string;
-      timestamp: number;
-    } | null,
-  ) => void;
   navigateToModule: (mainTab: string, subTab?: string | null) => void;
   setGlobalWeights: (weights: AlgoWeights, targetDrawName?: string) => void;
   setForensicOptimized: (opt: boolean) => void;
@@ -202,7 +186,6 @@ export const useNexusStore = create<NexusState>()(
       calibration: null,
       empiricalCalibration: null,
       loading: true,
-      pendingCombinationPool: null,
 
       initialize: async () => {
         // Safety boot check
@@ -374,7 +357,6 @@ export const useNexusStore = create<NexusState>()(
       setInspectingNumber: (num) => set({ inspectingNumber: num }),
       setHoveredNumber: (num) => set({ hoveredNumber: num }),
       setFocusMode: (focus) => set({ isFocusMode: focus }),
-      setPendingCombinationPool: (payload) => set({ pendingCombinationPool: payload }),
       navigateToModule: (mainTab, subTab = null) => {
         const raw = (mainTab || "").trim();
         const lower = raw.toLowerCase();
@@ -391,18 +373,9 @@ export const useNexusStore = create<NexusState>()(
         } else if (lower === "combinations" || lower === "covering" || lower === "kernel") {
           targetMain = "Topologie";
           if (!targetSub) targetSub = lower === "kernel" ? "python" : "combinations";
-        } else if (
-          lower === "oracle" ||
-          lower === "predictive" ||
-          lower === "prediction" ||
-          lower === "predictions" ||
-          lower === "inference" ||
-          lower === "intelligence"
-        ) {
+        } else if (lower === "oracle" || lower === "predictive" || lower === "prediction" || lower === "predictions" || lower === "inference") {
           targetMain = "Oracle";
-          if (lower === "intelligence" && !targetSub) {
-            targetSub = "strategic";
-          } else if ((lower === "prediction" || lower === "predictions" || lower === "inference") && !targetSub) {
+          if ((lower === "prediction" || lower === "predictions" || lower === "inference") && !targetSub) {
             targetSub = "prediction";
           }
         } else if (lower === "simulation" || lower === "backtest" || lower === "replay") {
