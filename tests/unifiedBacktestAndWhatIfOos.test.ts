@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach } from "vitest";
+import { describe, it, expect, beforeEach, vi } from "vitest";
 import { ACTIVE_ALGO_COUNT, AlgoKey } from "../src/shared/prediction.types";
-import { DrawResult } from "../src/types";
+import { DrawResult, Prediction, ScoreBreakdown } from "../src/types";
 import { getDefaultWeights, normalizeWeights } from "../src/services/prediction/weightsManager";
 import {
   aggregateOosBenchmarkMetrics,
@@ -26,7 +26,16 @@ import {
   evaluateWhatIfOosBenchmark,
 } from "../src/services/simulation/whatIfEngine";
 import { ALGO_SEQUENCE } from "../src/components/tabs/whatIf/whatIfUtils";
-import { runSimulationCore } from "../src/services/simulationCore";
+import {
+  runAlternativeRealitiesCore,
+  runDNAComparisonCore,
+  runSimulationCore,
+} from "../src/services/simulationCore";
+import {
+  runAlternativeRealitiesSimulation,
+  runDNAComparisonSimulation,
+} from "../src/services/backtest/engine";
+import * as orchestratorCore from "../src/services/prediction/predictionOrchestratorCore";
 import { BacktestingFramework } from "../src/services/backtest/framework";
 
 const buildHistory = (
@@ -231,5 +240,191 @@ describe("Contrat OOS Unifié, Coffre des Scénarios & What-If 25 Canaux", () =>
       expect(typeof m.regimeStabilityPct).toBe("number");
       expect(m.regimeLabel).toBeDefined();
     }
+  });
+
+  it("6. runAlternativeRealitiesSimulation déduplique les inférences ×4 avec parité bit-à-bit sur les 4 stratégies", async () => {
+    const history = buildHistory("NATIONAL", 24, true);
+    const weights = getDefaultWeights();
+    const depth = 4;
+
+    const standaloneFlat = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights,
+      depth,
+      strategy: "FLAT",
+      payoutModel: "LEGACY",
+    });
+    const standaloneMartingale = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights,
+      depth,
+      strategy: "MARTINGALE",
+      payoutModel: "LEGACY",
+    });
+    const standaloneKelly = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights,
+      depth,
+      strategy: "KELLY",
+      payoutModel: "LEGACY",
+    });
+    const standaloneSmart = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights,
+      depth,
+      strategy: "CONFIDENCE_SMART",
+      payoutModel: "LEGACY",
+    });
+
+    const predSpy = vi.spyOn(orchestratorCore, "generateMasterPredictionCore");
+    try {
+      const altEngine = await runAlternativeRealitiesSimulation(
+        "NATIONAL",
+        history,
+        weights,
+        depth,
+        50000,
+        200,
+        "LEGACY"
+      );
+      // Exactement 1 appel d'inférence par pas temporel (et non 4 × depth)
+      expect(predSpy).toHaveBeenCalledTimes(depth);
+
+      const altCore = await runAlternativeRealitiesCore({
+        drawName: "NATIONAL",
+        history,
+        weights,
+        depth,
+        initialBankroll: 50000,
+        unitBet: 200,
+        payoutModel: "LEGACY",
+      });
+      expect(predSpy).toHaveBeenCalledTimes(depth * 2);
+
+      expect(altEngine.flat).toEqual(standaloneFlat);
+      expect(altEngine.martingale).toEqual(standaloneMartingale);
+      expect(altEngine.kelly).toEqual(standaloneKelly);
+      expect(altEngine.confidence_smart).toEqual(standaloneSmart);
+      expect(altCore).toEqual(altEngine);
+    } finally {
+      predSpy.mockRestore();
+    }
+  });
+
+  it("7. runDNAComparisonSimulation produit une parité bit-à-bit exacte vs exécutions isolées", async () => {
+    const history = buildHistory("NATIONAL", 24, true);
+    const originalWeights = getDefaultWeights();
+    const optimizedWeights = normalizeWeights({
+      ...originalWeights,
+      [AlgoKey.SPECTRAL]: 0.35,
+      [AlgoKey.MARKOV]: 0.25,
+    });
+
+    const isolatedOrig = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights: originalWeights,
+      depth: 4,
+      strategy: "FLAT",
+    });
+    const isolatedOpt = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights: optimizedWeights,
+      depth: 4,
+      strategy: "FLAT",
+    });
+
+    const cmp = await runDNAComparisonSimulation(
+      "NATIONAL",
+      history,
+      originalWeights,
+      optimizedWeights,
+      4
+    );
+    const cmpCore = await runDNAComparisonCore({
+      drawName: "NATIONAL",
+      history,
+      originalWeights,
+      optimizedWeights,
+      depth: 4,
+    });
+
+    expect(cmp.original).toEqual(isolatedOrig);
+    expect(cmp.optimized).toEqual(isolatedOpt);
+    expect(cmpCore).toEqual(cmp);
+  });
+
+  it("8. runSimulationCore aligne le Brier OOS sur numberProbabilities calibré et CausalOosBayesianCalibrator en repli", async () => {
+    const history = buildHistory("NATIONAL", 24, true);
+    const weights = getDefaultWeights();
+
+    // Cas A : numberProbabilities explicitement fourni -> utilisé directement (zéro recalibrage surajouté)
+    const customProbs: Record<number, number> = {};
+    for (let n = 1; n <= 90; n++) {
+      customProbs[n] = n <= 5 ? 0.12 : (5.0 - 5 * 0.12) / 85;
+    }
+    const reportDirect = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights,
+      depth: 3,
+      strategy: "FLAT",
+      predictionResolver: async (): Promise<Prediction> => ({
+        suggestedNumbers: [1, 2, 3, 4, 5],
+        candidates: [1, 2, 3, 4, 5],
+        confidence: 45,
+        analysis: "test-direct",
+        breakdown: {},
+        timestamp: 0,
+        numberProbabilities: customProbs,
+      }),
+    });
+
+    const probs91 = [0, ...Array.from({ length: 90 }, (_, idx) => customProbs[idx + 1])];
+    const simWindow = history.slice(0, 3).reverse();
+    for (let i = 0; i < 3; i++) {
+      const expectedBrier = computeOosStepBrier(probs91, simWindow[i].gagnants);
+      expect(reportDirect.oosContract?.steps[i].brierStep).toBeCloseTo(
+        expectedBrier.brierStep,
+        10
+      );
+    }
+
+    // Cas B : sans numberProbabilities mais avec breakdown polarisé -> le repli CausalOosBayesianCalibrator amortit l'excès de confiance
+    const breakdownMap: Record<number, ScoreBreakdown> = {};
+    for (let n = 1; n <= 90; n++) {
+      breakdownMap[n] = { [AlgoKey.FREQUENCY]: n <= 5 ? 95 : 5 };
+    }
+    const mockPred: Prediction = {
+      suggestedNumbers: [1, 2, 3, 4, 5],
+      candidates: [1, 2, 3, 4, 5],
+      confidence: 60,
+      analysis: "test-fallback",
+      breakdown: breakdownMap,
+      timestamp: 0,
+    };
+    const reportFallback = await runSimulationCore({
+      drawName: "NATIONAL",
+      history,
+      weights,
+      depth: 8,
+      strategy: "FLAT",
+      predictionResolver: async () => mockPred,
+    });
+
+    const simWindow8 = history.slice(0, 8).reverse();
+    const uncalibratedMeanBrier =
+      simWindow8.reduce((acc, draw) => {
+        const raw = computeCalibrated90BallProbabilities(mockPred, weights);
+        return acc + computeOosStepBrier(raw, draw.gagnants).brierStep;
+      }, 0) / 8;
+
+    expect(reportFallback.oosContract).toBeDefined();
+    expect(reportFallback.oosContract!.brierScore).toBeLessThan(uncalibratedMeanBrier);
   });
 });

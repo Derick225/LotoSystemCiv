@@ -1,11 +1,12 @@
 import { DrawResult, AlgoWeights } from "../../types";
 import {
+  runAlternativeRealitiesCore,
+  runDNAComparisonCore,
   runSimulationCore,
   BettingStrategy,
   BacktestReport,
   SimulationConfig,
 } from "../simulationCore";
-import { apiClient } from "../../core/api/apiClient";
 import { calculateFractalIndex } from "../mathService";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { packHistory } from "../workers/zeroCopy";
@@ -41,6 +42,73 @@ export interface SurvivalSimulationOptions {
   adversarialMode?: boolean;
   forcedOutsiderCount?: number | null;
 }
+
+const runSimulationWorkerTask = <T>(
+  history: DrawResult[],
+  buildPayload: (packed: ReturnType<typeof packHistory>) => Record<string, unknown>,
+  onProgress?: (percent: number) => void
+): Promise<T> =>
+  new Promise((resolve, reject) => {
+    const worker = new Worker(
+      new URL("../workers/simulation.worker.ts?worker", import.meta.url),
+      { type: "module" }
+    );
+
+    let timeoutId = setTimeout(() => {
+      worker.terminate();
+      reject(new Error("Simulation Timeout (Worker unresponsive)"));
+    }, 60000);
+
+    worker.onmessage = (e) => {
+      const { type, report, percent, error, log } = e.data;
+
+      if (type === "progress") {
+        clearTimeout(timeoutId);
+        timeoutId = setTimeout(() => {
+          worker.terminate();
+          reject(new Error("Simulation Timeout (Worker unresponsive)"));
+        }, 60000);
+        if (onProgress) onProgress(percent);
+      } else if (type === "log") {
+        console.debug(`[Backtest Worker] ${log}`);
+      } else if (type === "result") {
+        clearTimeout(timeoutId);
+        worker.terminate();
+        resolve(report as T);
+      } else if (error) {
+        clearTimeout(timeoutId);
+        worker.terminate();
+        reject(new Error(error));
+      }
+    };
+
+    worker.onerror = (e) => {
+      clearTimeout(timeoutId);
+      worker.terminate();
+      reject(new Error(`Worker Critical Error: ${e.message}`));
+    };
+
+    const packed = packHistory(history);
+    const transferList: Transferable[] = [];
+    if (
+      packed.historyBuffer &&
+      (typeof SharedArrayBuffer === "undefined" ||
+        !(packed.historyBuffer instanceof SharedArrayBuffer))
+    ) {
+      transferList.push(packed.historyBuffer);
+    }
+
+    worker.postMessage(
+      {
+        historyBuffer: packed.historyBuffer,
+        drawCount: packed.drawCount,
+        winningCount: packed.winningCount,
+        totalCols: packed.totalCols,
+        ...buildPayload(packed),
+      },
+      transferList
+    );
+  });
 
 /**
  * Lance une simulation de survie financière.
@@ -104,74 +172,25 @@ export const runSurvivalSimulation = async (
   }
 
   // 4. Fallback Local via Web Worker
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(
-      new URL("../workers/simulation.worker.ts?worker", import.meta.url),
-      { type: "module" }
-    );
-
-    let timeoutId = setTimeout(() => {
-      worker.terminate();
-      reject(new Error("Simulation Timeout (Worker unresponsive)"));
-    }, 60000);
-
-    worker.onmessage = (e) => {
-      const { type, report, percent, error, log } = e.data;
-
-      if (type === "progress") {
-        clearTimeout(timeoutId);
-        timeoutId = setTimeout(() => {
-          worker.terminate();
-          reject(new Error("Simulation Timeout (Worker unresponsive)"));
-        }, 60000);
-        if (onProgress) onProgress(percent);
-      } else if (type === "log") {
-        console.debug(`[Backtest Worker] ${log}`);
-      } else if (type === "result") {
-        clearTimeout(timeoutId);
-        worker.terminate();
-        resolve(report);
-      } else if (error) {
-        clearTimeout(timeoutId);
-        worker.terminate();
-        reject(new Error(error));
-      }
-    };
-
-    worker.onerror = (e) => {
-      clearTimeout(timeoutId);
-      worker.terminate();
-      reject(new Error(`Worker Critical Error: ${e.message}`));
-    };
-
-    const packed = packHistory(history);
-    const transferList: Transferable[] = [];
-    if (packed.historyBuffer && (typeof SharedArrayBuffer === 'undefined' || !(packed.historyBuffer instanceof SharedArrayBuffer))) {
-      transferList.push(packed.historyBuffer);
-    }
-
-    worker.postMessage(
-      {
-        drawName,
-        historyBuffer: packed.historyBuffer,
-        drawCount: packed.drawCount,
-        winningCount: packed.winningCount,
-        totalCols: packed.totalCols,
-        weights,
-        depth: safeDepth,
-        strategy,
-        initialBankroll: initialBankroll ?? DEFAULT_SIMULATION_CONFIG.initialBankroll,
-        unitBet: unitBet ?? DEFAULT_SIMULATION_CONFIG.ticketCost,
-        payoutModel,
-        temporalDepth: options?.temporalDepth,
-        isForensicOptimized: options?.isForensicOptimized,
-        useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
-        adversarialMode: options?.adversarialMode,
-        forcedOutsiderCount: options?.forcedOutsiderCount,
-      },
-      transferList
-    );
-  });
+  return runSimulationWorkerTask<BacktestReport>(
+    history,
+    () => ({
+      mode: "single",
+      drawName,
+      weights,
+      depth: safeDepth,
+      strategy,
+      initialBankroll: initialBankroll ?? DEFAULT_SIMULATION_CONFIG.initialBankroll,
+      unitBet: unitBet ?? DEFAULT_SIMULATION_CONFIG.ticketCost,
+      payoutModel,
+      temporalDepth: options?.temporalDepth,
+      isForensicOptimized: options?.isForensicOptimized,
+      useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+      adversarialMode: options?.adversarialMode,
+      forcedOutsiderCount: options?.forcedOutsiderCount,
+    }),
+    onProgress
+  );
 };
 
 /**
@@ -180,19 +199,53 @@ export const runSurvivalSimulation = async (
  */
 export const runDNAComparisonSimulation = async (
   drawName: string,
-  history: DrawResult[],
+  rawHistory: DrawResult[],
   originalWeights: AlgoWeights,
   optimizedWeights: AlgoWeights,
   depth?: number,
   options?: SurvivalSimulationOptions,
 ): Promise<{ original: BacktestReport; optimized: BacktestReport }> => {
+  const history = purifyHistoryForDraw(drawName, rawHistory);
+  if (!history || history.length < DEFAULT_SIMULATION_CONFIG.minHistoryBuffer) {
+    throw new Error(
+      `Historique insuffisant pour lancer une comparaison ADN. Minimum requis : ${DEFAULT_SIMULATION_CONFIG.minHistoryBuffer} tirages.`
+    );
+  }
   const dynamicDepth = depth ?? calculateDynamicDepth(history, 0.4);
+  const safeDepth = Math.min(
+    dynamicDepth,
+    Math.max(1, history.length - DEFAULT_SIMULATION_CONFIG.minHistoryBuffer)
+  );
   try {
-    const [original, optimized] = await Promise.all([
-      runSurvivalSimulation(drawName, history, originalWeights, dynamicDepth, "FLAT", undefined, undefined, undefined, undefined, options),
-      runSurvivalSimulation(drawName, history, optimizedWeights, dynamicDepth, "FLAT", undefined, undefined, undefined, undefined, options),
-    ]);
-    return { original, optimized };
+    if (typeof Worker === "undefined") {
+      return await runDNAComparisonCore({
+        drawName,
+        history,
+        originalWeights,
+        optimizedWeights,
+        depth: safeDepth,
+        temporalDepth: options?.temporalDepth,
+        isForensicOptimized: options?.isForensicOptimized,
+        useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+        adversarialMode: options?.adversarialMode,
+        forcedOutsiderCount: options?.forcedOutsiderCount,
+      });
+    }
+    return await runSimulationWorkerTask<{ original: BacktestReport; optimized: BacktestReport }>(
+      history,
+      () => ({
+        mode: "dna_comparison",
+        drawName,
+        originalWeights,
+        optimizedWeights,
+        depth: safeDepth,
+        temporalDepth: options?.temporalDepth,
+        isForensicOptimized: options?.isForensicOptimized,
+        useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+        adversarialMode: options?.adversarialMode,
+        forcedOutsiderCount: options?.forcedOutsiderCount,
+      })
+    );
   } catch (e) {
     console.error("Erreur Time Machine DNA Simulation", e);
     throw e;
@@ -200,11 +253,12 @@ export const runDNAComparisonSimulation = async (
 };
 
 /**
- * Projette les 4 réalités de gestion du risque en parallèle sur l'historique réel.
+ * Projette les 4 réalités de gestion du risque sur l'historique réel en ne calculant
+ * chaque inférence prédictive qu'une seule fois par tirage (déduplication ×4).
  */
 export const runAlternativeRealitiesSimulation = async (
   drawName: string,
-  history: DrawResult[],
+  rawHistory: DrawResult[],
   weights: AlgoWeights,
   depth?: number,
   initialBankroll?: number,
@@ -217,15 +271,53 @@ export const runAlternativeRealitiesSimulation = async (
   kelly: BacktestReport;
   confidence_smart: BacktestReport;
 }> => {
+  const history = purifyHistoryForDraw(drawName, rawHistory);
+  if (!history || history.length < DEFAULT_SIMULATION_CONFIG.minHistoryBuffer) {
+    throw new Error(
+      `Historique insuffisant pour lancer une simulation fiable. Minimum requis : ${DEFAULT_SIMULATION_CONFIG.minHistoryBuffer} tirages.`
+    );
+  }
   const dynamicDepth = depth ?? calculateDynamicDepth(history, 0.25);
+  const safeDepth = Math.min(
+    dynamicDepth,
+    Math.max(1, history.length - DEFAULT_SIMULATION_CONFIG.minHistoryBuffer)
+  );
   try {
-    const [flat, martingale, kelly, confidence_smart] = await Promise.all([
-      runSurvivalSimulation(drawName, history, weights, dynamicDepth, "FLAT", undefined, initialBankroll, unitBet, payoutModel, options),
-      runSurvivalSimulation(drawName, history, weights, dynamicDepth, "MARTINGALE", undefined, initialBankroll, unitBet, payoutModel, options),
-      runSurvivalSimulation(drawName, history, weights, dynamicDepth, "KELLY", undefined, initialBankroll, unitBet, payoutModel, options),
-      runSurvivalSimulation(drawName, history, weights, dynamicDepth, "CONFIDENCE_SMART", undefined, initialBankroll, unitBet, payoutModel, options),
-    ]);
-    return { flat, martingale, kelly, confidence_smart };
+    if (typeof Worker === "undefined") {
+      return await runAlternativeRealitiesCore({
+        drawName,
+        history,
+        weights,
+        depth: safeDepth,
+        initialBankroll: initialBankroll ?? DEFAULT_SIMULATION_CONFIG.initialBankroll,
+        unitBet: unitBet ?? DEFAULT_SIMULATION_CONFIG.ticketCost,
+        payoutModel,
+        temporalDepth: options?.temporalDepth,
+        isForensicOptimized: options?.isForensicOptimized,
+        useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+        adversarialMode: options?.adversarialMode,
+        forcedOutsiderCount: options?.forcedOutsiderCount,
+      });
+    }
+    return await runSimulationWorkerTask<{
+      flat: BacktestReport;
+      martingale: BacktestReport;
+      kelly: BacktestReport;
+      confidence_smart: BacktestReport;
+    }>(history, () => ({
+      mode: "alternative_realities",
+      drawName,
+      weights,
+      depth: safeDepth,
+      initialBankroll: initialBankroll ?? DEFAULT_SIMULATION_CONFIG.initialBankroll,
+      unitBet: unitBet ?? DEFAULT_SIMULATION_CONFIG.ticketCost,
+      payoutModel,
+      temporalDepth: options?.temporalDepth,
+      isForensicOptimized: options?.isForensicOptimized,
+      useSpatioTemporalHawkes: options?.useSpatioTemporalHawkes,
+      adversarialMode: options?.adversarialMode,
+      forcedOutsiderCount: options?.forcedOutsiderCount,
+    }));
   } catch (e) {
     console.error("Erreur Simulation Réalités Alternatives", e);
     throw e;

@@ -7,12 +7,15 @@ import { AlgoKey } from "../shared/prediction.types";
 import { normalizeWeights } from "./prediction/weightsManager";
 import { toEngineOutsiderQuota } from "./prediction/engineConfig";
 import { extractMathProofMetadata, MathematicalProofMetadata } from "./forensic/forensicProofStandard";
+import { Prediction } from "../types";
+import { CausalOosBayesianCalibrator } from "./backtest/moduleOosValidators";
 import {
   aggregateOosBenchmarkMetrics,
   computeCalibrated90BallProbabilities,
   computeMeanCircularTopologicalLoss,
   computeOosStepBrier,
   measureHistoryRegimeStep,
+  NULL_BALL_PROB,
   OosStepObservation,
   UnifiedOosBenchmarkMetrics,
 } from "./backtest/oosBenchmarkContract";
@@ -57,7 +60,45 @@ export interface SimulationConfig {
   useSpatioTemporalHawkes?: boolean;
   adversarialMode?: boolean;
   forcedOutsiderCount?: number | null;
+  predictionResolver?: (
+    stepIndex: number,
+    pastContext: DrawResult[]
+  ) => Promise<Prediction>;
 }
+
+const resolveStepMarginalBrier = (
+  predictionResult: Prediction,
+  effectiveWeights: AlgoWeights,
+  actualWinners: readonly number[],
+  causalFallbackCalibrator: CausalOosBayesianCalibrator
+): { brierStep: number; nullBrierStep: number } => {
+  const numProbs = predictionResult.numberProbabilities;
+  if (numProbs && typeof numProbs === "object") {
+    let validCount = 0;
+    const probs91 = new Array<number>(91).fill(NULL_BALL_PROB);
+    probs91[0] = 0;
+    for (let n = 1; n <= 90; n++) {
+      const val = Number((numProbs as Record<number, number>)[n]);
+      if (Number.isFinite(val) && val >= 0) {
+        probs91[n] = Math.max(0, Math.min(1, val));
+        validCount++;
+      }
+    }
+    if (validCount >= 90) {
+      return computeOosStepBrier(probs91, actualWinners);
+    }
+  }
+
+  const rawProbs = computeCalibrated90BallProbabilities(
+    predictionResult,
+    effectiveWeights
+  );
+  const { brierStep, nullBrierStep } = causalFallbackCalibrator.evaluateStep(
+    rawProbs,
+    actualWinners
+  );
+  return { brierStep, nullBrierStep };
+};
 
 
 
@@ -106,6 +147,7 @@ export async function runSimulationCore(config: SimulationConfig) {
   let rollingDraws = 0;
   const simHistory = [];
   const oosObservations: OosStepObservation[] = [];
+  const causalFallbackCalibrator = new CausalOosBayesianCalibrator();
 
   let stdDevReturn = 0; // Calcul différé pour pouvoir l'utiliser dans la boucle, mais avec les données courantes
 
@@ -140,19 +182,21 @@ export async function runSimulationCore(config: SimulationConfig) {
     const originalIndex = depth - 1 - i;
     const context = history.slice(originalIndex + 1);
 
-    const predictionResult = await generateMasterPredictionCore(
-      config.drawName,
-      context,
-      temporalDepth,
-      effectiveWeights,
-      undefined,
-      undefined,
-      true, // skipTraining
-      adversarialMode,
-      forcedOutsiderQuota,
-      isForensicOptimized,
-      useSpatioTemporalHawkes
-    );
+    const predictionResult = config.predictionResolver
+      ? await config.predictionResolver(i, context)
+      : await generateMasterPredictionCore(
+          config.drawName,
+          context,
+          temporalDepth,
+          effectiveWeights,
+          undefined,
+          undefined,
+          true, // skipTraining
+          adversarialMode,
+          forcedOutsiderQuota,
+          isForensicOptimized,
+          useSpatioTemporalHawkes
+        );
     const prediction = predictionResult.suggestedNumbers;
 
     let bet = UNIT_BET;
@@ -249,8 +293,12 @@ export async function runSimulationCore(config: SimulationConfig) {
       prevBalance > 0 ? (balance - prevBalance) / prevBalance : 0;
     returns.push(periodReturn);
 
-    const probs90 = computeCalibrated90BallProbabilities(predictionResult, effectiveWeights);
-    const { brierStep, nullBrierStep } = computeOosStepBrier(probs90, target.gagnants);
+    const { brierStep, nullBrierStep } = resolveStepMarginalBrier(
+      predictionResult,
+      effectiveWeights,
+      target.gagnants,
+      causalFallbackCalibrator
+    );
     const { hurstStep, entropyStep } = measureHistoryRegimeStep(context);
     oosObservations.push({
       stepIndex: i + 1,
@@ -326,3 +374,129 @@ export async function runSimulationCore(config: SimulationConfig) {
     oosContract,
   };
 }
+
+/**
+ * Exécute les 4 réalités financières (FLAT, MARTINGALE, KELLY, CONFIDENCE_SMART) en
+ * dédupliquant à ×1 l'inférence de prédiction sur chaque pas temporel.
+ */
+export async function runAlternativeRealitiesCore(
+  config: Omit<SimulationConfig, "strategy">
+): Promise<{
+  flat: BacktestReport;
+  martingale: BacktestReport;
+  kelly: BacktestReport;
+  confidence_smart: BacktestReport;
+}> {
+  const cleanHistory = purifyHistoryForDraw(config.drawName, config.history);
+  if (!cleanHistory || cleanHistory.length < config.depth) {
+    throw new Error("Historique insuffisant pour la profondeur demandée.");
+  }
+
+  const hasMachine = drawHasMachineNumbers(config.drawName, cleanHistory);
+  const sanitizedWeights = { ...config.weights };
+  if (!hasMachine) {
+    (sanitizedWeights as Record<string, number>)[AlgoKey.MACHINE_TRANSFER] = 0.0;
+  }
+  const effectiveWeights = normalizeWeights(sanitizedWeights);
+  const isForensicOptimized = config.isForensicOptimized ?? false;
+  const useSpatioTemporalHawkes = config.useSpatioTemporalHawkes ?? false;
+  const temporalDepth = config.temporalDepth ?? 100;
+  const adversarialMode = config.adversarialMode ?? false;
+  const forcedOutsiderQuota = toEngineOutsiderQuota(config.forcedOutsiderCount);
+
+  const sharedPromises = new Map<number, Promise<Prediction>>();
+  const resolveStepPrediction = (
+    stepIndex: number,
+    pastContext: DrawResult[]
+  ): Promise<Prediction> => {
+    const cached = sharedPromises.get(stepIndex);
+    if (cached) return cached;
+    const p = generateMasterPredictionCore(
+      config.drawName,
+      pastContext,
+      temporalDepth,
+      effectiveWeights,
+      undefined,
+      undefined,
+      true,
+      adversarialMode,
+      forcedOutsiderQuota,
+      isForensicOptimized,
+      useSpatioTemporalHawkes
+    );
+    sharedPromises.set(stepIndex, p);
+    return p;
+  };
+
+  const baseConfig = {
+    ...config,
+    history: cleanHistory,
+    predictionResolver: resolveStepPrediction,
+  };
+
+  const [flat, martingale, kelly, confidence_smart] = await Promise.all([
+    runSimulationCore({ ...baseConfig, strategy: "FLAT" }),
+    runSimulationCore({
+      ...baseConfig,
+      strategy: "MARTINGALE",
+      onProgress: undefined,
+    }),
+    runSimulationCore({
+      ...baseConfig,
+      strategy: "KELLY",
+      onProgress: undefined,
+    }),
+    runSimulationCore({
+      ...baseConfig,
+      strategy: "CONFIDENCE_SMART",
+      onProgress: undefined,
+    }),
+  ]);
+
+  return { flat, martingale, kelly, confidence_smart };
+}
+
+/**
+ * Compare deux jeux de poids ADN dans le même isolat d'exécution pour maximiser
+ * la réutilisation des caches de preuves empiriques et métriques causales.
+ */
+export async function runDNAComparisonCore(params: {
+  drawName: string;
+  history: DrawResult[];
+  originalWeights: AlgoWeights;
+  optimizedWeights: AlgoWeights;
+  depth: number;
+  temporalDepth?: number;
+  isForensicOptimized?: boolean;
+  useSpatioTemporalHawkes?: boolean;
+  adversarialMode?: boolean;
+  forcedOutsiderCount?: number | null;
+}): Promise<{ original: BacktestReport; optimized: BacktestReport }> {
+  const cleanHistory = purifyHistoryForDraw(params.drawName, params.history);
+  const original = await runSimulationCore({
+    drawName: params.drawName,
+    history: cleanHistory,
+    weights: params.originalWeights,
+    depth: params.depth,
+    strategy: "FLAT",
+    temporalDepth: params.temporalDepth,
+    isForensicOptimized: params.isForensicOptimized,
+    useSpatioTemporalHawkes: params.useSpatioTemporalHawkes,
+    adversarialMode: params.adversarialMode,
+    forcedOutsiderCount: params.forcedOutsiderCount,
+  });
+  const optimized = await runSimulationCore({
+    drawName: params.drawName,
+    history: cleanHistory,
+    weights: params.optimizedWeights,
+    depth: params.depth,
+    strategy: "FLAT",
+    temporalDepth: params.temporalDepth,
+    isForensicOptimized: params.isForensicOptimized,
+    useSpatioTemporalHawkes: params.useSpatioTemporalHawkes,
+    adversarialMode: params.adversarialMode,
+    forcedOutsiderCount: params.forcedOutsiderCount,
+  });
+  return { original, optimized };
+}
+

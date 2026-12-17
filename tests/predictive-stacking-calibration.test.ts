@@ -25,6 +25,10 @@ import {
   clearMicroSgdStepCache,
 } from "../src/services/prediction/microSgd";
 import {
+  clearAlgoEmpiricalProofCache,
+  evaluateAlgoEmpiricalProof,
+} from "../src/services/prediction/weightsManager";
+import {
   calibrateAndShrinkBeforeSelection,
   evaluatePredictionStability,
 } from "../src/services/prediction/predictionFinalize";
@@ -761,6 +765,56 @@ describe("Stacking Dense des 18 Canaux & Simplexe Bayésien (AGENTS.md)", () => 
       useFastScoring: true,
     });
     expect(alteredFast).toEqual(alteredBaseline);
+  });
+
+  it("isole le cache d'evaluateAlgoEmpiricalProof sur tirages intermédiaires et machine tout en réutilisant les buffers à l'identique", () => {
+    const history: DrawResult[] = [];
+    for (let i = 0; i < 28; i++) {
+      const base = (i * 6) % 80;
+      history.push({
+        id: `PROOF-${i}`,
+        drawName: "NATIONAL",
+        date: `${String((i % 28) + 1).padStart(2, "0")}/04/2026`,
+        gagnants: [base + 1, base + 2, base + 3, base + 4, base + 5],
+        machine: [
+          ((base + 10) % 90) + 1,
+          ((base + 22) % 90) + 1,
+          ((base + 34) % 90) + 1,
+          ((base + 46) % 90) + 1,
+          ((base + 58) % 90) + 1,
+        ],
+      });
+    }
+
+    clearAlgoEmpiricalProofCache();
+    const cold = evaluateAlgoEmpiricalProof("NATIONAL", history);
+    const warm = evaluateAlgoEmpiricalProof("NATIONAL", history);
+    expect(warm).toEqual(cold);
+
+    // 1. Modifier uniquement un tirage intermédiaire (gagnants[2]), en conservant exactement [0] et [last]
+    const modifiedMidWinners = history.map((d, idx) =>
+      idx === 2 ? { ...d, gagnants: [71, 72, 73, 74, 75] } : d
+    );
+    const resMidWinners = evaluateAlgoEmpiricalProof("NATIONAL", modifiedMidWinners);
+    expect(resMidWinners).not.toEqual(cold);
+
+    // Vérifie la parité stricte cold vs warm après invalidation par clé FNV-1a
+    clearAlgoEmpiricalProofCache();
+    const resMidWinnersCold = evaluateAlgoEmpiricalProof("NATIONAL", modifiedMidWinners);
+    expect(resMidWinners).toEqual(resMidWinnersCold);
+
+    // 2. Modifier uniquement le vecteur `machine` d'un tirage intermédiaire [2] affectant MACHINE_TRANSFER à t=1
+    clearAlgoEmpiricalProofCache();
+    const baselineRecomputed = evaluateAlgoEmpiricalProof("NATIONAL", history);
+    // Remplacement des boules machine de subHistory[0] à t=1 par exactement les gagnants de sample[1] ([7..11])
+    const modifiedMidMachine = history.map((d, idx) =>
+      idx === 2 ? { ...d, machine: [...history[1].gagnants] } : d
+    );
+    // Avec le bug précédent (premier/dernier uniquement sans machine), ceci aurait frappé le cache stale !
+    const resMidMachineWarm = evaluateAlgoEmpiricalProof("NATIONAL", modifiedMidMachine);
+    expect(resMidMachineWarm[AlgoKey.MACHINE_TRANSFER]).not.toEqual(
+      baselineRecomputed[AlgoKey.MACHINE_TRANSFER]
+    );
   });
 });
 

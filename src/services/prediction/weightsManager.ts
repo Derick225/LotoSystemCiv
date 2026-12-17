@@ -230,7 +230,147 @@ export const computeEmpiricalBayesProofCredibility = (
   return Math.max(0, Math.min(1, zEvidence * qEvidence * conf * jsFactor));
 };
 
+const ALGO_PROOF_CACHE_CAP = 500;
 const algoEmpiricalProofCache = new Map<string, Record<AlgoKey, AlgoProofMetric>>();
+
+export const clearAlgoEmpiricalProofCache = (): void => {
+  algoEmpiricalProofCache.clear();
+};
+
+const fnv1aStep = (h: number, val: number): number => Math.imul(h ^ (val >>> 0), 16777619) >>> 0;
+
+/**
+ * Empreinte déterministe 64-bit (double FNV-1a) couvrant l'intégralité des tirages
+ * (dates, gagnants et machine) pour éliminer toute collision sur tirages intermédiaires.
+ */
+const hashProofHistoryKey = (normDraw: string, history: DrawResult[]): string => {
+  let h1 = 2166136261 >>> 0;
+  let h2 = 3735928559 >>> 0;
+
+  h1 = fnv1aStep(h1, history.length);
+  h2 = fnv1aStep(h2, normDraw.length);
+
+  for (let i = 0; i < normDraw.length; i++) {
+    const c = normDraw.charCodeAt(i);
+    h1 = fnv1aStep(h1, c);
+    h2 = fnv1aStep(h2, c ^ 0x5f);
+  }
+
+  for (let s = 0; s < history.length; s++) {
+    const d = history[s];
+    const dateStr = d.date || '';
+    h1 = fnv1aStep(h1, 0xff01);
+    h2 = fnv1aStep(h2, s + 1);
+    for (let k = 0; k < dateStr.length; k++) {
+      const c = dateStr.charCodeAt(k);
+      h1 = fnv1aStep(h1, c);
+      h2 = fnv1aStep(h2, c + k);
+    }
+
+    const g = d.gagnants;
+    if (Array.isArray(g)) {
+      h1 = fnv1aStep(h1, g.length);
+      for (let k = 0; k < g.length; k++) {
+        const v = g[k] | 0;
+        h1 = fnv1aStep(h1, v);
+        h2 = fnv1aStep(h2, Math.imul(v + 31, k + 1));
+      }
+    } else {
+      h1 = fnv1aStep(h1, 0xee01);
+    }
+
+    const m = d.machine;
+    if (Array.isArray(m)) {
+      h2 = fnv1aStep(h2, m.length + 1000);
+      for (let k = 0; k < m.length; k++) {
+        const v = m[k] | 0;
+        h1 = fnv1aStep(h1, Math.imul(v + 97, k + 3));
+        h2 = fnv1aStep(h2, v);
+      }
+    } else {
+      h2 = fnv1aStep(h2, 0xee02);
+    }
+  }
+
+  return `${normDraw}_${history.length}_${h1.toString(36)}_${h2.toString(36)}`;
+};
+
+interface EmpiricalProofScratch {
+  subFreq: Float32Array;
+  subGaps: Int32Array;
+  lastWinnersMask: Uint8Array;
+  markovTrans: Float32Array;
+  shortCounts: Int32Array;
+  longCounts: Int32Array;
+  seenMom: Int32Array;
+  momScores: Float32Array;
+  machineScores: Float32Array;
+  affinityMap: Float32Array[];
+  shadowScores: Float32Array;
+  networkScores: Float32Array;
+  spectralRe: Float64Array;
+  spectralIm: Float64Array;
+  seenSpec: Int32Array;
+  spectralEnergies: Array<{ number: number; energy: number }>;
+  pluginScores: Float64Array;
+  topScratch: number[];
+  mwScratch: number[];
+}
+
+const createEmpiricalProofScratch = (): EmpiricalProofScratch => {
+  const affinityMap: Float32Array[] = new Array(91);
+  for (let i = 0; i <= 90; i++) {
+    affinityMap[i] = new Float32Array(91);
+  }
+  const spectralEnergies: Array<{ number: number; energy: number }> = new Array(90);
+  const topScratch = new Array<number>(90);
+  const mwScratch = new Array<number>(90);
+  for (let i = 0; i < 90; i++) {
+    spectralEnergies[i] = { number: i + 1, energy: 0 };
+    topScratch[i] = i + 1;
+    mwScratch[i] = i + 1;
+  }
+  return {
+    subFreq: new Float32Array(91),
+    subGaps: new Int32Array(91),
+    lastWinnersMask: new Uint8Array(91),
+    markovTrans: new Float32Array(91),
+    shortCounts: new Int32Array(91),
+    longCounts: new Int32Array(91),
+    seenMom: new Int32Array(91),
+    momScores: new Float32Array(91),
+    machineScores: new Float32Array(91),
+    affinityMap,
+    shadowScores: new Float32Array(91),
+    networkScores: new Float32Array(91),
+    spectralRe: new Float64Array(91),
+    spectralIm: new Float64Array(91),
+    seenSpec: new Int32Array(91),
+    spectralEnergies,
+    pluginScores: new Float64Array(91),
+    topScratch,
+    mwScratch,
+  };
+};
+
+const sharedEmpiricalProofScratch = createEmpiricalProofScratch();
+let empiricalProofScratchInUse = false;
+
+const acquireEmpiricalProofScratch = (): { scratch: EmpiricalProofScratch; release: () => void } => {
+  if (!empiricalProofScratchInUse) {
+    empiricalProofScratchInUse = true;
+    return {
+      scratch: sharedEmpiricalProofScratch,
+      release: () => {
+        empiricalProofScratchInUse = false;
+      },
+    };
+  }
+  return {
+    scratch: createEmpiricalProofScratch(),
+    release: () => {},
+  };
+};
 
 /**
  * Effectif minimal attendu pour la validité de l'approximation normale
@@ -258,7 +398,7 @@ const normalUpperTail = (z: number): number => {
 const computeMannWhitneyStepStats = (
   scoresByNum: Float64Array,
   winnersSet: Set<number>,
-  numIndices: number[]
+  scratchIndices: number[]
 ): { auc: number; varAuc: number } => {
   const N = 90;
   const n1 = winnersSet.size;
@@ -267,7 +407,10 @@ const computeMannWhitneyStepStats = (
     return { auc: 0.5, varAuc: 0 };
   }
 
-  const ordered = [...numIndices].sort((a, b) => {
+  for (let idx = 0; idx < N; idx++) {
+    scratchIndices[idx] = idx + 1;
+  }
+  scratchIndices.sort((a, b) => {
     const diff = scoresByNum[a] - scoresByNum[b];
     return Math.abs(diff) > 1e-12 ? diff : a - b;
   });
@@ -277,8 +420,8 @@ const computeMannWhitneyStepStats = (
   let i = 0;
   while (i < N) {
     let j = i + 1;
-    const baseScore = scoresByNum[ordered[i]];
-    while (j < N && Math.abs(scoresByNum[ordered[j]] - baseScore) <= 1e-12) {
+    const baseScore = scoresByNum[scratchIndices[i]];
+    while (j < N && Math.abs(scoresByNum[scratchIndices[j]] - baseScore) <= 1e-12) {
       j++;
     }
     const tieCount = j - i;
@@ -287,7 +430,7 @@ const computeMannWhitneyStepStats = (
     }
     const avgRank = (i + 1 + j) * 0.5;
     for (let m = i; m < j; m++) {
-      if (winnersSet.has(ordered[m])) {
+      if (winnersSet.has(scratchIndices[m])) {
         rankSumWinners += avgRank;
       }
     }
@@ -346,9 +489,14 @@ export const evaluateAlgoEmpiricalProof = (
   }
 
   const normDraw = normalizeDrawName(drawName) || 'default';
-  const cacheKey = `${normDraw}_${sample.length}_${sample[0]?.date || 'nodate'}_${sample[0]?.gagnants?.join('-') || 'none'}_${sample[sample.length - 1]?.date || 'nodate'}_${sample[sample.length - 1]?.gagnants?.join('-') || 'none'}`;
+  const cacheKey = hashProofHistoryKey(normDraw, sample);
   const cached = algoEmpiricalProofCache.get(cacheKey);
-  if (cached) return cached;
+  if (cached) {
+    algoEmpiricalProofCache.delete(cacheKey);
+    algoEmpiricalProofCache.set(cacheKey, cached);
+    return cached;
+  }
+
   const T = sample.length;
   // Profondeur d'évaluation empirique alignée sur l'espérance mathématique (90/5 = 18)
   const expectedMeanGap = 90.0 / 5.0;
@@ -378,238 +526,270 @@ export const evaluateAlgoEmpiricalProof = (
     stepAucDiffs[k] = [];
   });
 
-  const numIndices = Array.from({ length: 90 }, (_, i) => i + 1);
   let evaluatedStepsCount = 0;
+  const { scratch, release } = acquireEmpiricalProofScratch();
+  const {
+    subFreq,
+    subGaps,
+    lastWinnersMask,
+    markovTrans,
+    shortCounts,
+    longCounts,
+    seenMom,
+    momScores,
+    machineScores,
+    affinityMap,
+    shadowScores,
+    networkScores,
+    spectralRe,
+    spectralIm,
+    seenSpec,
+    spectralEnergies,
+    pluginScores,
+    topScratch,
+    mwScratch,
+  } = scratch;
 
-  for (let t = 0; t < evalDepth; t++) {
-    const actualDraw = sample[t].gagnants || [];
-    const winnersSet = new Set(actualDraw.filter(n => n >= 1 && n <= 90));
-    const subHistory = sample.slice(t + 1);
-    if (subHistory.length < 3 || winnersSet.size === 0 || winnersSet.size >= 90) continue;
+  try {
+    for (let t = 0; t < evalDepth; t++) {
+      const actualDraw = sample[t].gagnants || [];
+      const winnersSet = new Set(actualDraw.filter(n => n >= 1 && n <= 90));
+      const subHistory = sample.slice(t + 1);
+      if (subHistory.length < 3 || winnersSet.size === 0 || winnersSet.size >= 90) continue;
 
-    evaluatedStepsCount++;
-    const tWeight = Math.exp(-temporalDecayRate * t);
-    sumWeights += tWeight;
-    sumWeightsSq += tWeight * tWeight;
+      evaluatedStepsCount++;
+      const tWeight = Math.exp(-temporalDecayRate * t);
+      sumWeights += tWeight;
+      sumWeightsSq += tWeight * tWeight;
 
-    const lastWinners = subHistory[0]?.gagnants || [];
-    const subT = subHistory.length;
+      const lastWinners = subHistory[0]?.gagnants || [];
+      const subT = subHistory.length;
 
-    const subFreq = new Float32Array(91);
-    for (let s = 0; s < subT; s++) {
-      const g = subHistory[s]?.gagnants;
-      if (!g) continue;
-      for (let idx = 0; idx < g.length; idx++) {
-        const n = g[idx];
-        if (n >= 1 && n <= 90) subFreq[n]++;
-      }
-    }
-
-    const subGaps = new Int32Array(91).fill(-1);
-    for (let s = 0; s < subT; s++) {
-      const g = subHistory[s]?.gagnants;
-      if (!g) continue;
-      for (let idx = 0; idx < g.length; idx++) {
-        const n = g[idx];
-        if (n >= 1 && n <= 90 && subGaps[n] === -1) {
-          subGaps[n] = s;
-        }
-      }
-    }
-    for (let n = 1; n <= 90; n++) {
-      if (subGaps[n] === -1) subGaps[n] = subT;
-    }
-
-    const lastWinnersMask = new Uint8Array(91);
-    for (let idx = 0; idx < lastWinners.length; idx++) {
-      const w = lastWinners[idx];
-      if (w >= 1 && w <= 90) lastWinnersMask[w] = 1;
-    }
-
-    const markovTrans = new Float32Array(91);
-    const markovLimit = Math.min(subT - 1, 30);
-    for (let s = 0; s < markovLimit; s++) {
-      const curr = subHistory[s]?.gagnants;
-      const prev = subHistory[s + 1]?.gagnants;
-      if (!curr || !prev) continue;
-      let match = false;
-      for (let idx = 0; idx < prev.length; idx++) {
-        const p = prev[idx];
-        if (p >= 1 && p <= 90 && lastWinnersMask[p]) {
-          match = true;
-          break;
-        }
-      }
-      if (match) {
-        for (let idx = 0; idx < curr.length; idx++) {
-          const n = curr[idx];
-          if (n >= 1 && n <= 90) markovTrans[n]++;
-        }
-      }
-    }
-
-    const shortL = Math.min(5, Math.floor(subT / 2));
-    const longL = Math.min(20, subT);
-    const momScores = new Float32Array(91);
-    if (shortL > 0 && longL > shortL) {
-      const shortCounts = new Int32Array(91);
-      const longCounts = new Int32Array(91);
-      const seenMom = new Int32Array(91).fill(-1);
-      for (let s = 0; s < longL; s++) {
+      subFreq.fill(0);
+      for (let s = 0; s < subT; s++) {
         const g = subHistory[s]?.gagnants;
         if (!g) continue;
         for (let idx = 0; idx < g.length; idx++) {
           const n = g[idx];
-          if (n >= 1 && n <= 90 && seenMom[n] !== s) {
-            seenMom[n] = s;
-            longCounts[n]++;
-            if (s < shortL) shortCounts[n]++;
+          if (n >= 1 && n <= 90) subFreq[n]++;
+        }
+      }
+
+      subGaps.fill(-1);
+      for (let s = 0; s < subT; s++) {
+        const g = subHistory[s]?.gagnants;
+        if (!g) continue;
+        for (let idx = 0; idx < g.length; idx++) {
+          const n = g[idx];
+          if (n >= 1 && n <= 90 && subGaps[n] === -1) {
+            subGaps[n] = s;
           }
         }
       }
-      const invShortL = 1.0 / shortL;
-      const invLongL = 1.0 / longL;
       for (let n = 1; n <= 90; n++) {
-        momScores[n] = shortCounts[n] * invShortL - longCounts[n] * invLongL;
+        if (subGaps[n] === -1) subGaps[n] = subT;
       }
-    }
 
-    const machineScores = new Float32Array(91);
-    const prevMachine = subHistory[0]?.machine || [];
-    if (Array.isArray(prevMachine) && prevMachine.length > 0) {
-      for (let idx = 0; idx < prevMachine.length; idx++) {
-        const m = prevMachine[idx];
-        if (m >= 1 && m <= 90) machineScores[m] += 1.0;
+      lastWinnersMask.fill(0);
+      for (let idx = 0; idx < lastWinners.length; idx++) {
+        const w = lastWinners[idx];
+        if (w >= 1 && w <= 90) lastWinnersMask[w] = 1;
       }
-    }
 
-    const affinityMap: Float32Array[] = Array.from({ length: 91 }, () => new Float32Array(91));
-    for (let s = 0; s < Math.min(subT, 25); s++) {
-      const d = subHistory[s]?.gagnants || [];
-      for (let i = 0; i < d.length; i++) {
-        for (let j = i + 1; j < d.length; j++) {
-          const a = d[i];
-          const b = d[j];
-          if (a >= 1 && a <= 90 && b >= 1 && b <= 90) {
-            affinityMap[a][b] += 1;
-            affinityMap[b][a] += 1;
+      markovTrans.fill(0);
+      const markovLimit = Math.min(subT - 1, 30);
+      for (let s = 0; s < markovLimit; s++) {
+        const curr = subHistory[s]?.gagnants;
+        const prev = subHistory[s + 1]?.gagnants;
+        if (!curr || !prev) continue;
+        let match = false;
+        for (let idx = 0; idx < prev.length; idx++) {
+          const p = prev[idx];
+          if (p >= 1 && p <= 90 && lastWinnersMask[p]) {
+            match = true;
+            break;
+          }
+        }
+        if (match) {
+          for (let idx = 0; idx < curr.length; idx++) {
+            const n = curr[idx];
+            if (n >= 1 && n <= 90) markovTrans[n]++;
           }
         }
       }
-    }
 
-    const shadowScores = new Float32Array(91);
-    for (let n = 1; n <= 90; n++) {
-      shadowScores[n] = subGaps[n] / (subFreq[n] + 1);
-    }
-
-    const networkScores = new Float32Array(91);
-    for (let s = 0; s < Math.min(subT, 20); s++) {
-      const g = subHistory[s]?.gagnants || [];
-      for (let i = 0; i < g.length; i++) {
-        for (let j = i + 1; j < g.length; j++) {
-          if (g[i] >= 1 && g[i] <= 90) networkScores[g[i]] += 1;
-          if (g[j] >= 1 && g[j] <= 90) networkScores[g[j]] += 1;
+      const shortL = Math.min(5, Math.floor(subT / 2));
+      const longL = Math.min(20, subT);
+      momScores.fill(0);
+      if (shortL > 0 && longL > shortL) {
+        shortCounts.fill(0);
+        longCounts.fill(0);
+        seenMom.fill(-1);
+        for (let s = 0; s < longL; s++) {
+          const g = subHistory[s]?.gagnants;
+          if (!g) continue;
+          for (let idx = 0; idx < g.length; idx++) {
+            const n = g[idx];
+            if (n >= 1 && n <= 90 && seenMom[n] !== s) {
+              seenMom[n] = s;
+              longCounts[n]++;
+              if (s < shortL) shortCounts[n]++;
+            }
+          }
         }
-      }
-    }
-
-    const spectralRe = new Float64Array(91);
-    const spectralIm = new Float64Array(91);
-    const spectralLimit = Math.min(subT, 30);
-    const seenSpec = new Int32Array(91).fill(-1);
-    const harmonicOmega = (2 * Math.PI) / Math.max(4, Math.floor(subT / 3));
-    for (let s = 0; s < spectralLimit; s++) {
-      const cosW = Math.cos(harmonicOmega * s);
-      const sinW = Math.sin(harmonicOmega * s);
-      const g = subHistory[s]?.gagnants;
-      if (!g) continue;
-      for (let idx = 0; idx < g.length; idx++) {
-        const n = g[idx];
-        if (n >= 1 && n <= 90 && seenSpec[n] !== s) {
-          seenSpec[n] = s;
-          spectralRe[n] += cosW;
-          spectralIm[n] += sinW;
-        }
-      }
-    }
-    const spectralEnergies: Array<{ number: number; energy: number }> = new Array(90);
-    for (let n = 1; n <= 90; n++) {
-      const re = spectralRe[n];
-      const im = spectralIm[n];
-      spectralEnergies[n - 1] = { number: n, energy: Math.sqrt(re * re + im * im) };
-    }
-
-    const bounds = calculateStatisticalBounds(subHistory);
-
-    const actualDrawTs = getDrawFullTimestamp(sample[t].date, drawName);
-    const stepContext: AlgorithmContext = {
-      features: {
-        freqMap: subFreq,
-        gapsMap: subGaps,
-        markovMap: markovTrans,
-        affinityMap,
-        momentumMap: momScores,
-        machineTransferMap: machineScores,
-        shadowProbabilityMap: shadowScores,
-        networkCorrelationMap: networkScores,
-      },
-      advancedMetrics: {
-        spectral: spectralEnergies,
-        spatial: lastWinners,
-        proximityDiagnostic: {},
-        volatility: {},
-        digitalRoot: {},
-        harmonicTension: {},
-        drift: {},
-      } as any,
-      history: subHistory,
-      statisticalBounds: bounds,
-      deterministicSeed: (t * 2654435761 + subT) >>> 0,
-      drawName,
-      causalCutoffTs: actualDrawTs > 0 ? actualDrawTs : undefined,
-      pluginCache: {},
-    };
-
-    const evaluatedKeys = new Set<AlgoKey>();
-
-    for (const plugin of algorithmRegistry) {
-      if (!validKeys.includes(plugin.key)) continue;
-      evaluatedKeys.add(plugin.key);
-
-      try {
-        if (typeof plugin.precompute === 'function') {
-          plugin.precompute(stepContext);
-        }
-        const pluginScores = new Float64Array(91);
+        const invShortL = 1.0 / shortL;
+        const invLongL = 1.0 / longL;
         for (let n = 1; n <= 90; n++) {
-          const evalRes = plugin.evaluate(n, stepContext);
-          pluginScores[n] = (typeof evalRes?.score === 'number' && Number.isFinite(evalRes.score))
-            ? evalRes.score
-            : 0;
+          momScores[n] = shortCounts[n] * invShortL - longCounts[n] * invLongL;
         }
-        const topAlgo = [...numIndices].sort((a, b) => pluginScores[b] - pluginScores[a]).slice(0, 10);
-        hits[plugin.key] += topAlgo.filter(n => winnersSet.has(n)).length * tWeight;
-        trials[plugin.key] += 10 * tWeight;
-
-        const { auc, varAuc } = computeMannWhitneyStepStats(pluginScores, winnersSet, numIndices);
-        const wDiff = tWeight * (auc - 0.5);
-        aucWeightedDiffSum[plugin.key] += wDiff;
-        aucWeightSum[plugin.key] += tWeight;
-        aucVarSum[plugin.key] += tWeight * tWeight * varAuc;
-        stepAucDiffs[plugin.key].push(wDiff);
-      } catch {
-        trials[plugin.key] += 10 * tWeight;
-        stepAucDiffs[plugin.key].push(0);
       }
+
+      machineScores.fill(0);
+      const prevMachine = subHistory[0]?.machine || [];
+      if (Array.isArray(prevMachine) && prevMachine.length > 0) {
+        for (let idx = 0; idx < prevMachine.length; idx++) {
+          const m = prevMachine[idx];
+          if (m >= 1 && m <= 90) machineScores[m] += 1.0;
+        }
+      }
+
+      for (let r = 0; r <= 90; r++) {
+        affinityMap[r].fill(0);
+      }
+      for (let s = 0; s < Math.min(subT, 25); s++) {
+        const d = subHistory[s]?.gagnants || [];
+        for (let i = 0; i < d.length; i++) {
+          for (let j = i + 1; j < d.length; j++) {
+            const a = d[i];
+            const b = d[j];
+            if (a >= 1 && a <= 90 && b >= 1 && b <= 90) {
+              affinityMap[a][b] += 1;
+              affinityMap[b][a] += 1;
+            }
+          }
+        }
+      }
+
+      for (let n = 1; n <= 90; n++) {
+        shadowScores[n] = subGaps[n] / (subFreq[n] + 1);
+      }
+
+      networkScores.fill(0);
+      for (let s = 0; s < Math.min(subT, 20); s++) {
+        const g = subHistory[s]?.gagnants || [];
+        for (let i = 0; i < g.length; i++) {
+          for (let j = i + 1; j < g.length; j++) {
+            if (g[i] >= 1 && g[i] <= 90) networkScores[g[i]] += 1;
+            if (g[j] >= 1 && g[j] <= 90) networkScores[g[j]] += 1;
+          }
+        }
+      }
+
+      spectralRe.fill(0);
+      spectralIm.fill(0);
+      const spectralLimit = Math.min(subT, 30);
+      seenSpec.fill(-1);
+      const harmonicOmega = (2 * Math.PI) / Math.max(4, Math.floor(subT / 3));
+      for (let s = 0; s < spectralLimit; s++) {
+        const cosW = Math.cos(harmonicOmega * s);
+        const sinW = Math.sin(harmonicOmega * s);
+        const g = subHistory[s]?.gagnants;
+        if (!g) continue;
+        for (let idx = 0; idx < g.length; idx++) {
+          const n = g[idx];
+          if (n >= 1 && n <= 90 && seenSpec[n] !== s) {
+            seenSpec[n] = s;
+            spectralRe[n] += cosW;
+            spectralIm[n] += sinW;
+          }
+        }
+      }
+      for (let n = 1; n <= 90; n++) {
+        const re = spectralRe[n];
+        const im = spectralIm[n];
+        spectralEnergies[n - 1].number = n;
+        spectralEnergies[n - 1].energy = Math.sqrt(re * re + im * im);
+      }
+
+      const bounds = calculateStatisticalBounds(subHistory);
+
+      const actualDrawTs = getDrawFullTimestamp(sample[t].date, drawName);
+      const stepContext: AlgorithmContext = {
+        features: {
+          freqMap: subFreq,
+          gapsMap: subGaps,
+          markovMap: markovTrans,
+          affinityMap,
+          momentumMap: momScores,
+          machineTransferMap: machineScores,
+          shadowProbabilityMap: shadowScores,
+          networkCorrelationMap: networkScores,
+        },
+        advancedMetrics: {
+          spectral: spectralEnergies,
+          spatial: lastWinners,
+          proximityDiagnostic: {},
+          volatility: {},
+          digitalRoot: {},
+          harmonicTension: {},
+          drift: {},
+        } as any,
+        history: subHistory,
+        statisticalBounds: bounds,
+        deterministicSeed: (t * 2654435761 + subT) >>> 0,
+        drawName,
+        causalCutoffTs: actualDrawTs > 0 ? actualDrawTs : undefined,
+        pluginCache: {},
+      };
+
+      const evaluatedKeys = new Set<AlgoKey>();
+
+      for (const plugin of algorithmRegistry) {
+        if (!validKeys.includes(plugin.key)) continue;
+        evaluatedKeys.add(plugin.key);
+
+        try {
+          if (typeof plugin.precompute === 'function') {
+            plugin.precompute(stepContext);
+          }
+          for (let n = 1; n <= 90; n++) {
+            const evalRes = plugin.evaluate(n, stepContext);
+            pluginScores[n] = (typeof evalRes?.score === 'number' && Number.isFinite(evalRes.score))
+              ? evalRes.score
+              : 0;
+          }
+          for (let idx = 0; idx < 90; idx++) {
+            topScratch[idx] = idx + 1;
+          }
+          topScratch.sort((a, b) => pluginScores[b] - pluginScores[a]);
+          let topHits = 0;
+          for (let idx = 0; idx < 10; idx++) {
+            if (winnersSet.has(topScratch[idx])) topHits++;
+          }
+          hits[plugin.key] += topHits * tWeight;
+          trials[plugin.key] += 10 * tWeight;
+
+          const { auc, varAuc } = computeMannWhitneyStepStats(pluginScores, winnersSet, mwScratch);
+          const wDiff = tWeight * (auc - 0.5);
+          aucWeightedDiffSum[plugin.key] += wDiff;
+          aucWeightSum[plugin.key] += tWeight;
+          aucVarSum[plugin.key] += tWeight * tWeight * varAuc;
+          stepAucDiffs[plugin.key].push(wDiff);
+        } catch {
+          trials[plugin.key] += 10 * tWeight;
+          stepAucDiffs[plugin.key].push(0);
+        }
+      }
+
+      validKeys.forEach(k => {
+        if (!evaluatedKeys.has(k)) {
+          trials[k] += 10 * tWeight;
+          stepAucDiffs[k].push(0);
+        }
+      });
     }
-
-    validKeys.forEach(k => {
-      if (!evaluatedKeys.has(k)) {
-        trials[k] += 10 * tWeight;
-        stepAucDiffs[k].push(0);
-      }
-    });
+  } finally {
+    release();
   }
 
   // Taille d'échantillon effective de Kish pour séries pondérées exponentiellement
@@ -768,9 +948,10 @@ export const evaluateAlgoEmpiricalProof = (
     };
   });
 
-  if (algoEmpiricalProofCache.size >= 500) {
-    const keysToDelete = Array.from(algoEmpiricalProofCache.keys()).slice(0, 50);
-    keysToDelete.forEach(k => algoEmpiricalProofCache.delete(k));
+  while (algoEmpiricalProofCache.size >= ALGO_PROOF_CACHE_CAP) {
+    const oldestKey = algoEmpiricalProofCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    algoEmpiricalProofCache.delete(oldestKey);
   }
   algoEmpiricalProofCache.set(cacheKey, result);
 
