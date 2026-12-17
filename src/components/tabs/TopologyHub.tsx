@@ -61,9 +61,19 @@ export const TopologyHub: React.FC<TopologyHubProps> = ({ drawName }) => {
     if (sub === "spatial" || sub === "neural" || sub === "geometry" || sub === "network") {
       setPillar("geometry_networks");
       setGeomSubView(sub === "neural" ? "neural" : "spatial");
-    } else if (sub === "synergy" || sub === "decision" || sub === "tree" || sub === "affinities") {
+    } else if (
+      sub === "synergy" ||
+      sub === "decision" ||
+      sub === "decision_forest" ||
+      sub === "tree" ||
+      sub === "affinities"
+    ) {
       setPillar("synergy_decisions");
-      setSynergySubView(sub === "decision" || sub === "tree" ? "decision" : "synergy");
+      setSynergySubView(
+        sub === "decision" || sub === "decision_forest" || sub === "tree"
+          ? "decision"
+          : "synergy",
+      );
     } else if (sub === "combinations" || sub === "python" || sub === "kernel") {
       setPillar("combinations_kernel");
       setCombSubView(sub === "python" ? "python" : "combinations");
