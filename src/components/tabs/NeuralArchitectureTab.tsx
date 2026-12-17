@@ -18,6 +18,7 @@ import { refinalizePredictionSelection } from "../../services/prediction/predict
 import { PREDICTION_SOURCE_LABELS } from "../../services/prediction/engineConfig";
 import { AlgoKey } from "../../shared/prediction.types";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
+import { normalizeDrawName } from "../../constants";
 import type { Prediction } from "../../types";
 import { useToast } from "../ui/Toast";
 import { motion, AnimatePresence } from "framer-motion";
@@ -58,6 +59,7 @@ export const NeuralArchitectureTab: React.FC = () => {
   const spectral = useNexusStore((state) => state.spectral);
   const history = useNexusStore((state) => state.history);
   const globalWeights = useNexusStore((state) => state.globalWeights);
+  const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
   const engineConfig = useUnifiedEngineConfig();
   const { showToast } = useToast();
 
@@ -257,10 +259,18 @@ export const NeuralArchitectureTab: React.FC = () => {
       };
     }
 
+    const activeStoreDraw = useNexusStore.getState().drawName;
+    if (!activeStoreDraw || normalizeDrawName(activeStoreDraw) === normalizeDrawName(drawName)) {
+      setActivePrediction(finalPrediction, {
+        sourceModule: "neural",
+        sourceLabel,
+      });
+    }
+
     await savePredictionToHistory(drawName, finalPrediction, undefined, undefined, scopedHistory);
 
     audioEngine.play("success");
-    showToast("Chemin sauvegardé et autopsié.", "success");
+    showToast("Chemin sauvegardé et activé.", "success");
   };
 
   // Normalisation pour l'affichage visuel (Opacité/Taille)

@@ -396,9 +396,16 @@ export function useInertiaCybernetics(drawName: string) {
   const handleExportToCoveringDesigns = useCallback(() => {
     if (!optimizedVector) return;
     audioEngine.play("click");
+    useNexusStore.getState().setPendingCombinationPool({
+      drawName,
+      primary: [...optimizedVector.primary],
+      secondary: [...optimizedVector.secondary],
+      sourceLabel: `Vecteur d'Inertie (Stabilité ${optimizedVector.globalStability}%)`,
+      timestamp: Date.now(),
+    });
     navigateToModule("Combinations");
-    showToast("Vecteur d'inertie projeté vers le Générateur Combinatoire.", "info");
-  }, [optimizedVector, navigateToModule, showToast]);
+    showToast("Vecteur d'inertie transféré vers le Réducteur Simplex.", "info");
+  }, [optimizedVector, drawName, navigateToModule, showToast]);
 
   const buildInertiaOosScenario = useCallback(() => {
     if (!oosComparison) return null;

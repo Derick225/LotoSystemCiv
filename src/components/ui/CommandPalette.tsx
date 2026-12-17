@@ -15,6 +15,7 @@ import { useNexusStore } from "../../store/useNexusStore";
 import { useToast } from "./Toast";
 import { audioEngine } from "../../utils/audioEngine";
 import { ALL_DRAWS } from "../../constants";
+import { getNextScheduledDraw } from "../../services/lotteryService";
 
 interface CommandPaletteProps {
   isOpen: boolean;
@@ -87,9 +88,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: <Dna size={16} />,
       group: "Navigation",
       action: () => {
+        const targetDraw =
+          currentDrawName ||
+          getNextScheduledDraw()?.name ||
+          ALL_DRAWS[0]?.name ||
+          "National";
         window.dispatchEvent(
           new CustomEvent("CROSS_MODULE_NAVIGATE", {
-            detail: { view: "home", mainTab: "Forensic", subTab: "history_dna" },
+            detail: {
+              view: "home",
+              drawName: targetDraw,
+              mainTab: "Forensic",
+              subTab: "history_dna",
+            },
           }),
         );
       },
@@ -117,7 +128,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
       icon: <Terminal size={16} />,
       group: "Tirages",
       action: () => {
-        setDrawName(d.name);
+        window.dispatchEvent(
+          new CustomEvent("CROSS_MODULE_NAVIGATE", {
+            detail: { view: "home", drawName: d.name, mainTab: "Flux" },
+          }),
+        );
       },
     })),
   ];

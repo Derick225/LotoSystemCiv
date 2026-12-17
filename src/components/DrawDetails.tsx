@@ -167,6 +167,26 @@ export const DrawDetails: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
   const tabs =
     drawName === "ALL" ? allTabs.filter((t) => t.id === "Flux") : allTabs;
 
+  useEffect(() => {
+    if ((activeMainTab as string) === "admin") {
+      navigateToModule("Flux");
+    }
+  }, [activeMainTab, navigateToModule]);
+
+  const validDrawTabs: MainTab[] = [
+    "Flux",
+    "Signaux",
+    "Topologie",
+    "Oracle",
+    "Simulation",
+    "Forensic",
+    "Genomique",
+    "DnaHistory",
+  ];
+  const resolvedMainTab: MainTab = validDrawTabs.includes(activeMainTab)
+    ? activeMainTab
+    : "Flux";
+
   return (
     <div className="space-y-6 md:space-y-8 animate-fade-in pb-20 w-full overflow-x-hidden font-sans">
       {/* Header Contextuel HPC */}
@@ -384,31 +404,31 @@ export const DrawDetails: React.FC<{ onBack?: () => void }> = ({ onBack }) => {
         id="module-container"
         className="min-h-[600px] relative w-full overflow-x-hidden pt-4 scroll-mt-[180px] md:scroll-mt-[200px]"
       >
-        <LocalErrorBoundary key={activeMainTab}>
+        <LocalErrorBoundary key={resolvedMainTab}>
           <Suspense
             fallback={
               <div className="flex flex-col items-center justify-center py-32 gap-6 animate-pulse bg-slate-900/20 rounded-3xl border border-dashed border-slate-800">
                 <RefreshCw className="animate-spin text-indigo-500" size={32} />
                 <p className="text-[10px] font-black uppercase tracking-[0.4em] text-slate-500">
-                  Initialisation du module {activeMainTab}...
+                  Initialisation du module {resolvedMainTab}...
                 </p>
               </div>
             }
           >
-            {activeMainTab === "Flux" && <FluxHub history={history} />}
-            {activeMainTab === "Signaux" && <SignalHub />}
-            {activeMainTab === "Topologie" && (
+            {resolvedMainTab === "Flux" && <FluxHub history={history} />}
+            {resolvedMainTab === "Signaux" && <SignalHub />}
+            {resolvedMainTab === "Topologie" && (
               <TopologyHub drawName={drawName} />
             )}
-            {activeMainTab === "Oracle" && <OracleHub drawName={drawName} />}
-            {activeMainTab === "Simulation" && (
+            {resolvedMainTab === "Oracle" && <OracleHub drawName={drawName} />}
+            {resolvedMainTab === "Simulation" && (
               <SimulationTab drawName={drawName} />
             )}
-            {(activeMainTab === "Forensic" || activeMainTab === "Genomique" || activeMainTab === "DnaHistory") && (
+            {(resolvedMainTab === "Forensic" || resolvedMainTab === "Genomique" || resolvedMainTab === "DnaHistory") && (
               <ForensicHub
                 drawName={drawName}
-                initialTab={activeMainTab === "Genomique" || activeMainTab === "DnaHistory" ? "dna_drift" : undefined}
-                initialSubView={activeMainTab === "DnaHistory" ? "history_dna" : undefined}
+                initialTab={resolvedMainTab === "Genomique" || resolvedMainTab === "DnaHistory" ? "dna_drift" : undefined}
+                initialSubView={resolvedMainTab === "DnaHistory" ? "history_dna" : undefined}
               />
             )}
           </Suspense>
