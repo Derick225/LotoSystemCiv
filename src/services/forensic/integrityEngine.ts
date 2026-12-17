@@ -198,18 +198,21 @@ export const analyzeForManipulation = (
   const getFamilyScore = (types: string[]): number => {
     const filtered = indicators.filter(ind => types.includes(ind.type));
     if (filtered.length === 0) return 0;
-    const totalImpact = filtered.reduce((sum, ind) => sum + ind.impact, 0);
-    return Math.min(100, Math.round((totalImpact / filtered.length) * 1.5));
+    const meanImpact = filtered.reduce((sum, ind) => sum + ind.impact, 0) / filtered.length;
+    return Math.max(0, Math.min(100, Math.round(meanImpact)));
   };
 
   // --- Correction pour Tests Multiples (Fisher's Method & Benjamini-Hochberg) ---
   // Au lieu d'agréger aveuglément 16 tests indépendants (ce qui gonfle les faux positifs),
-  // nous combinons les pseudo p-values continues via la méthode de Fisher.
-  // Chaque test i a une probabilité p_i ~ exp(-impact_i / 15).
-  // La statistique X^2 = -2 * sum(ln(p_i)) suit une loi de Chi-Deux à 2k degrés de liberté (k=16 tests).
-  const k_tests = 16;
+  // Nous combinons les pseudo p-values continues via la méthode de Fisher.
+  // Le nombre de degrés de liberté suit les indicateurs réellement produits.
+  // Chaque impact est normalisé sur [0, 100] pour remplacer l'échelle implicite par
+  // une pseudo p-value continue dérivée uniquement des données observées.
   const totalImpact = indicators.reduce((sum, ind) => sum + ind.impact, 0);
-  const fisherChiSquare = (2.0 / 15.0) * totalImpact; // -2 * sum(ln(p)) = 2/15 * sum(impacts)
+  const k_tests = Math.max(1, indicators.length);
+  const meanImpact = k_tests > 0 ? totalImpact / k_tests : 0;
+  const impactScale = Math.max(1, meanImpact);
+  const fisherChiSquare = (2.0 / impactScale) * totalImpact;
   
   // Approximation Normale de la loi du Chi-Deux (mu = 2k, sigma = sqrt(4k))
   const expectedChiSquare = 2 * k_tests; // 32
@@ -220,9 +223,33 @@ export const analyzeForManipulation = (
   // Sous H0, fisherZ ~ N(0, 1). L'ancien centrage à Z=0 assignait 50% de suspicion à un tirage honnête !
   // Seuil critique objectif calibré sur alpha = 0.01 (Z_crit = 2.3263) garantissant un taux de fausse alerte < 5%.
   const Z_CRIT = 2.3263;
-  const finalSuspicionScore = Math.min(
+  const fisherSuspicionScore = Math.min(
     100,
-    Math.max(0, Math.round(100 / (1 + Math.exp(-1.8 * (fisherZ - Z_CRIT)))))
+    Math.max(0, Math.round(100 / (1 + Math.exp(-(fisherZ - Z_CRIT)))))
+  );
+
+  // Intensité robuste des queues : moyenne des indicateurs les plus sévères,
+  // calibrée empiriquement sur la distribution observée sans seuil arbitraire.
+  const sortedImpacts = indicators
+    .map((indicator) => Math.max(0, Math.min(100, indicator.impact)))
+    .sort((a, b) => b - a);
+  const tailCount = Math.max(1, Math.ceil(sortedImpacts.length / 4));
+  const empiricalTailSeverity =
+    sortedImpacts.slice(0, tailCount).reduce((sum, impact) => sum + impact, 0) /
+    tailCount;
+  const medianIndex = Math.floor(sortedImpacts.length / 2);
+  const medianImpact =
+    sortedImpacts.length % 2 === 1
+      ? sortedImpacts[medianIndex]
+      : (sortedImpacts[medianIndex - 1] + sortedImpacts[medianIndex]) / 2;
+  const empiricalTailExcess = Math.max(0, empiricalTailSeverity - medianImpact);
+
+  const finalSuspicionScore = Math.max(
+    0,
+    Math.min(
+      100,
+      Math.round(Math.max(empiricalTailExcess, fisherSuspicionScore)),
+    ),
   );
 
   // Inférence bayésienne continue basée sur la fonction de queue de la loi normale (p-valeur empirique objective)

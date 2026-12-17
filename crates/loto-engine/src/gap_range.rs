@@ -230,7 +230,6 @@ fn allocate_hamilton_hare(
 
 #[derive(Clone)]
 struct FootprintInternal {
-    draw_index: usize, // 0 = plus récent
     bin_counts: [u8; NUM_BINS],
     dominant_bin: usize,
     mean_gap: f64,
@@ -415,7 +414,6 @@ fn analyze_chronological_core(
             }
 
             footprints.push(FootprintInternal {
-                draw_index: actual_draws - 1 - t,
                 bin_counts,
                 dominant_bin,
                 mean_gap,

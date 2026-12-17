@@ -262,16 +262,6 @@ pub fn plackett_luce_temperature(sigma_scores: f64, normalized_entropy: f64) -> 
 mod tests {
     use super::*;
 
-    fn make_winners(seed: u64) -> [u8; NUMBERS_PER_DRAW] {
-        let base = (seed % 80) as u8 + 1;
-        let mut w = [0u8; NUMBERS_PER_DRAW];
-        for i in 0..NUMBERS_PER_DRAW {
-            w[i] = base + (i as u8) * 3;
-        }
-        w.sort_unstable();
-        w
-    }
-
     #[test]
     fn combinatorial_expectations_are_exact() {
         assert!((expected_consecutive_pairs() - 20.0 / 90.0).abs() < 1e-12);

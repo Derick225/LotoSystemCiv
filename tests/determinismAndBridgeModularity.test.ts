@@ -32,6 +32,48 @@ vi.mock('../src/services/prediction/ticketAnalysisService', () => ({
 }));
 
 describe('Durcissement déterminisme & modularisation bridges WASM', () => {
+  it('buildUnifiedForensicScenario génère un identifiant stable indépendant de l’heure', async () => {
+    const { buildUnifiedForensicScenario } = await import('../src/services/forensic/forensicProofStandard');
+
+    const params = {
+      scenarioType: 'CLOSED_LOOP_AUTOPSY' as const,
+      drawName: 'NATIONAL',
+      appliedWeights: {
+        [AlgoKey.FREQUENCY]: 0.5,
+        [AlgoKey.GAPS]: 0.5,
+      } as unknown as AlgoWeights,
+      mathMetadata: {
+        shannonEntropy: 0.9,
+        hurstExponent: 0.5,
+        shapDecomposition: {},
+        hawkesIntensity: 0.1,
+        weylDiscrepancy: 0.3,
+        chaosDimension: 1.2,
+        brierScore: 0.2,
+        topologicalLoss: 1.1,
+      },
+      summary: {
+        hitRate: 40,
+        accuracyScore: 70,
+        sampleCount: 20,
+        regime: 'stable',
+        causalAuditTrail: ['historique pré-tirage'],
+      },
+      payload: { winners: [1, 2, 3, 4, 5] },
+    };
+
+    const nowSpy = vi.spyOn(Date, 'now')
+      .mockReturnValueOnce(1711111111111)
+      .mockReturnValueOnce(1922222222222);
+
+    const first = buildUnifiedForensicScenario(params);
+    const second = buildUnifiedForensicScenario(params);
+    nowSpy.mockRestore();
+
+    expect(first.id).toBe(second.id);
+    expect(first.id).toMatch(/^SCENARIO_CLOSED_LOOP_AUTOPSY_NATIONAL_/);
+  });
+
   it('buildDeterministicMetaSeed & optimizeMetaWeightsDeterministic restent invariants sans date', () => {
     const datelessHistory: DrawResult[] = Array.from({ length: 30 }, (_, idx) => ({
       id: `d_${idx}`,

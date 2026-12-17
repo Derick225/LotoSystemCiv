@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useCallback, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, Suspense } from 'react';
 import { NexusProvider } from './components/NexusProvider';
 import { useNexusStore } from './store/useNexusStore';
 import { useAuth } from './hooks/useAuth';
@@ -80,7 +80,7 @@ const AppContent: React.FC = () => {
   const [isResettingPassword, setIsResettingPassword] = useState(false);
 
   // Initialisation et pré-chauffage automatique du Neural Engine dès la fin de la BootSequence
-  const warmupState = useNeuralWarmup(isBooted);
+  useNeuralWarmup(isBooted);
 
   useEffect(() => {
     initializeStore();

@@ -34,6 +34,7 @@ import { parseDateSafely } from "../../utils/dateUtils";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
 import { getDeterministicUUID } from "../../utils/mathUtils";
 import { runCounterfactualSimulation } from "./counterfactualEngine";
+import { logger } from "../../utils/logger";
 
 export interface ForensicAnalysisOptions {
   frozenWeights?: Record<string, number>;
@@ -182,7 +183,7 @@ export const performForensicAnalysis = async (
         }
       }
     } catch (e) {
-      console.warn("Failed to retrieve prediction/snapshot for forensic loop check", e);
+      logger.warn({ error: e, predictionId }, "Failed to retrieve prediction/snapshot for forensic loop check");
     }
   }
 
@@ -897,7 +898,7 @@ export const performForensicAnalysis = async (
         proposedAdjustments.push(adj);
       });
     } catch (err) {
-      console.warn("[DNA Calibration Injection Error]:", err);
+      logger.warn({ error: err, drawName }, "[DNA Calibration Injection Error]");
     }
   }
 

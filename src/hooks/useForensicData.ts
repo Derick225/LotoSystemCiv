@@ -18,6 +18,7 @@ import { syncForensicReports, deleteForensicReportCloud, deleteMultipleForensicR
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { reconcileDnaLogsWithDrawResult } from '../services/prediction/dnaAuditLogService';
 import { parseDateSafely } from '../utils/dateUtils';
+import { logger } from '../utils/logger';
 
 const normalizeDrawStr = (s?: string): string => {
     return (s || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/^(loto|ghana)\s+/i, "");
@@ -70,7 +71,7 @@ export const useForensicData = (drawName: string) => {
                         }
                     }
                 } catch (e) {
-                    console.error("Failed to fetch cloud forensic reports", e);
+                    logger.error({ error: e, drawName }, "Failed to fetch cloud forensic reports");
                 }
             }
 
@@ -128,7 +129,7 @@ export const useForensicData = (drawName: string) => {
                             await reconcileDnaLogsWithDrawResult(drawName, actual, cleanHistory);
                             return rep;
                         }).catch((e) => {
-                            console.error("Failed to perform forensic analysis for", pred.id, e);
+                            logger.error({ error: e, predictionId: pred.id, drawName }, "Failed to perform forensic analysis");
                             return null;
                         })
                     );
@@ -187,7 +188,7 @@ export const useForensicData = (drawName: string) => {
             setPendingPredictions(pending);
             setPlatinumAudits(audits);
         } catch (error) {
-            console.error("Erreur chargement forensic", error);
+            logger.error({ error, drawName }, "Erreur chargement forensic");
             showToast("Erreur lors du chargement des données Forensic", "error");
         } finally {
             setLoading(false);
@@ -237,7 +238,7 @@ export const useForensicData = (drawName: string) => {
                 await deleteForensicReportCloud(id);
             }
         } catch (e) {
-            console.error("Erreur suppression rapport:", e);
+            logger.error({ error: e, reportId: id, drawName }, "Erreur suppression rapport");
             showToast("Erreur lors de la suppression du rapport", "error");
             refreshData();
         }
@@ -254,7 +255,7 @@ export const useForensicData = (drawName: string) => {
                 await deleteMultipleForensicReportsCloud(items.map(i => i.id));
             }
         } catch (e) {
-            console.error("Erreur suppression multiple rapports:", e);
+            logger.error({ error: e, drawName }, "Erreur suppression multiple rapports");
             showToast("Erreur lors de la suppression multiple", "error");
             refreshData();
         }

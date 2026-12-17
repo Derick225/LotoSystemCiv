@@ -31,6 +31,7 @@ import {
 import {
   calibrateAndShrinkBeforeSelection,
   evaluatePredictionStability,
+  blendRankingScoresWithCalibratedProbability,
 } from "../src/services/prediction/predictionFinalize";
 import {
   buildPredictionRequestContext,
@@ -46,6 +47,31 @@ import { EnhancedMetrics } from "../src/services/prediction/metrics.types";
 import { DrawResult } from "../src/types";
 
 describe("Stacking Dense des 18 Canaux & Simplexe Bayésien (AGENTS.md)", () => {
+  it("fusionne le ranking brut avec les marginals calibrés selon la preuve empirique", () => {
+    const scored = [
+      { num: 7, score: 80, breakdown: {} as any },
+      { num: 14, score: 70, breakdown: {} as any },
+      { num: 21, score: 60, breakdown: {} as any },
+      { num: 28, score: 50, breakdown: {} as any },
+    ];
+    const probabilities = new Array<number>(90).fill(5 / 90);
+    probabilities[6] = 0.2;
+    probabilities[13] = 0.1;
+
+    const neutral = blendRankingScoresWithCalibratedProbability(scored, probabilities, 0);
+    expect(neutral.map((item) => item.score)).toEqual([80, 70, 60, 50]);
+
+    const calibrated = blendRankingScoresWithCalibratedProbability(scored, probabilities, 1);
+    expect(calibrated[0].num).toBe(7);
+    expect(calibrated[0].score).not.toBe(80);
+    expect(calibrated.every((item) => Number.isFinite(item.score))).toBe(true);
+
+    const repeated = blendRankingScoresWithCalibratedProbability(scored, probabilities, 1);
+    expect(repeated.map((item) => [item.num, item.score])).toEqual(
+      calibrated.map((item) => [item.num, item.score])
+    );
+  });
+
   it("garantit la convergence stricte sur le simplexe (Sum w_k = 1.0 et w_k >= 0)", () => {
     const numChannels = 18;
     const numSamples = 20;

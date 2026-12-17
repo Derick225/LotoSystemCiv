@@ -244,7 +244,7 @@ mod tests {
         let num_samples = 12;
         let mut oof = Vec::new();
         let mut targets = Vec::new();
-        for s in 0..num_samples {
+        for _s in 0..num_samples {
             let mut ch0 = vec![0.0f64; TOTAL_NUMBERS + 1];
             let mut ch1 = vec![0.0f64; TOTAL_NUMBERS + 1];
             let mut tgt = vec![0.0f64; TOTAL_NUMBERS + 1];

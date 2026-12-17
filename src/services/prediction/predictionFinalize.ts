@@ -213,6 +213,61 @@ export interface PreSelectionCalibrationResult {
   calibratedScores: ScoredNumber[];
 }
 
+export const blendRankingScoresWithCalibratedProbability = (
+  scoredNumbers: ReadonlyArray<ScoredNumber>,
+  probabilityVector: ReadonlyArray<number>,
+  empiricalShrinkage: number
+): ScoredNumber[] => {
+  const lambda = Number.isFinite(empiricalShrinkage)
+    ? Math.max(0, Math.min(1, empiricalShrinkage))
+    : 0;
+  if (lambda <= 0 || scoredNumbers.length === 0) {
+    return scoredNumbers.map((score) => ({ ...score }));
+  }
+
+  const probabilities = scoredNumbers
+    .map((item) => Number(probabilityVector[item.num - 1]))
+    .filter((value) => Number.isFinite(value) && value >= 0)
+    .sort((a, b) => a - b);
+  if (probabilities.length === 0) {
+    return scoredNumbers.map((score) => ({ ...score }));
+  }
+
+  const median = probabilities.length % 2 === 1
+    ? probabilities[Math.floor(probabilities.length / 2)]
+    : (
+        probabilities[probabilities.length / 2 - 1] +
+        probabilities[probabilities.length / 2]
+      ) / 2;
+  const deviations = probabilities
+    .map((value) => Math.abs(value - median))
+    .sort((a, b) => a - b);
+  const mad = deviations.length % 2 === 1
+    ? deviations[Math.floor(deviations.length / 2)]
+    : (
+        deviations[deviations.length / 2 - 1] +
+        deviations[deviations.length / 2]
+      ) / 2;
+  const scale = Math.max(Number.EPSILON, mad * 1.4826);
+
+  const blended = scoredNumbers.map((item) => {
+    const probability = Number(probabilityVector[item.num - 1]);
+    if (!Number.isFinite(probability) || probability < 0) {
+      return { ...item };
+    }
+    const zProbability = (probability - median) / scale;
+    const probabilityScore = 100 / (1 + Math.exp(-zProbability));
+    return {
+      ...item,
+      score: (1 - lambda) * item.score + lambda * probabilityScore,
+    };
+  });
+
+  return blended.sort((a, b) =>
+    b.score !== a.score ? b.score - a.score : a.num - b.num
+  );
+};
+
 const projectSimplexMarginals = (masses: ReadonlyArray<number>, targetMass: number): number[] => {
   const count = masses.length;
   const target = Math.max(0, Math.min(count, targetMass));
