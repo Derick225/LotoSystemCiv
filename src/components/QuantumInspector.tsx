@@ -41,24 +41,12 @@ export const QuantumInspector: React.FC = () => {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (inspectingNumber === null) return;
-    if (history.length === 0) {
-      setMetrics(null);
-      setLoading(false);
-      return;
+    if (inspectingNumber !== null && history.length > 0) {
+      setLoading(true);
+      getNumberDetailedMetrics(inspectingNumber, history, spectral, fractal)
+        .then(setMetrics)
+        .finally(() => setLoading(false));
     }
-    let active = true;
-    setLoading(true);
-    getNumberDetailedMetrics(inspectingNumber, history, spectral, fractal)
-      .then((res) => {
-        if (active) setMetrics(res);
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
   }, [inspectingNumber, history, spectral, fractal]);
 
   const chartData = useMemo(() => {
@@ -147,7 +135,8 @@ export const QuantumInspector: React.FC = () => {
                 Décodage ADN...
               </span>
             </div>
-          ) : metrics ? (
+          ) : (
+            metrics && (
               <>
                 {/* KPI HUD */}
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
@@ -323,13 +312,7 @@ export const QuantumInspector: React.FC = () => {
                   </div>
                 </div>
               </>
-          ) : (
-            <div className="h-64 flex flex-col items-center justify-center gap-3 text-center px-4">
-              <Zap className="text-slate-600" size={28} />
-              <p className="text-xs font-black text-slate-400 uppercase tracking-widest">
-                Historique du tirage requis pour décoder ce vecteur
-              </p>
-            </div>
+            )
           )}
         </div>
 

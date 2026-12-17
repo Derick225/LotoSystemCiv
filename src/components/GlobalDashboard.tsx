@@ -1,3 +1,4 @@
+import { FALLBACK_CALIBRATION } from "../shared/prediction.types";
 import { logger } from "../utils/logger";
 import React, {
   useEffect,
@@ -18,17 +19,22 @@ import {
   toFrenchDate,
   type SkippedDrawSlot,
 } from "../services/drawScheduleExceptionService";
+import { analyzeIntraDraw } from "../services/intraDrawService";
 import { useNexusStore } from "../store/useNexusStore";
 import { useDailySummary, lotteryKeys } from "../hooks/useLottery";
 import { useQueryClient } from "@tanstack/react-query";
-import { ALL_DRAWS, DRAW_SCHEDULE, SLOT_CONFIG } from "../constants";
+import { DRAW_SCHEDULE } from "../constants";
 import type { Draw, DrawResult } from "../types";
+import { NumberBall } from "./NumberBall";
+import { InfoTooltip } from "./ui/InfoTooltip";
+import { TicketXRay } from "./TicketXRay";
 import {
   Flame,
   Calendar,
   Clock,
   Activity,
   RefreshCw,
+  Binary,
   Signal,
   Microscope,
   ArrowUpRight,
@@ -53,6 +59,7 @@ import { useToast } from "./ui/Toast";
 import { safeSetItem } from "../utils/safeStorage";
 import { motion, AnimatePresence } from "framer-motion";
 import { audioEngine } from "../utils/audioEngine";
+import { SLOT_CONFIG } from "../constants";
 
 type SummaryItem = DailySummaryItem;
 
@@ -134,7 +141,7 @@ const MetaLearningIndicator = React.memo(() => {
             const targetDraw =
               getNextScheduledDraw()?.name ||
               useNexusStore.getState().drawName ||
-              ALL_DRAWS[0]?.name ||
+              DRAW_SCHEDULE[0]?.name ||
               "National";
             window.dispatchEvent(
               new CustomEvent("CROSS_MODULE_NAVIGATE", {
@@ -292,6 +299,166 @@ const MetaLearningIndicator = React.memo(() => {
     </div>
   );
 });
+
+const LatestResultHero = React.memo(
+  ({ result, onAnalyze }: { result: DrawResult; onAnalyze: () => void }) => {
+    const storeCalibration = useNexusStore(
+      (state) => state.empiricalCalibration,
+    );
+    const calibration = storeCalibration || FALLBACK_CALIBRATION;
+    const metrics = useMemo(
+      () => analyzeIntraDraw(result, calibration),
+      [result, calibration],
+    );
+    const [showXRay, setShowXRay] = useState(false);
+
+    return (
+      <div className="relative overflow-hidden rounded-3xl md:rounded-[3rem] p-5 md:p-14 text-white group border border-slate-800 mb-8 md:mb-12 transition-colors duration-300 bg-slate-950 mx-auto w-full">
+        <div className="relative z-10">
+          <div className="flex flex-col lg:flex-row gap-6 md:gap-12 items-center justify-between">
+            <div className="flex-1 space-y-4 md:space-y-8 text-center lg:text-left w-full">
+              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2 md:gap-4">
+                <motion.div
+                  initial={{ opacity: 0, x: -20 }}
+                  animate={{ opacity: 1, x: 0 }}
+                  className="inline-flex items-center gap-2 px-3 md:px-5 py-1.5 md:py-2 bg-indigo-500/10 rounded-full border border-indigo-500/30 text-[7px] md:text-[10px] font-black uppercase tracking-[0.2em] md:tracking-[0.3em] text-indigo-300"
+                >
+                  <Signal size={10} className="text-indigo-400" />{" "}
+                  Signal Entrant · {result.drawName}
+                </motion.div>
+                <div className="inline-flex items-center gap-2 px-3 md:px-5 py-1.5 md:py-2 bg-emerald-500/10 rounded-full border border-emerald-500/30 text-[7px] md:text-[10px] font-black uppercase tracking-[0.2em] md:tracking-[0.3em] text-emerald-400">
+                  <ShieldCheck size={10} /> {result.date}
+                </div>
+              </div>
+
+              <h2 className="text-3xl md:text-8xl font-black tracking-tighter leading-none text-white drop-shadow-2xl uppercase break-words">
+                {result.drawName || "TERMINAL"}
+              </h2>
+
+              <div className="flex flex-wrap gap-2 md:gap-3 justify-center lg:justify-start">
+                <InfoTooltip
+                  title="Somme Sigma (Σ)"
+                  content={`Masse numérique totale du tirage. Moyenne empirique: ${calibration.meanSum.toFixed(1)}.`}
+                >
+                  <div className="px-3 md:px-6 py-2 md:py-4 bg-black/40 rounded-xl md:rounded-3xl border border-white/5 backdrop-blur-xl flex flex-col items-center min-w-[80px] md:min-w-[120px] hover:border-indigo-500/50 transition-colors shadow-inner">
+                    <span className="text-[7px] md:text-[9px] text-slate-500 font-black uppercase tracking-widest mb-1 md:mb-1.5">
+                      Somme Σ
+                    </span>
+                    <span
+                      className={`text-base md:text-2xl font-mono font-black ${Math.abs(metrics.sum - calibration.meanSum) > calibration.stdSum ? "text-rose-400" : "text-emerald-400"}`}
+                    >
+                      {metrics.sum}
+                    </span>
+                  </div>
+                </InfoTooltip>
+
+                <InfoTooltip
+                  title="Complexité Arithmétique"
+                  content="Score d'imprévisibilité structurelle (0-10)."
+                >
+                  <div className="px-3 md:px-6 py-2 md:py-4 bg-black/40 rounded-xl md:rounded-3xl border border-white/5 backdrop-blur-xl flex flex-col items-center min-w-[80px] md:min-w-[120px] hover:border-indigo-500/50 transition-colors shadow-inner">
+                    <span className="text-[7px] md:text-[9px] text-slate-500 font-black uppercase tracking-widest mb-1 md:mb-1.5">
+                      Complexité
+                    </span>
+                    <span className="text-base md:text-2xl font-mono font-black text-indigo-400">
+                      {metrics.acValue}/10
+                    </span>
+                  </div>
+                </InfoTooltip>
+
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    audioEngine.play("click");
+                    setShowXRay(!showXRay);
+                  }}
+                  className={`px-3 md:px-6 py-2 md:py-4 rounded-xl md:rounded-3xl border flex flex-col items-center min-w-[80px] md:min-w-[120px] transition-all transform active:scale-95 shadow-xl
+                                  ${
+                                    showXRay
+                                      ? "bg-indigo-600 border-indigo-400 shadow-indigo-500/30"
+                                      : "bg-white/5 border-white/10 hover:bg-white/10"
+                                  }`}
+                >
+                  <span className="text-[7px] md:text-[9px] font-black uppercase tracking-widest mb-1 md:mb-1.5 opacity-60">
+                    Diagnostic
+                  </span>
+                  <div className="flex items-center gap-1.5 md:gap-2">
+                    <Microscope size={12} />
+                    <span className="text-[9px] md:text-xs font-black uppercase tracking-widest">
+                      Rayon-X
+                    </span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div className="flex flex-col items-center gap-4 md:gap-10 bg-black/40 p-5 md:p-14 rounded-3xl md:rounded-[4.5rem] border border-white/10 backdrop-blur-3xl shadow-2xl relative overflow-hidden w-full lg:w-auto">
+              <div className="absolute inset-0 bg-indigo-600/5 opacity-30" />
+              <div className="flex gap-1.5 md:gap-5 relative z-10 justify-center flex-wrap">
+                {result.gagnants.map((n, i) => (
+                  <motion.div
+                    key={n}
+                    initial={{ scale: 0, opacity: 0 }}
+                    animate={{ scale: 1, opacity: 1 }}
+                    transition={{ delay: i * 0.1, type: "spring" }}
+                    className="transform hover:scale-110 transition-transform duration-500 cursor-pointer"
+                    onClick={() =>
+                      useNexusStore.getState().setInspectingNumber(n)
+                    }
+                  >
+                    <NumberBall
+                      number={n}
+                      size="sm"
+                      isAttractor={i === 0}
+                      confidence={92}
+                    />
+                  </motion.div>
+                ))}
+              </div>
+
+              <div className="flex items-center gap-3 md:gap-8 w-full px-1 md:px-4 relative z-10">
+                <div className="h-px flex-1 bg-white/10"></div>
+                <div className="flex items-center gap-2 md:gap-5">
+                  <span className="text-[7px] md:text-[10px] font-black uppercase text-slate-500 tracking-[0.1em] md:tracking-[0.2em] flex items-center gap-1.5 md:gap-2 whitespace-nowrap">
+                    <Binary size={10} /> Machine
+                  </span>
+                  <div className="flex gap-1.5 md:gap-3">
+                    {result.machine?.map((n) => (
+                      <span
+                        key={n}
+                        className="text-[10px] md:text-sm font-mono font-black text-slate-400 opacity-50 hover:opacity-100 transition-opacity"
+                      >
+                        {n}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+                <div className="h-px flex-1 bg-white/10"></div>
+              </div>
+            </div>
+          </div>
+
+          <AnimatePresence>
+            {showXRay && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: "auto", opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                className="mt-8 md:mt-12 overflow-hidden border-t border-white/10 pt-6 md:pt-8"
+              >
+                <TicketXRay
+                  numbers={result.gagnants}
+                  score={Math.round((metrics.acValue / 10) * 100)}
+                  showTitle={false}
+                />
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+      </div>
+    );
+  },
+);
 
 const NextDrawWidget = React.memo(
   ({
