@@ -643,7 +643,7 @@ export const IAPredictionTab: React.FC<{ drawName: string }> = ({
         drawName,
         cleanHistory,
         temporalDepth,
-        activeBaseWeights,
+        hpcWeights,
         undefined,
         undefined,
         skipTraining,
