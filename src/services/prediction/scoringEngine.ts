@@ -1,5 +1,9 @@
 import { AlgoWeights, ScoreBreakdown, AlgoKey } from "../../shared/prediction.types";
-import { calculateMicroDNAPerNumber, createMicroDnaContext } from "./microDnaService";
+import {
+  computeMicroDnaSpectralPowers,
+  createMicroDnaContext,
+  type PrecomputedMicroDnaContext,
+} from "./microDnaService";
 import { sigmoid } from "./deterministicCore";
 import { ExtractedFeatures } from "./featureExtractor";
 import { denoiseFeaturesKernelPCA_wrapper } from "../mathService";
@@ -446,38 +450,77 @@ const applyEpistaticSecondOrderModulation = (
   }
 };
 
-export const calculateScores = (
+export interface PrecomputedScoreStep {
+  drawName?: string;
+  history: DrawResult[];
+  hasMachine: boolean;
+  machineCoverage: number;
+  failedAlgos: Set<string>;
+  rawBreakdowns: Record<number, ScoreBreakdown>;
+  algoValues: Record<string, number[]>;
+  algoRobustStats: Record<string, { median: number; mad: number }>;
+  squashedByAlgo: Record<string, Float64Array>;
+  channelBreakdownStats: Record<string, { mean: number; std: number }>;
+  microDnaCtx: PrecomputedMicroDnaContext | null;
+  hurstExponent: number;
+  cyclicProfile: ReturnType<typeof calculateCyclicPhaseProfileMatrix>;
+  dynamicWeightModifiers?: Record<number, Partial<Record<string, number>>>;
+  proofMap?: Record<string, unknown>;
+  topologicalTension?: Record<number, number>;
+  epigenomeContext?: EpigenomeScoringContext | null;
+}
+
+export interface ScoreFromStepOptions {
+  skipLogLinearSimplex?: boolean;
+  skipShapNormalization?: boolean;
+  readonlyBreakdown?: boolean;
+}
+
+/**
+ * Pré-calcule l'ensemble des descripteurs indépendants des poids algorithmiques
+ * (évaluations des 24 plugins, médiane/MAD, activations logistiques, contexte Micro-ADN et profil cyclique)
+ * afin d'être réutilisé sans recalcul lors des itérations Micro-SGD ou recherches de poids.
+ */
+export const precomputeScoringStepData = (
   features: ExtractedFeatures,
-  weights: AlgoWeights,
   advancedMetrics: EnhancedMetrics,
   history: DrawResult[],
-  confidenceLevel: number = 0.90, // Paramètre mathématique au lieu de 0.05/0.95 en dur
-  drawName?: string
-): ScoredNumber[] => {
+  drawName?: string,
+  baseWeightsHint?: AlgoWeights
+): PrecomputedScoreStep => {
   const N = 90;
+  const resolvedDrawName = drawName || (history.length > 0 ? history[0].drawName : undefined);
+  const weightHint = baseWeightsHint || ({} as AlgoWeights);
   const context: AlgorithmContext = {
     features,
     advancedMetrics,
     history,
-    drawName: drawName || (history.length > 0 ? history[0].drawName : undefined),
-    weights: { ...weights },
-    algoWeights: { ...weights },
-    statisticalBounds: advancedMetrics.statisticalBounds || { median: 0, q1: 0, q3: 0, variance: 0, kurtosis: 0, skewness: 0, shannonEntropy: 0, hurstExponent: 0.5 },
+    drawName: resolvedDrawName,
+    weights: { ...weightHint },
+    algoWeights: { ...weightHint },
+    statisticalBounds: advancedMetrics.statisticalBounds || {
+      median: 0,
+      q1: 0,
+      q3: 0,
+      variance: 0,
+      kurtosis: 0,
+      skewness: 0,
+      shannonEntropy: 0,
+      hurstExponent: 0.5,
+    },
     deterministicSeed: deriveSeedFromHistory(history),
     maxFreq: Math.max(1, ...Array.from(features.freqMap || [])),
     maxMarkov: Math.max(0.001, ...Array.from(features.markovMap || [])),
     maxMachineTransfer: Math.max(0.001, ...Array.from(features.machineTransferMap || [])),
   } as AlgorithmContext;
 
-  // Filtrage strict : les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"
   const hasMachine = drawHasMachineNumbers(context.drawName, history);
   const activePlugins = getAlgorithmsForContext(context);
 
-  // PRÉCALCUL DE RENDEMENT PHÉNOMÉNAL POUR TOUS LES PLUGINS UNIFIÉS APPLICABLES (Séparation des responsabilités & Optimisation temporelle)
   context.pluginCache = {};
-  activePlugins.forEach(plugin => {
+  activePlugins.forEach((plugin) => {
     try {
-      if (typeof plugin.precompute === 'function') {
+      if (typeof plugin.precompute === "function") {
         plugin.precompute(context);
       }
     } catch (e) {
@@ -486,17 +529,141 @@ export const calculateScores = (
   });
 
   const failedAlgos = new Set<string>();
+  const machineCoverage = computeMachineCoverage(context.drawName, history);
+  const rawBreakdowns: Record<number, ScoreBreakdown> = {};
+  const algoValues: Record<string, number[]> = {};
+  Object.values(AlgoKey).forEach((k) => {
+    algoValues[k] = [];
+  });
+
+  for (let i = 1; i <= N; i++) {
+    const num = i;
+    rawBreakdowns[num] = {} as ScoreBreakdown;
+    if (!hasMachine) {
+      rawBreakdowns[num][AlgoKey.MACHINE_TRANSFER] = 0;
+    }
+    activePlugins.forEach((plugin) => {
+      try {
+        const res = plugin.evaluate(num, context);
+        const val = res.score;
+        if (typeof val !== "number" || isNaN(val) || !isFinite(val)) {
+          throw new Error(`Valeur non numérique: ${val}`);
+        }
+        rawBreakdowns[num][plugin.key] = val;
+        if (!failedAlgos.has(plugin.key)) algoValues[plugin.key].push(val);
+      } catch (_err) {
+        failedAlgos.add(plugin.key);
+        rawBreakdowns[num][plugin.key] = 0;
+      }
+    });
+  }
+
+  const algoRobustStats: Record<string, { median: number; mad: number }> = {};
+  const squashedByAlgo: Record<string, Float64Array> = {};
+  const channelBreakdownStats: Record<string, { mean: number; std: number }> = {};
+
+  Object.values(AlgoKey).forEach((k) => {
+    let sumC = 0;
+    for (let num = 1; num <= N; num++) {
+      sumC += Number(rawBreakdowns[num][k]) || 0;
+    }
+    const meanC = sumC / N;
+    let varC = 0;
+    for (let num = 1; num <= N; num++) {
+      const d = (Number(rawBreakdowns[num][k]) || 0) - meanC;
+      varC += d * d;
+    }
+    channelBreakdownStats[k] = { mean: meanC, std: Math.sqrt(varC / N) };
+
+    if (failedAlgos.has(k)) return;
+    const vals = algoValues[k];
+    if (!vals || vals.length === 0) return;
+    const median = getMedian(vals);
+    const mad = getMAD(vals, median);
+    algoRobustStats[k] = { median, mad };
+
+    const squashedVec = new Float64Array(N + 1);
+    for (let num = 1; num <= N; num++) {
+      const val = Number(rawBreakdowns[num][k]) || 0;
+      const robustZ = getModifiedZScore(val, median, mad);
+      squashedVec[num] = 1.0 / (1.0 + Math.exp(-LOGISTIC_APPROX_FACTOR * robustZ));
+    }
+    squashedByAlgo[k] = squashedVec;
+  });
+
+  const targetDrawName = history[0]?.drawName || "ALL";
+  const microDnaCtx = history.length > 0 ? createMicroDnaContext(targetDrawName, history) : null;
+
+  const rawHurst = context.statisticalBounds?.hurstExponent;
+  const hurstExponent = Number.isFinite(rawHurst)
+    ? Math.min(1, Math.max(0, rawHurst as number))
+    : 0.5;
+
+  const cyclicProfile = calculateCyclicPhaseProfileMatrix(
+    history,
+    advancedMetrics?.topologicalLyapunov as Record<number, number>,
+    advancedMetrics?.empiricalProofMap,
+    context.drawName
+  );
+
+  const proofSource =
+    ((context as Record<string, unknown>).proofMap as Record<string, unknown> | undefined) ||
+    ((context as Record<string, unknown>).proofMetrics as Record<string, unknown> | undefined);
+
+  return {
+    drawName: context.drawName,
+    history,
+    hasMachine,
+    machineCoverage,
+    failedAlgos,
+    rawBreakdowns,
+    algoValues,
+    algoRobustStats,
+    squashedByAlgo,
+    channelBreakdownStats,
+    microDnaCtx,
+    hurstExponent,
+    cyclicProfile,
+    dynamicWeightModifiers: advancedMetrics.dynamicWeightModifiers,
+    proofMap: proofSource,
+    topologicalTension: advancedMetrics.topologicalTension as Record<number, number> | undefined,
+    epigenomeContext: advancedMetrics.epigenomeContext,
+  };
+};
+
+/**
+ * Évalue les scores des 90 numéros pour un vecteur de poids donné à partir d'un état pré-calculé.
+ */
+export const scoreFromPrecomputedStep = (
+  step: PrecomputedScoreStep,
+  weights: AlgoWeights,
+  confidenceLevel: number = 0.90,
+  options?: ScoreFromStepOptions
+): ScoredNumber[] => {
+  const N = 90;
+  const {
+    drawName,
+    history,
+    hasMachine,
+    machineCoverage,
+    failedAlgos,
+    rawBreakdowns,
+    algoValues,
+    algoRobustStats,
+    squashedByAlgo,
+    microDnaCtx,
+    hurstExponent: H,
+    cyclicProfile,
+  } = step;
+
   const resolvedWeights = resolveWeightsWithExpertBiasDecay(
-    context.drawName,
+    drawName,
     weights,
     history.length,
     history
   );
   let effectiveWeights = { ...resolvedWeights };
 
-  // Exclusion absolue de MACHINE_TRANSFER si le tirage est sans machine,
-  // et modulation continue par le taux réel de couverture machine de l'historique.
-  const machineCoverage = computeMachineCoverage(context.drawName, history);
   if (!hasMachine || machineCoverage <= 0) {
     effectiveWeights[AlgoKey.MACHINE_TRANSFER] = 0;
     effectiveWeights = normalizeWeights(effectiveWeights);
@@ -506,35 +673,10 @@ export const calculateScores = (
     effectiveWeights = normalizeWeights(effectiveWeights);
   }
 
-  const rawBreakdowns: Record<number, ScoreBreakdown> = {};
-  const algoValues: Record<string, number[]> = {};
-  Object.values(AlgoKey).forEach(k => { algoValues[k] = []; });
-
-  // Étape 1 & 2 : Évaluation brute avec résilience
-  for (let i = 1; i <= N; i++) {
-    const num = i;
-    rawBreakdowns[num] = {} as ScoreBreakdown;
-    if (!hasMachine) {
-      rawBreakdowns[num][AlgoKey.MACHINE_TRANSFER] = 0;
-    }
-    activePlugins.forEach(plugin => {
-      try {
-        const res = plugin.evaluate(num, context);
-        const val = res.score;
-        if (typeof val !== 'number' || isNaN(val) || !isFinite(val)) throw new Error(`Valeur non numérique: ${val}`);
-        rawBreakdowns[num][plugin.key] = val;
-        if (!failedAlgos.has(plugin.key)) algoValues[plugin.key].push(val);
-      } catch (err) {
-        failedAlgos.add(plugin.key);
-        rawBreakdowns[num][plugin.key] = 0;
-      }
-    });
-  }
-
   if (failedAlgos.size > 0) {
     let sumFailedWeights = 0;
     let sumActiveWeights = 0;
-    Object.keys(effectiveWeights).forEach(k => {
+    Object.keys(effectiveWeights).forEach((k) => {
       const key = k as AlgoKey;
       if (failedAlgos.has(key)) {
         sumFailedWeights += Number(effectiveWeights[key]) || 0;
@@ -545,7 +687,7 @@ export const calculateScores = (
     });
 
     if (sumFailedWeights > 0 && sumActiveWeights > 0) {
-      Object.keys(effectiveWeights).forEach(k => {
+      Object.keys(effectiveWeights).forEach((k) => {
         const key = k as AlgoKey;
         if (!failedAlgos.has(key)) {
           const propShare = (Number(effectiveWeights[key]) || 0) / sumActiveWeights;
@@ -557,92 +699,76 @@ export const calculateScores = (
     }
   }
 
-  // Étape 3 : Calcul des statistiques robustes (Médiane & MAD) par algo sain
-  const algoRobustStats: Record<string, { median: number; mad: number }> = {};
-  Object.keys(algoValues).forEach(k => {
-    if (failedAlgos.has(k)) return;
-    const vals = algoValues[k];
-    if (!vals || vals.length === 0) return;
-    algoRobustStats[k] = { median: getMedian(vals), mad: getMAD(vals, getMedian(vals)) };
-  });
-
   // Étape 3.2 : Décorrélation anti-colinéarité entre algorithmes actifs
   effectiveWeights = computeOrthogonalUniquenessWeights(algoValues, effectiveWeights, failedAlgos);
 
-  // Étape 3.5 : Pré-calcul du Profilage Micro-ADN pour Modulation Comportementale Continue
-  const targetDrawName = history[0]?.drawName || "ALL";
-  const microDnaCache: Record<number, number> = {};
-  if (history.length > 0) {
-    const microDnaCtx = createMicroDnaContext(targetDrawName, history);
-    for (let i = 1; i <= N; i++) {
-        // Extraction du code comportemental du numéro pour l'injection via son spectralPower avec contexte pré-calculé
-        const microDna = calculateMicroDNAPerNumber(targetDrawName, i, history, effectiveWeights as Record<string, number>, microDnaCtx);
-        microDnaCache[i] = microDna.spectralPower;
-    }
-  }
+  // Étape 3.5 : Calcul vectorisé du profilage spectral Micro-ADN
+  const microDnaPowers = microDnaCtx
+    ? computeMicroDnaSpectralPowers(microDnaCtx, effectiveWeights as Record<string, number>)
+    : null;
 
-  // Constantes d'activation mathématique dérivées de la théorie
   const RESONANCE_BASE = 1.0;
-  
-  // L'amplitude de résonance est déduite de l'exposant de Hurst (mémoire longue).
-  // H absent → 0.5 (nul brownien, convention du moteur) ; une valeur MESURÉE est bornée à [0,1]
-  // au lieu d'être écrasée par la truthiness (H=0 mesuré devenait 0.5).
-  const rawHurst = context.statisticalBounds?.hurstExponent;
-  const H = Number.isFinite(rawHurst) ? Math.min(1, Math.max(0, rawHurst as number)) : 0.5;
   const RESONANCE_AMPLITUDE_MAX = Math.max(0, H);
 
-  // Matrice de profil cyclique (Attracteur Périodique vs Dispersion Stochastique)
-  const cyclicProfile = calculateCyclicPhaseProfileMatrix(
-    history,
-    context.advancedMetrics?.topologicalLyapunov as Record<number, number>,
-    context.advancedMetrics?.empiricalProofMap,
-    context.drawName
-  );
-
-  // Étape 4 : Z-Score Robuste, Sigmoïde Logistique & Résonance Micro-ADN
-  const masterScores: ScoredNumber[] = [];
+  const effectiveWeightKeys = Object.keys(effectiveWeights) as AlgoKey[];
+  const baseWeightArr = new Float64Array(effectiveWeightKeys.length);
+  const cyclicModifierArr = new Float64Array(effectiveWeightKeys.length);
+  const cyclicExpArr = new Float64Array(effectiveWeightKeys.length);
+  const credibilityArr = new Float64Array(effectiveWeightKeys.length);
+  const algoHealthyArr = new Uint8Array(effectiveWeightKeys.length);
   const nominalActivationsByKey: Record<string, Float64Array> = {};
-  Object.keys(effectiveWeights).forEach((k) => {
-    nominalActivationsByKey[k] = new Float64Array(N);
-  });
+
+  for (let a = 0; a < effectiveWeightKeys.length; a++) {
+    const key = effectiveWeightKeys[a];
+    baseWeightArr[a] = Number(effectiveWeights[key]) || 0;
+    const cMod = cyclicProfile.algoWeightModifiers[key] || 0.0;
+    cyclicModifierArr[a] = cMod;
+    cyclicExpArr[a] = Math.exp(cMod);
+    const proofMetric = step.proofMap?.[key];
+    credibilityArr[a] = proofMetric ? computeEmpiricalBayesProofCredibility(proofMetric as any) : 1.0;
+    algoHealthyArr[a] = !failedAlgos.has(key) && algoRobustStats[key] ? 1 : 0;
+    nominalActivationsByKey[key] = new Float64Array(N);
+  }
+
+  const dynMods = step.dynamicWeightModifiers;
+  const readonlyBreakdown = Boolean(options?.readonlyBreakdown);
+  const skipShap = Boolean(options?.skipShapNormalization);
+  const masterScores: ScoredNumber[] = new Array(N);
 
   for (let i = 1; i <= N; i++) {
     const num = i;
-    const breakdown = rawBreakdowns[num];
+    const breakdown = readonlyBreakdown ? rawBreakdowns[num] : { ...rawBreakdowns[num] };
     let finalScore = 0;
     const shapValues: Record<string, number> = {};
     const effectiveWeightsPerNum: Record<string, number> = {};
-    
-    // Gradient multiplicatif de résonance continue selon le Micro-ADN du numéro.
-    // Présence testée par finite (pas par truthiness) : une puissance spectrale MESURÉE de 0
-    // alimente la sigmoïde au lieu d'être traitée comme une absence.
-    const microDnaPower = microDnaCache[num];
-    const microDnaResonanceModulator = Number.isFinite(microDnaPower)
-        ? RESONANCE_BASE + (sigmoid(microDnaPower, RESONANCE_BASE, 0.5) * RESONANCE_AMPLITUDE_MAX)
-        : RESONANCE_BASE;
+    const numDynMods = dynMods?.[num];
 
-    Object.keys(effectiveWeights).forEach((k) => {
-      const key = k as AlgoKey;
-      let baseWeight = Number(effectiveWeights[key]) || 0;
-      const rawWeightModifier = context.advancedMetrics?.dynamicWeightModifiers?.[num]?.[key] || 0;
-      const proofMetric = (context as any).proofMap?.[key] || (context as any).proofMetrics?.[key];
-      const credibility = proofMetric ? computeEmpiricalBayesProofCredibility(proofMetric) : 1.0;
-      const weightModifier = rawWeightModifier > 0
-        ? rawWeightModifier * credibility
-        : rawWeightModifier;
-      const cyclicModifier = cyclicProfile.algoWeightModifiers[key] || 0.0;
-      
-      // La base prend l'Exponentielle de manière continue (modifiers + phase cyclique)
-      baseWeight *= Math.exp(weightModifier + cyclicModifier);
-      
-      // On multiplie par la résonance du Micro-ADN local pour ce numéro
+    const microDnaPower = microDnaPowers ? microDnaPowers[num] : NaN;
+    const microDnaResonanceModulator = Number.isFinite(microDnaPower)
+      ? RESONANCE_BASE + sigmoid(microDnaPower, RESONANCE_BASE, 0.5) * RESONANCE_AMPLITUDE_MAX
+      : RESONANCE_BASE;
+
+    for (let a = 0; a < effectiveWeightKeys.length; a++) {
+      const key = effectiveWeightKeys[a];
+      let baseWeight = baseWeightArr[a];
+
+      if (numDynMods) {
+        const rawWeightModifier = numDynMods[key] || 0;
+        if (rawWeightModifier !== 0) {
+          const weightModifier =
+            rawWeightModifier > 0 ? rawWeightModifier * credibilityArr[a] : rawWeightModifier;
+          baseWeight *= Math.exp(weightModifier + cyclicModifierArr[a]);
+        } else {
+          baseWeight *= cyclicExpArr[a];
+        }
+      } else {
+        baseWeight *= cyclicExpArr[a];
+      }
+
       baseWeight *= microDnaResonanceModulator;
 
-      const val = Number(breakdown[key]) || 0;
-      if (baseWeight > 0 && !failedAlgos.has(key) && algoRobustStats[key]) {
-        const stats = algoRobustStats[key];
-        const robustZ = getModifiedZScore(val, stats.median, stats.mad);
-        const squashed = 1.0 / (1.0 + Math.exp(-LOGISTIC_APPROX_FACTOR * robustZ)); // CDF Logistique standard de la loi Normale
+      if (baseWeight > 0 && algoHealthyArr[a]) {
+        const squashed = squashedByAlgo[key][num];
         const contribution = squashed * baseWeight;
         finalScore += contribution;
         shapValues[key] = contribution;
@@ -653,42 +779,40 @@ export const calculateScores = (
         effectiveWeightsPerNum[key] = 0;
         nominalActivationsByKey[key][i - 1] = 0.5;
       }
-    });
+    }
 
-    // Extract topology tension and dna index
-    const dnaOrbitingIndex = microDnaCache[num] || 0;
-    const topologicalTension = context.advancedMetrics?.topologicalTension?.[num] || 0;
+    const dnaOrbitingIndex = (microDnaPowers ? microDnaPowers[num] : 0) || 0;
+    const topologicalTension = step.topologicalTension?.[num] || 0;
 
-    masterScores.push({ 
-        num, 
-        score: isNaN(finalScore) ? 0 : finalScore, 
-        breakdown,
-        explainability: {
-            shapValues,
-            topologicalTension,
-            dnaOrbitingIndex,
-            effectiveWeights: effectiveWeightsPerNum
-        }
-    });
+    masterScores[i - 1] = {
+      num,
+      score: isNaN(finalScore) ? 0 : finalScore,
+      breakdown,
+      explainability: {
+        shapValues,
+        topologicalTension,
+        dnaOrbitingIndex,
+        effectiveWeights: effectiveWeightsPerNum,
+      },
+    };
   }
 
-  // Modulation épistasique du 2ème ordre (codons synergiques & amortissement antagoniste)
   applyEpistaticSecondOrderModulation(
     masterScores,
     nominalActivationsByKey,
-    context.advancedMetrics?.epigenomeContext,
+    step.epigenomeContext,
     H
   );
 
-  // Projection sur le Simplexe Marginal (Sum_{n=1}^{90} p_n = 5.0) via Stacking Log-Linéaire
-  applyLogLinearSimplexProbabilities(masterScores);
+  if (!options?.skipLogLinearSimplex) {
+    applyLogLinearSimplexProbabilities(masterScores);
+  }
 
-  // Étape 5 : Normalisation Finale Robuste (Percentiles Dynamiques avec préservation stricte de l'ordre de la queue supérieure)
-  const allScores = masterScores.map(m => m.score).sort((a, b) => a - b);
+  const allScores = masterScores.map((m) => m.score).sort((a, b) => a - b);
   const alpha = Math.max(0.01, Math.min(0.5, 1.0 - confidenceLevel));
   const pLowIndex = Math.floor(allScores.length * (alpha / 2.0));
-  const pHighIndex = Math.floor(allScores.length * (1.0 - (alpha / 2.0)));
-  
+  const pHighIndex = Math.floor(allScores.length * (1.0 - alpha / 2.0));
+
   const absMin = allScores[0] ?? 0;
   const absMax = allScores[allScores.length - 1] ?? 1;
   const minS = allScores[pLowIndex] !== undefined ? allScores[pLowIndex] : absMin;
@@ -697,7 +821,8 @@ export const calculateScores = (
   const tailBand = (alpha / 2.0) * 100.0;
   const bulkSpan = 100.0 - 2.0 * tailBand;
 
-  masterScores.forEach((m) => {
+  for (let i = 0; i < masterScores.length; i++) {
+    const m = masterScores[i];
     let normalized: number;
     if (m.score <= minS) {
       const lowRange = Math.max(Number.EPSILON, minS - absMin);
@@ -706,23 +831,42 @@ export const calculateScores = (
       normalized = tailBand + ((m.score - minS) / range) * bulkSpan;
     } else {
       const highRange = Math.max(Number.EPSILON, absMax - maxS);
-      normalized = (100.0 - tailBand) + tailBand * ((m.score - maxS) / highRange);
+      normalized = 100.0 - tailBand + tailBand * ((m.score - maxS) / highRange);
     }
     m.score = Math.max(0, Math.min(100, normalized));
-    
-    // Normalize SHAP values to represent percentage of the final score contribution (0-100 sum roughly)
-    const totalShap = Object.values(m.explainability?.shapValues || {}).reduce((a, b) => a + b, 0);
-    if (totalShap > 0 && m.explainability) {
-        Object.keys(m.explainability.shapValues).forEach(k => {
-            m.explainability!.shapValues[k] = (m.explainability!.shapValues[k] / totalShap) * m.score;
-        });
+
+    if (!skipShap && m.explainability) {
+      let totalShap = 0;
+      const sh = m.explainability.shapValues;
+      const shKeys = Object.keys(sh);
+      for (let sIdx = 0; sIdx < shKeys.length; sIdx++) {
+        totalShap += sh[shKeys[sIdx]];
+      }
+      if (totalShap > 0) {
+        for (let sIdx = 0; sIdx < shKeys.length; sIdx++) {
+          const sk = shKeys[sIdx];
+          sh[sk] = (sh[sk] / totalShap) * m.score;
+        }
+      }
     }
-  });
+  }
 
   return masterScores.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score;
     return a.num - b.num;
   });
+};
+
+export const calculateScores = (
+  features: ExtractedFeatures,
+  weights: AlgoWeights,
+  advancedMetrics: EnhancedMetrics,
+  history: DrawResult[],
+  confidenceLevel: number = 0.90, // Paramètre mathématique au lieu de 0.05/0.95 en dur
+  drawName?: string
+): ScoredNumber[] => {
+  const step = precomputeScoringStepData(features, advancedMetrics, history, drawName, weights);
+  return scoreFromPrecomputedStep(step, weights, confidenceLevel);
 };
 
 export const applyPCADenoising = async (

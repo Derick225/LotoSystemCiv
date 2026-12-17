@@ -18,7 +18,14 @@ import {
   ShieldCheck,
   ChevronRight,
   Target,
+  Layers,
 } from "lucide-react";
+import {
+  ALGO_TO_OOF_CHANNEL_MAP,
+  OOF_CHANNEL_NAMES,
+  buildPriorChannelWeights,
+  type OofChannelName,
+} from "../../services/wasm/calibrationStackingBridge";
 
 interface PredictiveCalibrationAnalyticsDashboardProps {
   prediction: Prediction | null;
@@ -39,6 +46,23 @@ export interface ChannelSimplexRow extends ChannelMeta {
   simplexWeight: number;
   percentage: string;
   isActive: boolean;
+  oofChannel: OofChannelName;
+  oofChannelLabel: string;
+}
+
+export interface OofMetaChannelMeta {
+  channel: OofChannelName;
+  label: string;
+  description: string;
+  mappedAlgoKeys: AlgoKey[];
+}
+
+export interface OofMetaChannelRow extends OofMetaChannelMeta {
+  priorWeight: number;
+  learnedWeight: number | null;
+  effectiveGain: number;
+  deltaPct: number | null;
+  hasLearnedWeights: boolean;
 }
 
 export interface DecileRow {
@@ -243,6 +267,116 @@ export const CHANNELS_CATALOG: Record<AlgoKey, ChannelMeta> = {
   },
 };
 
+const OOF_CHANNEL_DESCRIPTIONS: Record<
+  OofChannelName,
+  { label: string; description: string }
+> = {
+  freq: {
+    label: "Fréquence Laplacienne",
+    description: "Distribution empirique historique lissée.",
+  },
+  gap: {
+    label: "Dynamique des Écarts",
+    description: "Écarts, Ising, Hawkes, cadence, Holt et bandes.",
+  },
+  mom: {
+    label: "Momentum & Réservoir",
+    description: "Cinétique locale, mémoire EMA et Echo State.",
+  },
+  markov: {
+    label: "Transitions & Séquences",
+    description: "Chaînes de Markov et entropie ordinale.",
+  },
+  coocc: {
+    label: "Co-Occurrences & Graphes",
+    description: "Affinité dyadique, réseau, voisinage et Jaccard.",
+  },
+  spatial: {
+    label: "Topologie & Spectre",
+    description: "Grille 9x10, transformée FFT et exposant de Hurst.",
+  },
+  harmonic: {
+    label: "Harmoniques & Anomalies",
+    description: "Probabilité ombre, ondelettes T0=18 et isolation.",
+  },
+  machine_bayes: {
+    label: "Bayésien & Machine",
+    description: "Mise à jour bayésienne et transfert machine.",
+  },
+};
+
+export const OOF_META_CHANNELS_CATALOG: Record<OofChannelName, OofMetaChannelMeta> =
+  OOF_CHANNEL_NAMES.reduce((acc, ch) => {
+    const mappedAlgoKeys = (Object.values(AlgoKey) as AlgoKey[]).filter(
+      (k) => !RETIRED_ALGO_WEIGHT_KEYS.has(k) && ALGO_TO_OOF_CHANNEL_MAP[k] === ch
+    );
+    acc[ch] = {
+      channel: ch,
+      label: OOF_CHANNEL_DESCRIPTIONS[ch].label,
+      description: OOF_CHANNEL_DESCRIPTIONS[ch].description,
+      mappedAlgoKeys,
+    };
+    return acc;
+  }, {} as Record<OofChannelName, OofMetaChannelMeta>);
+
+export function buildOofMetaChannelRows(
+  oofMetaWeights?: Record<string, number>,
+  algoChannelWeights?: Record<string, number>,
+  skillShrinkage?: number
+): { rows: OofMetaChannelRow[]; hasLearnedWeights: boolean; lambda: number } {
+  const lambda = Math.max(
+    0,
+    Math.min(1, typeof skillShrinkage === "number" && Number.isFinite(skillShrinkage) ? skillShrinkage : 0)
+  );
+  const priorArr = buildPriorChannelWeights(algoChannelWeights);
+
+  let learnedSum = 0;
+  const rawLearned: Record<OofChannelName, number> = {} as Record<OofChannelName, number>;
+  let validCount = 0;
+
+  if (oofMetaWeights && typeof oofMetaWeights === "object") {
+    for (const ch of OOF_CHANNEL_NAMES) {
+      const candidate = Number(oofMetaWeights[ch]);
+      if (Number.isFinite(candidate) && candidate >= 0) {
+        rawLearned[ch] = candidate;
+        learnedSum += candidate;
+        validCount++;
+      } else {
+        rawLearned[ch] = 0;
+      }
+    }
+  }
+
+  const hasLearnedWeights = validCount > 0 && learnedSum > 1e-12;
+
+  const rows: OofMetaChannelRow[] = OOF_CHANNEL_NAMES.map((ch, idx) => {
+    const meta = OOF_META_CHANNELS_CATALOG[ch];
+    const priorWeight = priorArr[idx] ?? 1.0 / OOF_CHANNEL_NAMES.length;
+    const learnedWeight = hasLearnedWeights ? rawLearned[ch] / learnedSum : null;
+    const ratio =
+      learnedWeight !== null && priorWeight > 1e-12
+        ? learnedWeight / priorWeight
+        : 1.0;
+    const effectiveGain = (1.0 - lambda) * 1.0 + lambda * ratio;
+    const deltaPct = learnedWeight !== null ? (learnedWeight - priorWeight) * 100 : null;
+
+    return {
+      ...meta,
+      priorWeight,
+      learnedWeight,
+      effectiveGain,
+      deltaPct,
+      hasLearnedWeights,
+    };
+  }).sort((a, b) => {
+    const scoreA = a.learnedWeight ?? a.priorWeight;
+    const scoreB = b.learnedWeight ?? b.priorWeight;
+    return scoreB - scoreA || a.channel.localeCompare(b.channel);
+  });
+
+  return { rows, hasLearnedWeights, lambda };
+}
+
 export function buildChannelSimplexRows(
   rawWeights?: Record<string, number>
 ): { rows: ChannelSimplexRow[]; hasExplicitWeights: boolean } {
@@ -275,6 +409,8 @@ export function buildChannelSimplexRows(
         formula: "-",
         description: "-",
       };
+      const oofChannel = ALGO_TO_OOF_CHANNEL_MAP[k];
+      const oofChannelLabel = OOF_META_CHANNELS_CATALOG[oofChannel]?.label || oofChannel;
       const rawW = rawMap[k];
       const normalizedW = sum > 0 ? rawW / sum : 0;
       return {
@@ -283,6 +419,8 @@ export function buildChannelSimplexRows(
         simplexWeight: normalizedW,
         percentage: (normalizedW * 100).toFixed(2),
         isActive: rawW > 0,
+        oofChannel,
+        oofChannelLabel,
       };
     })
     .sort((a, b) => b.simplexWeight - a.simplexWeight || a.key.localeCompare(b.key));
@@ -332,6 +470,20 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
     [calib?.channelWeights]
   );
 
+  const {
+    rows: oofMetaChannels,
+    hasLearnedWeights: hasLearnedOofMeta,
+    lambda: skillLambda,
+  } = useMemo(
+    () =>
+      buildOofMetaChannelRows(
+        calib?.oofMetaChannelWeights,
+        calib?.channelWeights,
+        prediction?.empiricalSkill?.shrinkage
+      ),
+    [calib?.oofMetaChannelWeights, calib?.channelWeights, prediction?.empiricalSkill?.shrinkage]
+  );
+
   const filteredChannels = useMemo(() => {
     if (!searchTerm.trim()) return channelsList;
     const term = searchTerm.toLowerCase();
@@ -340,7 +492,9 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
         c.label.toLowerCase().includes(term) ||
         c.key.toLowerCase().includes(term) ||
         c.layer.toLowerCase().includes(term) ||
-        c.family.toLowerCase().includes(term)
+        c.family.toLowerCase().includes(term) ||
+        c.oofChannel.toLowerCase().includes(term) ||
+        c.oofChannelLabel.toLowerCase().includes(term)
     );
   }, [channelsList, searchTerm]);
 
@@ -625,6 +779,104 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
               </div>
             </div>
           </div>
+
+          {/* Méta-Canaux Orthogonaux OOF (Stacking L2 & Rétention Empirical-Bayes λ) */}
+          <div className="p-5 bg-slate-900/70 rounded-xl border border-slate-800 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <Layers size={15} className="text-cyan-400" />
+                <h4 className="text-xs font-mono font-bold text-slate-200 uppercase tracking-wider">
+                  Apprentissage OOF des {OOF_CHANNEL_NAMES.length} Méta-Canaux Orthogonaux (Stacking L2)
+                </h4>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+                <span className="text-slate-400">
+                  Mode :{" "}
+                  <span className={hasLearnedOofMeta ? "text-emerald-400 font-bold" : "text-slate-300"}>
+                    {hasLearnedOofMeta ? "Stacking L2 OOF actif" : "Prior uniforme 1/8"}
+                  </span>
+                </span>
+                <span aria-hidden="true" className="text-slate-700">|</span>
+                <span
+                  className={`font-bold ${
+                    skillLambda >= 0.15
+                      ? "text-emerald-400"
+                      : skillLambda > 0.02
+                        ? "text-cyan-400"
+                        : "text-amber-400"
+                  }`}
+                >
+                  λ = {(skillLambda * 100).toFixed(1)}%
+                </span>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
+              {oofMetaChannels.map((row) => {
+                const displayWeight = row.learnedWeight ?? row.priorWeight;
+                const deltaSign = row.deltaPct !== null && row.deltaPct > 0 ? "+" : "";
+                const gainPositive = row.effectiveGain > 1.005;
+                const gainNegative = row.effectiveGain < 0.995;
+
+                return (
+                  <div
+                    key={row.channel}
+                    className="p-3 bg-slate-950/90 rounded-xl border border-slate-800/90 space-y-2"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-white truncate">{row.label}</div>
+                        <div className="text-[10px] font-mono text-slate-500">
+                          {row.channel} · {row.mappedAlgoKeys.length} gènes
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[11px] font-mono font-bold tabular-nums shrink-0 ${
+                          gainPositive
+                            ? "text-emerald-400"
+                            : gainNegative
+                              ? "text-amber-400"
+                              : "text-slate-300"
+                        }`}
+                      >
+                        ×{row.effectiveGain.toFixed(2)}
+                      </span>
+                    </div>
+
+                    <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          hasLearnedOofMeta ? "bg-cyan-500" : "bg-slate-600"
+                        }`}
+                        style={{ width: `${Math.min(100, displayWeight * 320)}%` }}
+                      />
+                    </div>
+
+                    <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-400">
+                      <span>
+                        OOF{" "}
+                        <strong className="text-slate-200">
+                          {row.learnedWeight !== null ? `${(row.learnedWeight * 100).toFixed(1)}%` : "n/d"}
+                        </strong>
+                      </span>
+                      <span>Prior {(row.priorWeight * 100).toFixed(1)}%</span>
+                      <span
+                        className={
+                          row.deltaPct === null
+                            ? "text-slate-500"
+                            : row.deltaPct >= 0
+                              ? "text-emerald-400"
+                              : "text-amber-400"
+                        }
+                      >
+                        {row.deltaPct !== null ? `${deltaSign}${row.deltaPct.toFixed(1)} pts` : "—"}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 
@@ -680,7 +932,9 @@ export const PredictiveCalibrationAnalyticsDashboard: React.FC<PredictiveCalibra
                     </td>
                     <td className="py-2.5 px-3">
                       <div className="text-slate-300 font-medium">{c.layer}</div>
-                      <div className="text-[10px] text-slate-500">{c.family}</div>
+                      <div className="text-[10px] text-slate-500">
+                        {c.family} · <span className="text-cyan-400/90 font-mono">OOF: {c.oofChannelLabel}</span>
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 font-mono text-[11px] text-slate-400">{c.formula}</td>
                     <td className="py-2.5 px-3">

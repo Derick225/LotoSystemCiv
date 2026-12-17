@@ -225,6 +225,65 @@ export const calculateMicroDNAPerNumber = (
 };
 
 /**
+ * Calcule le vecteur des puissances spectrales Micro-ADN (indices 1..90) en passage
+ * vectorisé sans allocation par boule ni calcul du vecteur `behavioralDna` inutilisé.
+ * Produit exactement le même scalaire `spectralPower` que `calculateMicroDNAPerNumber`.
+ */
+export const computeMicroDnaSpectralPowers = (
+    ctx: PrecomputedMicroDnaContext,
+    globalDnaContext: Record<string, number>
+): Float64Array => {
+    const out = new Float64Array(DOMAIN_SIZE + 1);
+    const algoKeys = Object.keys(globalDnaContext);
+    if (algoKeys.length === 0) {
+        return out;
+    }
+
+    const activeAlgos: AlgoKey[] = [];
+    const activePriors: number[] = [];
+    let totalPrior = 0;
+
+    for (let a = 0; a < algoKeys.length; a++) {
+        const algo = algoKeys[a] as AlgoKey;
+        const isRetired = RETIRED_ALGO_WEIGHT_KEYS.has(algo);
+        const isMachineMasked = algo === AlgoKey.MACHINE_TRANSFER && !ctx.hasMachine;
+        const prior = Number(globalDnaContext[algo]);
+        if (!isRetired && !isMachineMasked && Number.isFinite(prior) && prior > 0) {
+            activeAlgos.push(algo);
+            activePriors.push(prior);
+            totalPrior += prior;
+        }
+    }
+
+    if (activeAlgos.length === 0 || !(totalPrior > 0)) {
+        return out;
+    }
+
+    const totalDraws = Math.max(1, ctx.totalDraws);
+    for (let n = 1; n <= DOMAIN_SIZE; n++) {
+        let weightedResonance = 0;
+        if (ctx.causalMatrix) {
+            const row = ctx.causalMatrix[n];
+            for (let k = 0; k < activeAlgos.length; k++) {
+                const cell = row?.[activeAlgos[k]];
+                const rawScore =
+                    typeof cell === 'number' && Number.isFinite(cell) ? cell : 50.0;
+                weightedResonance += activePriors[k] * (rawScore / 100.0);
+            }
+        } else {
+            const rawScore = (ctx.freqMap[n] / totalDraws) * 100;
+            const scaledRaw = rawScore / 100.0;
+            for (let k = 0; k < activeAlgos.length; k++) {
+                weightedResonance += activePriors[k] * scaledRaw;
+            }
+        }
+        out[n] = (weightedResonance / totalPrior) * 10.0;
+    }
+
+    return out;
+};
+
+/**
  * Calcule le vecteur complet d'ADN causal pour chaque numéro gagnant d'un tirage.
  */
 export const profileWinningNumbersMicroDNA = (

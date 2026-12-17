@@ -5,14 +5,16 @@ import { parseDateSafely } from '../../utils/dateUtils';
 import { getMirrorNumber, getComplement90 } from '../../constants';
 import {
   getWasmModuleInstance,
+  isLotoEngineWasmReady,
   readWasmField,
+  recordWasmFallback,
 } from './wasmRuntime';
 import {
   type FallbackDraw,
   getFallbackTimeline,
   getOrCreateNativeStoreInstance,
 } from './inMemoryStoreBridge';
-import { AlgoKey } from '../../shared/prediction.types';
+import { AlgoKey, type AlgoWeights } from '../../shared/prediction.types';
 
 export interface DecileCalibrationBucket {
   decile: number;
@@ -39,6 +41,7 @@ export interface CalibrationReportHpc {
   blockBootstrapBssStd: number;
   decileCalibration: DecileCalibrationBucket[];
   channelWeights?: Record<string, number>;
+  oofMetaChannelWeights?: Record<string, number>;
 }
 
 const UNIFORM_BRIER_BENCHMARK = (5.0 * 85.0) / (90.0 * 90.0);
@@ -176,6 +179,85 @@ export function buildPriorChannelWeights(
     weights[k] = (1.0 - priorMix) * (raw[k] / total) + priorMix * uniform;
   }
   return weights;
+}
+
+/**
+ * Ferme la boucle OOF → 24 gènes canoniques (`AlgoKey`) :
+ * module continûment les poids de base selon le ratio (w_oof / w_prior) pondéré par
+ * l'estimation Empirical-Bayes `skillShrinkage` (λ ∈ [0, 1]).
+ * Lorsque λ = 0 (bruit i.i.d. ou historique insuffisant), les poids restent inchangés.
+ * Préserve strictement les poids nuls et `MACHINE_TRANSFER = 0` sans signal machine.
+ */
+export function applyOofChannelWeightsToAlgoWeights(
+  baseWeights: AlgoWeights,
+  walkForwardCalibration: CalibrationReportHpc | null | undefined,
+  skillShrinkage: number,
+  hasMachineSignal: boolean
+): AlgoWeights {
+  const out: AlgoWeights = { ...baseWeights };
+  const allKeys = Object.values(AlgoKey);
+
+  let activeSum = 0;
+  for (const key of allKeys) {
+    if (key === AlgoKey.MACHINE_TRANSFER && !hasMachineSignal) {
+      out[key] = 0;
+      continue;
+    }
+    const raw = Number(baseWeights[key]);
+    const clean = Number.isFinite(raw) && raw > 0 ? raw : 0;
+    out[key] = clean;
+    activeSum += clean;
+  }
+
+  if (activeSum <= 1e-12) {
+    return out;
+  }
+  for (const key of allKeys) {
+    if (out[key] > 0) out[key] /= activeSum;
+  }
+
+  const lambda = Math.max(0, Math.min(1, Number.isFinite(skillShrinkage) ? skillShrinkage : 0));
+  const oofMeta =
+    walkForwardCalibration?.oofMetaChannelWeights ?? walkForwardCalibration?.channelWeights;
+  if (!walkForwardCalibration || walkForwardCalibration.evaluatedWindows <= 0 || lambda <= 0 || !oofMeta) {
+    return out;
+  }
+
+  const hasValidMeta = OOF_CHANNEL_NAMES.some((ch) => {
+    const v = Number(oofMeta[ch]);
+    return Number.isFinite(v) && v >= 0;
+  });
+  if (!hasValidMeta) {
+    return out;
+  }
+
+  const priorMeta = buildPriorChannelWeights(out as Record<string, number>);
+  const modulated: AlgoWeights = { ...out };
+  let modulatedSum = 0;
+
+  for (const key of allKeys) {
+    const wBase = out[key];
+    if (wBase <= 0) {
+      modulated[key] = 0;
+      continue;
+    }
+    const ch = ALGO_TO_OOF_CHANNEL_MAP[key];
+    const priorW = priorMeta[OOF_CHANNEL_INDEX[ch]];
+    const learnedW = Number(oofMeta[ch]);
+    const ratio = Number.isFinite(learnedW) && learnedW >= 0 && priorW > 1e-12 ? learnedW / priorW : 1.0;
+    const multiplier = (1.0 - lambda) * 1.0 + lambda * ratio;
+    const nextW = Math.max(0, wBase * multiplier);
+    modulated[key] = nextW;
+    modulatedSum += nextW;
+  }
+
+  if (modulatedSum <= 1e-12) {
+    return out;
+  }
+  for (const key of allKeys) {
+    modulated[key] = modulated[key] > 0 ? modulated[key] / modulatedSum : 0;
+  }
+  return modulated;
 }
 
 /**
@@ -629,17 +711,21 @@ function evaluateWalkForwardTimeline(
     const scores = combineLogLinearChannels(channels, activeWeights);
 
     let windowBrier = 0.0;
-    const targetSet = new Set(target.winners);
+    const targetMask = new Uint8Array(91);
+    for (let wi = 0; wi < target.winners.length; wi++) {
+      const wn = target.winners[wi];
+      if (wn >= 1 && wn <= 90) targetMask[wn] = 1;
+    }
     const targetVec = new Float64Array(91);
 
     for (let n = 1; n <= 90; n++) {
-      const y = targetSet.has(n) ? 1.0 : 0.0;
+      const y = targetMask[n];
       targetVec[n] = y;
       const p = scores[n];
       const err = p - y;
       windowBrier += err * err;
 
-      const pClamp = Math.max(1e-9, Math.min(1.0 - 1e-9, p));
+      const pClamp = p > 1.0 - 1e-9 ? 1.0 - 1e-9 : p < 1e-9 ? 1e-9 : p;
       totalLogLoss += -(y * Math.log(pClamp) + (1.0 - y) * Math.log(1.0 - pClamp));
       oofPairs.push({ p: pClamp, y, seq: totalPairs });
       totalPairs++;
@@ -653,7 +739,7 @@ function evaluateWalkForwardTimeline(
     indexed.sort((a, b) => b.s - a.s || a.n - b.n);
 
     for (let i = 0; i < 5; i++) {
-      if (targetSet.has(indexed[i].n)) totalHits++;
+      if (targetMask[indexed[i].n]) totalHits++;
     }
 
     totalBrier += windowBrier / 90.0;
@@ -768,6 +854,7 @@ function evaluateWalkForwardTimeline(
     blockBootstrapBssStd: Math.round(bootstrapStd * 10000.0) / 10000.0,
     decileCalibration: decileBuckets,
     channelWeights: channelWeightsRecord,
+    oofMetaChannelWeights: { ...channelWeightsRecord },
   };
 }
 
@@ -858,6 +945,39 @@ export function computeStackedChannelWeightsHpc(
   const validSamples = Math.max(0, numSamples);
   if (validSamples === 0 || numChannels === 0) {
     return weights;
+  }
+
+  if (isLotoEngineWasmReady()) {
+    const wasm = getWasmModuleInstance();
+    if (wasm && typeof wasm.stack_channel_weights_wasm === 'function') {
+      try {
+        const oofArg = oofFlat instanceof Float64Array ? oofFlat : Float64Array.from(oofFlat);
+        const targetsArg =
+          targetsFlat instanceof Float64Array ? targetsFlat : Float64Array.from(targetsFlat);
+        const rawWasm = wasm.stack_channel_weights_wasm(oofArg, targetsArg, numChannels, validSamples);
+        if (rawWasm && rawWasm.length === numChannels) {
+          const out = new Float64Array(numChannels);
+          let sum = 0;
+          let valid = true;
+          for (let k = 0; k < numChannels; k++) {
+            const w = Number(rawWasm[k]);
+            if (!Number.isFinite(w) || w < 0) {
+              valid = false;
+              break;
+            }
+            out[k] = w;
+            sum += w;
+          }
+          if (valid && sum > 1e-12) {
+            const inv = 1.0 / sum;
+            for (let k = 0; k < numChannels; k++) out[k] *= inv;
+            return out;
+          }
+        }
+      } catch (err) {
+        recordWasmFallback('stack_channel_weights_wasm', err);
+      }
+    }
   }
 
   // Pré-calcul unique des log-odds hors boucle (évite ~480k allocations Vec côté WASM et Math.log répétés)

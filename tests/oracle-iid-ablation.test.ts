@@ -5,8 +5,22 @@ import {
   runLocalSimplifiedPipeline,
 } from '../src/services/prediction/predictionOrchestrator';
 import { handleScenarioADegradedPrediction } from '../src/services/prediction/predictionScenarios';
-import { computeWalkForwardCalibrationHpc } from '../src/services/wasm/lotoEngineBridge';
-import { shrinkProbabilityVector } from '../src/services/prediction/empiricalSkillCalibration';
+import {
+  computeWalkForwardCalibrationHpc,
+} from '../src/services/wasm/lotoEngineBridge';
+import {
+  CausalOosBayesianCalibrator,
+  evaluateClusteringWalkForwardOos,
+  evaluateCombinationsWalkForwardOos,
+  evaluateFusionWalkForwardOos,
+  evaluateInertiaCyberneticWalkForwardOos,
+  evaluateNeuralGraphWalkForwardOos,
+  evaluateOracleBaseWalkForwardOos,
+  evaluateOrchestrationWalkForwardOos,
+  evaluateSignalDomainWalkForwardOos,
+} from '../src/services/backtest/moduleOosValidators';
+import { NULL_BALL_PROB, NULL_BRIER_5_90 } from '../src/services/backtest/oosBenchmarkContract';
+import { getDefaultWeights } from '../src/services/prediction/weightsManager';
 import { DrawResult } from '../src/types';
 
 /**
@@ -196,4 +210,110 @@ describe('Oracle Prediction Pipeline & Calibration Tests (i.i.d. Noise & Invaria
     expect(degradedPred.pipeline).toBe('degraded');
     expect(degradedPred.expectedLift).toBe(1.0);
   });
+
+  it('Test 6: CausalOosBayesianCalibrator impose 5/90 au pas 0, bloque la fuite future et active λ > 0 sur signal réel', () => {
+    const calibrator = new CausalOosBayesianCalibrator();
+    const biasedRawProbs = new Array(91).fill(0);
+    biasedRawProbs[0] = 0;
+    for (let n = 1; n <= 90; n++) {
+      biasedRawProbs[n] = n <= 5 ? 0.55 : (5.0 - 5 * 0.55) / 85.0;
+    }
+
+    // Pas 0 : avant toute observation, λ = 0 et probabilités exactement 5/90
+    const step0Pre = calibrator.calibrateStep(biasedRawProbs);
+    expect(step0Pre.lambdaApplied).toBe(0);
+    for (let n = 1; n <= 90; n++) {
+      expect(step0Pre.calibratedProbs91[n]).toBeCloseTo(NULL_BALL_PROB, 10);
+    }
+
+    const step0Eval = calibrator.evaluateStep(biasedRawProbs, [1, 2, 3, 4, 5]);
+    expect(step0Eval.lambdaApplied).toBe(0);
+    expect(step0Eval.brierStep).toBeCloseTo(NULL_BRIER_5_90, 10);
+
+    // Injection causale de succès réels répétés sur [1, 2, 3, 4, 5] -> λ doit devenir strictement positif
+    for (let s = 1; s < 12; s++) {
+      calibrator.evaluateStep(biasedRawProbs, [1, 2, 3, 4, 5]);
+    }
+    const postSignal = calibrator.calibrateStep(biasedRawProbs);
+    expect(postSignal.lambdaApplied).toBeGreaterThan(0.5);
+    expect(postSignal.calibratedProbs91[1]).toBeGreaterThan(NULL_BALL_PROB);
+  });
+
+  it('Test 7: Sous bruit pur i.i.d. H0, tous les validateurs OOS auxiliaires convergent honnêtement vers 5/90 sans sur-confiance', async () => {
+    const noiseHistory = generateIidDrawHistory(40, 'FORTUNE THURSDAY', 7777);
+    const weights = getDefaultWeights();
+
+    const orch = evaluateOrchestrationWalkForwardOos({
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      weights,
+      depth: 10,
+    });
+    const combos = evaluateCombinationsWalkForwardOos({
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      weights,
+      depth: 8,
+    });
+    const clusters = evaluateClusteringWalkForwardOos({
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      depth: 10,
+    });
+    const fusion = evaluateFusionWalkForwardOos({
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      weights,
+      biases: { logic: 1, physics: 1, intuition: 1 },
+      fusionMethod: 'quantum_bayesian',
+      depth: 8,
+    });
+    const oracle = await evaluateOracleBaseWalkForwardOos({
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      weights,
+      depth: 6,
+    });
+    const inertia = await evaluateInertiaCyberneticWalkForwardOos({
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      weights,
+      depth: 6,
+    });
+    const graph = await evaluateNeuralGraphWalkForwardOos({
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      weights,
+      depth: 6,
+    });
+    const spectral = await evaluateSignalDomainWalkForwardOos({
+      domain: 'spectral',
+      drawName: 'FORTUNE THURSDAY',
+      history: noiseHistory,
+      weights,
+      depth: 6,
+    });
+
+    const allNoiseBenchmarks = [
+      orch,
+      combos.metricsByStrategy.nexus_simplex,
+      combos.metricsByStrategy.entropy_optimal,
+      combos.metricsByStrategy.reduced,
+      clusters.metricsByCluster.Sprinter,
+      clusters.metricsByCluster.Dormeur,
+      fusion,
+      oracle.activeMetrics,
+      inertia.activeMetrics,
+      graph.activeMetrics,
+      spectral.activeMetrics,
+    ];
+
+    for (const metrics of allNoiseBenchmarks) {
+      expect(metrics.evaluatedDraws).toBeGreaterThanOrEqual(6);
+      // En H0 avec shrinkage Empirical-Bayes causal, le BSS reste proche de 0% (jamais l'effondrement Brier ~ -100% du non-calibré ni edge factice)
+      expect(metrics.brierSkillPct).toBeGreaterThan(-10);
+      expect(metrics.brierSkillPct).toBeLessThan(10);
+      expect(metrics.brierScore).toBeCloseTo(NULL_BRIER_5_90, 2);
+    }
+  }, 60000);
 });

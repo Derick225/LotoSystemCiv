@@ -19,7 +19,12 @@ import {
 import { logger } from "../../utils/logger";
 import type { PredictionRuntimeContext } from "./predictionOrchestratorCore";
 import { generateXAPNarratives } from "./xapExplainabilityService";
-import { computeWalkForwardCalibrationHpc, type CalibrationReportHpc } from "../wasm/lotoEngineBridge";
+import {
+  OOF_CHANNEL_NAMES,
+  applyOofChannelWeightsToAlgoWeights,
+  computeWalkForwardCalibrationHpc,
+  type CalibrationReportHpc,
+} from "../wasm/lotoEngineBridge";
 import {
   deriveSkillShrinkage,
   shrinkProbabilityVector,
@@ -31,8 +36,12 @@ import { buildAppliedInferenceConfig, PREDICTION_SOURCE_LABELS } from "./engineC
 import { extractFeatures } from "./featureExtractor";
 import { computeAdvancedMetrics } from "./advancedMetricsCalculator";
 import { applyPCADenoising } from "./scoringEngine";
-import { resolveForensicAdjustments } from "./forensicAdjustments";
-import { normalizeDrawName } from "../../constants";
+import {
+  resolveForensicAdjustments,
+  hasNonZeroForensicAdjustments,
+  hasNonZeroDynamicModifiers,
+} from "./forensicAdjustments";
+import { drawHasMachineNumbers, normalizeDrawName } from "../../constants";
 import type { PredictionSourceModule, AppliedInferenceConfig } from "../../types";
 import { computePatternConvergenceSignal } from "./patternDiscoveryService";
 
@@ -51,12 +60,16 @@ export const evaluatePredictionStability = (
   enhancedMetrics: EnhancedMetrics,
   history: DrawResult[],
   drawName?: string,
+  precomputedBaseScores?: ReadonlyArray<ScoredNumber>,
 ): number => {
   const weightKeys = Object.keys(weights) as AlgoKey[];
   if (weightKeys.length === 0) return 100;
 
-  // 1. Calcul des scores de référence pour l'ensemble du domaine de candidats
-  const baseScores = calculateScores(features, weights, enhancedMetrics, history, 0.90, drawName);
+  // 1. Réutilisation directe des scores nominaux précalculés (sinon fallback calculateScores)
+  const baseScores =
+    precomputedBaseScores && precomputedBaseScores.length > 0
+      ? precomputedBaseScores
+      : calculateScores(features, weights, enhancedMetrics, history, 0.90, drawName);
   if (baseScores.length === 0) return 100;
 
   const N = baseScores.length;
@@ -267,6 +280,52 @@ const applyPlattSimplexCalibration = (
   return projectSimplexMarginals(calibratedMasses, TICKET_SIZE);
 };
 
+export interface PreScoringOofCalibration {
+  walkForwardCalibration: CalibrationReportHpc;
+  skillEstimate: EmpiricalSkillEstimate;
+  oofMetaChannelWeights: Record<string, number>;
+  tunedWeights: AlgoWeights;
+}
+
+/**
+ * Exécute la calibration OOF Walk-Forward en amont du scoring et module
+ * continûment les 24 poids algorithmiques selon la preuve Empirical-Bayes (λ).
+ * Le rapport et l'estimation de skill sont transmis ensuite en aval pour éviter
+ * tout double calcul de la fenêtre Walk-Forward.
+ */
+export const precalibrateWeightsWithOofStacking = (
+  drawName: string,
+  boundedHistory: DrawResult[],
+  baseWeights: AlgoWeights
+): PreScoringOofCalibration => {
+  const walkForwardCalibration = computeWalkForwardCalibrationHpc(
+    drawName,
+    15,
+    boundedHistory,
+    baseWeights as Record<string, number>
+  );
+  const oofMetaChannelWeights = {
+    ...(walkForwardCalibration.oofMetaChannelWeights || walkForwardCalibration.channelWeights || {}),
+  };
+  walkForwardCalibration.oofMetaChannelWeights = oofMetaChannelWeights;
+
+  const skillEstimate = deriveSkillShrinkage(walkForwardCalibration);
+  const hasMachine = drawHasMachineNumbers(drawName, boundedHistory);
+  const tunedWeights = applyOofChannelWeightsToAlgoWeights(
+    baseWeights,
+    walkForwardCalibration,
+    skillEstimate.shrinkage,
+    hasMachine
+  );
+
+  return {
+    walkForwardCalibration,
+    skillEstimate,
+    oofMetaChannelWeights,
+    tunedWeights,
+  };
+};
+
 /**
  * Exécute la calibration Walk-Forward OOF, la mise à l'échelle logistique de Platt et
  * le shrinkage Empirical-Bayes AVANT la sélection combinatoire afin que les scores,
@@ -275,18 +334,29 @@ const applyPlattSimplexCalibration = (
 export const calibrateAndShrinkBeforeSelection = async (
   context: PredictionRuntimeContext,
   scoredNumbers: ScoredNumber[],
-  weights: AlgoWeights
+  weights: AlgoWeights,
+  precomputedOof?: Pick<PreScoringOofCalibration, 'walkForwardCalibration' | 'skillEstimate'>
 ): Promise<PreSelectionCalibrationResult> => {
   const boundedHistory = context.history.slice(0, context.validTemporalDepth);
   const currentEntropy = calculateShannonEntropy(context.history).normalized;
 
-  const walkForwardCalibration = computeWalkForwardCalibrationHpc(
-    context.drawName,
-    15,
-    boundedHistory,
-    weights as Record<string, number>
-  );
-  const skillEstimate = deriveSkillShrinkage(walkForwardCalibration);
+  const walkForwardCalibration =
+    precomputedOof?.walkForwardCalibration ??
+    computeWalkForwardCalibrationHpc(
+      context.drawName,
+      15,
+      boundedHistory,
+      weights as Record<string, number>
+    );
+  if (!walkForwardCalibration.oofMetaChannelWeights && walkForwardCalibration.channelWeights) {
+    const looksLikeOofMeta = OOF_CHANNEL_NAMES.some((c) =>
+      Object.prototype.hasOwnProperty.call(walkForwardCalibration.channelWeights, c)
+    );
+    if (looksLikeOofMeta) {
+      walkForwardCalibration.oofMetaChannelWeights = { ...walkForwardCalibration.channelWeights };
+    }
+  }
+  const skillEstimate = precomputedOof?.skillEstimate ?? deriveSkillShrinkage(walkForwardCalibration);
   const calibratedParams = await getCalibratedHyperparameters(context.drawName, currentEntropy);
 
   const uniformMarginal = TICKET_SIZE / 90;
@@ -488,7 +558,15 @@ export const finalizePredictionPayload = async (
     analysisText = `${strategyPrefix} (${cyclicPhaseProfile.phaseLabel}) générée à partir de l'ADN Algorithmique du moment.`;
   }
 
-  const stabilityScore = evaluatePredictionStability(selection, features, weights, enhancedMetrics, context.history.slice(0, context.validTemporalDepth), context.drawName);
+  const stabilityScore = evaluatePredictionStability(
+    selection,
+    features,
+    weights,
+    enhancedMetrics,
+    context.history.slice(0, context.validTemporalDepth),
+    context.drawName,
+    denoisedScores
+  );
 
   const breakdownRecord: Record<number, Record<string, number>> = {};
   const explainabilityRecord: Record<number, any> = {};
@@ -713,6 +791,14 @@ export const finalizePredictionPayload = async (
     calibration: scenarioCalibration,
   });
 
+  if (!walkForwardCalibration.oofMetaChannelWeights && walkForwardCalibration.channelWeights) {
+    const looksLikeOofMeta = OOF_CHANNEL_NAMES.some((c) =>
+      Object.prototype.hasOwnProperty.call(walkForwardCalibration.channelWeights, c)
+    );
+    if (looksLikeOofMeta) {
+      walkForwardCalibration.oofMetaChannelWeights = { ...walkForwardCalibration.channelWeights };
+    }
+  }
   walkForwardCalibration.channelWeights = { ...weights };
 
   return {
@@ -872,18 +958,31 @@ export const refinalizePredictionSelection = async (params: {
   );
   const validTemporalDepth = Math.max(5, Math.min(resolvedTemporalDepth, drawHistory.length));
   const boundedHistory = drawHistory.slice(0, validTemporalDepth);
-  const effectiveWeights = normalizeWeights({
+  const baseEffectiveWeights = normalizeWeights({
     ...weights,
     ...(basePrediction?.walkForwardCalibration?.channelWeights || {}),
   } as AlgoWeights);
+  const hasPreTunedBase = Boolean(basePrediction?.walkForwardCalibration?.oofMetaChannelWeights);
+  const oofPrecal = !hasPreTunedBase
+    ? precalibrateWeightsWithOofStacking(drawName, boundedHistory, baseEffectiveWeights)
+    : undefined;
+  const effectiveWeights = oofPrecal ? oofPrecal.tunedWeights : baseEffectiveWeights;
 
   const features = await extractFeatures(drawName, boundedHistory, validTemporalDepth);
-  const enhancedMetrics = await computeAdvancedMetrics(
+  const rawEnhancedMetrics = await computeAdvancedMetrics(
     boundedHistory,
     drawName,
     undefined,
     resolvedHawkes
   );
+  const anomalyDetection =
+    rawEnhancedMetrics.anomalyDetection ??
+    (rawEnhancedMetrics.anomaly as Record<number, number> | undefined) ??
+    {};
+  const enhancedMetrics: EnhancedMetrics = {
+    ...rawEnhancedMetrics,
+    anomalyDetection,
+  };
 
   const syntheticContext: PredictionRuntimeContext = {
     drawName,
@@ -939,19 +1038,26 @@ export const refinalizePredictionSelection = async (params: {
     driftCorrection: forensicAdjustments.driftScores,
     dynamicWeightModifiers: mergedModifiers,
   };
-  const rescored = calculateScores(
-    features,
-    effectiveWeights,
-    enrichedMetrics,
-    boundedHistory,
-    0.90,
-    drawName
-  );
+  const canReuseBaseScores =
+    baseScores.length > 0 &&
+    !hasNonZeroForensicAdjustments(forensicAdjustments) &&
+    !hasNonZeroDynamicModifiers(mergedModifiers);
+  const rescored = canReuseBaseScores
+    ? baseScores
+    : calculateScores(
+        features,
+        effectiveWeights,
+        enrichedMetrics,
+        boundedHistory,
+        0.90,
+        drawName
+      );
   const denoisedScores = await applyPCADenoising(rescored, effectiveWeights, enrichedMetrics, 0.90);
   const preSelectionCalibration = await calibrateAndShrinkBeforeSelection(
     syntheticContext,
     denoisedScores,
-    effectiveWeights
+    effectiveWeights,
+    oofPrecal
   );
 
   const selectedSet = new Set(normalizedSelection);

@@ -227,6 +227,7 @@ export interface Prediction {
     blockBootstrapBssMean?: number;
     blockBootstrapBssStd?: number;
     channelWeights?: Record<string, number>;
+    oofMetaChannelWeights?: Record<string, number>;
     decileCalibration?: Array<{
       decile: number;
       meanPredicted: number;

@@ -1,18 +1,41 @@
 import { describe, it, expect } from "vitest";
 import {
   ALGO_TO_OOF_CHANNEL_MAP,
+  applyOofChannelWeightsToAlgoWeights,
   buildPriorChannelWeights,
   computeStackedChannelWeightsHpc,
   computeWalkForwardCalibrationHpc,
+  initializeLotoEngineWasm,
   OOF_CHANNEL_NAMES,
   CalibrationReportHpc,
 } from "../src/services/wasm/lotoEngineBridge";
 import {
   fuseChannelsLogLinearSimplex,
   calculateScores,
+  precomputeScoringStepData,
+  scoreFromPrecomputedStep,
 } from "../src/services/prediction/scoringEngine";
-import { calibrateAndShrinkBeforeSelection } from "../src/services/prediction/predictionFinalize";
-import { buildPredictionRequestContext } from "../src/services/prediction/predictionOrchestratorCore";
+import {
+  calculateMicroDNAPerNumber,
+  computeMicroDnaSpectralPowers,
+  createMicroDnaContext,
+} from "../src/services/prediction/microDnaService";
+import {
+  applyDeterministicMicroSgd,
+  clearMicroSgdStepCache,
+} from "../src/services/prediction/microSgd";
+import {
+  calibrateAndShrinkBeforeSelection,
+  evaluatePredictionStability,
+} from "../src/services/prediction/predictionFinalize";
+import {
+  buildPredictionRequestContext,
+  computeAdvancedMetricsBundle,
+  rescoreWithAdjustments,
+  runLocalPredictionPipeline,
+  scorePredictionNumbers,
+} from "../src/services/prediction/predictionOrchestratorCore";
+import { resolveForensicAdjustments } from "../src/services/prediction/forensicAdjustments";
 import { AlgoKey, DEFAULT_ALGO_WEIGHTS, AlgoWeights } from "../src/shared/prediction.types";
 import { ExtractedFeatures } from "../src/services/prediction/featureExtractor";
 import { EnhancedMetrics } from "../src/services/prediction/metrics.types";
@@ -386,4 +409,358 @@ describe("Stacking Dense des 18 Canaux & Simplexe Bayésien (AGENTS.md)", () => 
       expect(shapSum).toBeCloseTo(s.score, 6);
     }
   });
+
+  it("délègue le stacking L2 à stack_channel_weights_wasm quand WASM est initialisé", async () => {
+    const wasmReady = await initializeLotoEngineWasm();
+    const numChannels = 8;
+    const numSamples = 14;
+    const stride = 91;
+    const oofFlat = new Float64Array(numSamples * numChannels * stride);
+    const targetsFlat = new Float64Array(numSamples * stride);
+
+    for (let s = 0; s < numSamples; s++) {
+      for (let w = 1; w <= 5; w++) {
+        targetsFlat[s * stride + w] = 1.0;
+      }
+      for (let k = 0; k < numChannels; k++) {
+        const base = s * numChannels * stride + k * stride;
+        for (let n = 1; n <= 90; n++) {
+          if (k === 0) {
+            oofFlat[base + n] = n <= 5 ? 0.45 : 0.03235;
+          } else {
+            oofFlat[base + n] = 5.0 / 90.0;
+          }
+        }
+      }
+    }
+
+    const weights = computeStackedChannelWeightsHpc(oofFlat, targetsFlat, numChannels, numSamples);
+    expect(wasmReady).toBe(true);
+    expect(weights.length).toBe(numChannels);
+    const sum = Array.from(weights).reduce((a, b) => a + b, 0);
+    expect(sum).toBeCloseTo(1.0, 6);
+    // Le canal informatif [0] doit dominer les canaux uniformes
+    expect(weights[0]).toBeGreaterThan(weights[1]);
+  });
+
+  it("ferme la boucle OOF → 24 gènes continûment selon λ et préserve oofMetaChannelWeights", async () => {
+    const uniformWeights: AlgoWeights = { ...DEFAULT_ALGO_WEIGHTS };
+    const report: CalibrationReportHpc = {
+      brierScore: 0.05,
+      brierSkillScore: 0.04,
+      plattAlpha: 1.0,
+      plattBeta: 0.0,
+      empiricalReliabilityScore: 55,
+      evaluatedWindows: 15,
+      calibrationQualityLabel: "CALIBRATION_STOCHASTIQUE_STABLE",
+      logLoss: 0.2,
+      ece: 0.01,
+      liftVsRandom: 1.1,
+      meanHits: 0.3,
+      holdoutBrierSkillScore: 0.04,
+      holdoutDraws: 5,
+      blockBootstrapBssMean: 0.04,
+      blockBootstrapBssStd: 0.01,
+      decileCalibration: [],
+      channelWeights: {
+        freq: 0.40,
+        gap: 0.05,
+        mom: 0.10,
+        markov: 0.10,
+        coocc: 0.10,
+        spatial: 0.10,
+        harmonic: 0.10,
+        machine_bayes: 0.05,
+      },
+    };
+
+    // Sous λ = 0 : identité stricte (avec MACHINE_TRANSFER = 0 si sans machine)
+    const zeroLambda = applyOofChannelWeightsToAlgoWeights(uniformWeights, report, 0, false);
+    expect(zeroLambda[AlgoKey.MACHINE_TRANSFER]).toBe(0);
+    expect(zeroLambda[AlgoKey.FREQUENCY]).toBeCloseTo(1 / 23, 8);
+    expect(zeroLambda[AlgoKey.GAP_TREND]).toBeCloseTo(1 / 23, 8);
+
+    // Sous λ > 0 : le canal `freq` surperformant amplifie `FREQUENCY` par rapport aux canaux `gap`
+    const positiveLambda = applyOofChannelWeightsToAlgoWeights(uniformWeights, report, 0.8, false);
+    const total = Object.values(positiveLambda).reduce((a, b) => a + b, 0);
+    expect(total).toBeCloseTo(1.0, 8);
+    expect(positiveLambda[AlgoKey.MACHINE_TRANSFER]).toBe(0);
+    expect(positiveLambda[AlgoKey.FREQUENCY]).toBeGreaterThan(positiveLambda[AlgoKey.GAP_TREND]);
+
+    // Pipeline complet : vérifie la coexistence de channelWeights (24 gènes) et oofMetaChannelWeights (8 canaux OOF)
+    const history: DrawResult[] = [];
+    for (let i = 0; i < 24; i++) {
+      const base = (i * 5) % 85;
+      history.push({
+        id: `LOOP-${i}`,
+        drawName: "NATIONAL",
+        date: `2026-01-${String((i % 28) + 1).padStart(2, "0")}`,
+        gagnants: [base + 1, base + 2, base + 3, base + 4, base + 5],
+        machine: [],
+      });
+    }
+    const ctx = buildPredictionRequestContext("NATIONAL", history, 24, undefined, undefined, undefined, true);
+    const pred = await runLocalPredictionPipeline(ctx);
+    expect(pred.walkForwardCalibration?.oofMetaChannelWeights).toBeDefined();
+    expect(Object.keys(pred.walkForwardCalibration?.oofMetaChannelWeights || {})).toEqual(
+      expect.arrayContaining([...OOF_CHANNEL_NAMES])
+    );
+    expect(pred.walkForwardCalibration?.channelWeights?.[AlgoKey.FREQUENCY]).toBeGreaterThanOrEqual(0);
+  });
+
+  it("réutilise les scores précalculés dans evaluatePredictionStability avec parité exacte", () => {
+    const history: DrawResult[] = [];
+    for (let i = 0; i < 16; i++) {
+      const base = (i * 4) % 80;
+      history.push({
+        id: `STAB-${i}`,
+        drawName: "NATIONAL",
+        date: `2026-02-${String((i % 28) + 1).padStart(2, "0")}`,
+        gagnants: [base + 1, base + 2, base + 3, base + 4, base + 5],
+        machine: [],
+      });
+    }
+    const features: ExtractedFeatures = {
+      freqMap: new Float32Array(91).fill(3),
+      gapsMap: new Int32Array(91).fill(4),
+      markovMap: new Float32Array(91).fill(0.1),
+      affinityMap: Array.from({ length: 91 }, () => new Float32Array(91).fill(0.05)),
+      momentumMap: new Float32Array(91).fill(0.4),
+      machineTransferMap: new Float32Array(91).fill(0),
+      shadowProbabilityMap: new Float32Array(91).fill(0.1),
+      networkCorrelationMap: new Float32Array(91).fill(0.1),
+    };
+    features.freqMap[12] = 15;
+    const metrics: EnhancedMetrics = {
+      shannonEntropy: 0.9,
+      hurstExponent: 0.52,
+      statisticalBounds: {
+        median: 45,
+        q1: 22.5,
+        q3: 67.5,
+        variance: 10,
+        kurtosis: 0,
+        skewness: 0,
+        shannonEntropy: 0.9,
+        hurstExponent: 0.52,
+      },
+    };
+    const weights: AlgoWeights = { ...DEFAULT_ALGO_WEIGHTS };
+    const scores = calculateScores(features, weights, metrics, history, 0.90, "NATIONAL");
+    const selection = scores.slice(0, 5).map((s) => s.num);
+
+    const direct = evaluatePredictionStability(selection, features, weights, metrics, history, "NATIONAL");
+    const cached = evaluatePredictionStability(selection, features, weights, metrics, history, "NATIONAL", scores);
+    expect(cached).toBe(direct);
+  });
+
+  it("court-circuite le re-scoring redondant quand forensique et pattern sont neutres tout en préservant la parité exacte", async () => {
+    const history: DrawResult[] = [];
+    for (let i = 0; i < 16; i++) {
+      const base = (i * 5) % 85;
+      history.push({
+        id: `RESCORE-${i}`,
+        drawName: "NATIONAL",
+        date: `2026-03-${String((i % 28) + 1).padStart(2, "0")}`,
+        gagnants: [base + 1, base + 2, base + 3, base + 4, base + 5],
+        machine: [],
+      });
+    }
+
+    const features: ExtractedFeatures = {
+      freqMap: new Float32Array(91).fill(2),
+      gapsMap: new Int32Array(91).fill(5),
+      markovMap: new Float32Array(91).fill(0.1),
+      affinityMap: Array.from({ length: 91 }, () => new Float32Array(91).fill(0.05)),
+      momentumMap: new Float32Array(91).fill(0.4),
+      machineTransferMap: new Float32Array(91).fill(0),
+      shadowProbabilityMap: new Float32Array(91).fill(0.1),
+      networkCorrelationMap: new Float32Array(91).fill(0.1),
+    };
+    features.freqMap[19] = 16;
+
+    const weights: AlgoWeights = { ...DEFAULT_ALGO_WEIGHTS };
+    const ctx = buildPredictionRequestContext(
+      "NATIONAL",
+      history,
+      16,
+      weights,
+      undefined,
+      undefined,
+      true,
+      false,
+      null,
+      false
+    );
+    const metrics = await computeAdvancedMetricsBundle(ctx);
+    const baseScores = scorePredictionNumbers(ctx, features, weights, metrics);
+    const emptyForensic = await resolveForensicAdjustments(ctx, baseScores);
+
+    const reused = rescoreWithAdjustments(ctx, features, weights, metrics, emptyForensic, baseScores);
+    const full = rescoreWithAdjustments(ctx, features, weights, metrics, emptyForensic);
+
+    expect(reused.rescored).toBe(baseScores);
+    expect(reused.rescored).toEqual(full.rescored);
+
+    // Dès qu'un ajustement forensique non nul est présent, le re-scoring est effectivement recalculé
+    const modified = rescoreWithAdjustments(
+      ctx,
+      features,
+      weights,
+      metrics,
+      {
+        ...emptyForensic,
+        dynamicWeightModifiers: { 19: { [AlgoKey.FREQUENCY]: 0.9 } },
+      },
+      baseScores
+    );
+    expect(modified.rescored).not.toBe(baseScores);
+    expect(modified.rescored.length).toBe(90);
+  });
+
+  it("expose les 8 méta-canaux OOF, leurs priors et le gain effectif modulé par λ dans le dashboard", async () => {
+    const {
+      OOF_META_CHANNELS_CATALOG,
+      buildOofMetaChannelRows,
+      buildChannelSimplexRows,
+    } = await import("../src/components/prediction/PredictiveCalibrationAnalyticsDashboard");
+    const { ACTIVE_ALGO_COUNT } = await import("../src/shared/prediction.types");
+
+    // Vérifie la couverture exacte des 24 gènes par les 8 méta-canaux OOF du catalogue
+    const mappedGenes = OOF_CHANNEL_NAMES.flatMap(
+      (ch) => OOF_META_CHANNELS_CATALOG[ch].mappedAlgoKeys
+    );
+    expect(mappedGenes).toHaveLength(ACTIVE_ALGO_COUNT);
+    expect(new Set(mappedGenes).size).toBe(ACTIVE_ALGO_COUNT);
+
+    // Vérifie le rattachement OOF sur les lignes 24 canaux
+    const { rows: algoRows } = buildChannelSimplexRows(DEFAULT_ALGO_WEIGHTS);
+    expect(algoRows[0].oofChannel).toBeDefined();
+    expect(algoRows[0].oofChannelLabel.length).toBeGreaterThan(2);
+
+    const oofWeights: Record<string, number> = {
+      freq: 0.40,
+      gap: 0.05,
+      mom: 0.10,
+      markov: 0.10,
+      coocc: 0.10,
+      spatial: 0.10,
+      harmonic: 0.10,
+      machine_bayes: 0.05,
+    };
+
+    // λ = 0 : gain neutre 1.0 pour tous les canaux même avec poids OOF hétérogènes
+    const zeroLambda = buildOofMetaChannelRows(oofWeights, DEFAULT_ALGO_WEIGHTS, 0);
+    expect(zeroLambda.hasLearnedWeights).toBe(true);
+    expect(zeroLambda.rows).toHaveLength(OOF_CHANNEL_NAMES.length);
+    zeroLambda.rows.forEach((r) => {
+      expect(r.effectiveGain).toBeCloseTo(1.0, 8);
+    });
+    expect(zeroLambda.rows[0].channel).toBe("freq");
+    expect(zeroLambda.rows[0].learnedWeight).toBeCloseTo(0.40, 6);
+
+    // λ = 0.8 : amplifie les canaux surperformants (w_oof > w_prior) et amortit les sous-performants
+    const activeLambda = buildOofMetaChannelRows(oofWeights, DEFAULT_ALGO_WEIGHTS, 0.8);
+    const freqRow = activeLambda.rows.find((r) => r.channel === "freq")!;
+    const gapRow = activeLambda.rows.find((r) => r.channel === "gap")!;
+    expect(freqRow.deltaPct!).toBeGreaterThan(0);
+    expect(gapRow.deltaPct!).toBeLessThan(0);
+    expect(freqRow.effectiveGain).toBeGreaterThan(1.0);
+    expect(gapRow.effectiveGain).toBeLessThan(1.0);
+
+    // Sans poids OOF appris : repli propre
+    const fallback = buildOofMetaChannelRows(undefined, DEFAULT_ALGO_WEIGHTS, 0.5);
+    expect(fallback.hasLearnedWeights).toBe(false);
+    fallback.rows.forEach((r) => {
+      expect(r.learnedWeight).toBeNull();
+      expect(r.deltaPct).toBeNull();
+      expect(r.effectiveGain).toBe(1.0);
+    });
+  });
+
+  it("prouve la parité bit-à-bit de Micro-DNA, precomputeScoringStepData et Micro-SGD rapide/caché vs référence", async () => {
+    const history: DrawResult[] = [];
+    for (let i = 0; i < 36; i++) {
+      const base = (i * 7) % 80;
+      history.push({
+        id: `SGD-${i}`,
+        drawName: "SIKA",
+        date: `${String((i % 28) + 1).padStart(2, "0")}/03/2026`,
+        gagnants: [base + 1, base + 2, base + 3, base + 4, base + 5],
+        machine: [((base + 11) % 90) + 1, ((base + 23) % 90) + 1, ((base + 37) % 90) + 1, ((base + 49) % 90) + 1, ((base + 61) % 90) + 1],
+      });
+    }
+
+    // 1. Parité bit-à-bit computeMicroDnaSpectralPowers vs calculateMicroDNAPerNumber
+    const microCtx = createMicroDnaContext("SIKA", history);
+    const dnaWeights = DEFAULT_ALGO_WEIGHTS as Record<string, number>;
+    const fastPowers = computeMicroDnaSpectralPowers(microCtx, dnaWeights);
+    for (let n = 1; n <= 90; n++) {
+      const scalar = calculateMicroDNAPerNumber("SIKA", n, history, dnaWeights, microCtx);
+      expect(fastPowers[n]).toBe(scalar.spectralPower);
+    }
+
+    // 2. Parité bit-à-bit scoreFromPrecomputedStep(precomputeScoringStepData) vs calculateScores
+    const features: ExtractedFeatures = {
+      freqMap: new Float32Array(91).fill(2),
+      gapsMap: new Int32Array(91).fill(5),
+      markovMap: new Float32Array(91).fill(0.1),
+      affinityMap: Array.from({ length: 91 }, () => new Float32Array(91).fill(0.05)),
+      momentumMap: new Float32Array(91).fill(0.4),
+      machineTransferMap: new Float32Array(91).fill(0.15),
+      shadowProbabilityMap: new Float32Array(91).fill(0.1),
+      networkCorrelationMap: new Float32Array(91).fill(0.1),
+    };
+    features.freqMap[17] = 14;
+    features.gapsMap[17] = 1;
+    const metrics: EnhancedMetrics = {
+      shannonEntropy: 0.91,
+      hurstExponent: 0.56,
+      statisticalBounds: {
+        median: 45,
+        q1: 22.5,
+        q3: 67.5,
+        variance: 11,
+        kurtosis: 0,
+        skewness: 0,
+        shannonEntropy: 0.91,
+        hurstExponent: 0.56,
+      },
+    };
+    const weights: AlgoWeights = { ...DEFAULT_ALGO_WEIGHTS };
+    const baselineScores = calculateScores(features, weights, metrics, history, 0.90, "SIKA");
+    const precomputedStep = precomputeScoringStepData(features, metrics, history, "SIKA", weights);
+    const fastStepScores = scoreFromPrecomputedStep(precomputedStep, weights, 0.90);
+    expect(fastStepScores).toEqual(baselineScores);
+
+    // 3. Parité bit-à-bit applyDeterministicMicroSgd: référence non cachée vs fast cold vs fast warm
+    clearMicroSgdStepCache();
+    const sgdBaseline = await applyDeterministicMicroSgd("SIKA", weights, history, 0.91, undefined, false, 0.56, {
+      useFastScoring: false,
+    });
+    const sgdFastCold = await applyDeterministicMicroSgd("SIKA", weights, history, 0.91, undefined, false, 0.56, {
+      useFastScoring: true,
+    });
+    const sgdFastWarm = await applyDeterministicMicroSgd("SIKA", weights, history, 0.91, undefined, false, 0.56, {
+      useFastScoring: true,
+    });
+
+    expect(sgdFastCold).toEqual(sgdBaseline);
+    expect(sgdFastWarm).toEqual(sgdBaseline);
+
+    // 4. Isolation du cache vis-à-vis des numéros machine
+    const alteredMachineHistory = history.map((d, idx) =>
+      idx === 10
+        ? { ...d, machine: [90, 89, 88, 87, 86] }
+        : d
+    );
+    const alteredBaseline = await applyDeterministicMicroSgd("SIKA", weights, alteredMachineHistory, 0.91, undefined, false, 0.56, {
+      useFastScoring: false,
+    });
+    const alteredFast = await applyDeterministicMicroSgd("SIKA", weights, alteredMachineHistory, 0.91, undefined, false, 0.56, {
+      useFastScoring: true,
+    });
+    expect(alteredFast).toEqual(alteredBaseline);
+  });
 });
+

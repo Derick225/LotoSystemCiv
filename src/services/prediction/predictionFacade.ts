@@ -20,9 +20,13 @@ export {
   calibrateAndShrinkBeforeSelection,
   evaluatePredictionStability,
   finalizePredictionPayload,
+  precalibrateWeightsWithOofStacking,
   refinalizePredictionSelection,
 } from "./predictionFinalize";
-export type { PreSelectionCalibrationResult } from "./predictionFinalize";
+export type {
+  PreSelectionCalibrationResult,
+  PreScoringOofCalibration,
+} from "./predictionFinalize";
 export {
   generateMasterPrediction,
   generateMasterPredictionCore,

@@ -23,6 +23,10 @@ import {
 } from "../prediction/systemInertiaEngine";
 import { extractDrawNumbers, extractFeatures } from "../prediction/featureExtractor";
 import { calculateScores } from "../prediction/scoringEngine";
+import {
+  deriveSkillShrinkage,
+  shrinkProbabilityVector,
+} from "../prediction/empiricalSkillCalibration";
 import { calculateStatisticalBounds } from "../mathService";
 import {
   NULL_BALL_PROB,
@@ -76,6 +80,121 @@ const scoresRecordToCalibratedProbabilities = (
   }
   return probs;
 };
+
+/**
+ * Calibrateur Empirical-Bayes strictement causal (pas à pas Walk-Forward) :
+ * À l'étape s, estime λ_s exclusivement à partir des erreurs OOS passées 0..s-1
+ * avant toute observation du tirage cible s, puis contracte p_raw vers 5/90 via James-Stein logistique.
+ */
+export class CausalOosBayesianCalibrator {
+  private readonly rawBriers: number[] = [];
+  private readonly nullBriers: number[] = [];
+  private readonly uniformVector90: number[];
+
+  constructor() {
+    this.uniformVector90 = new Array(90).fill(NULL_BALL_PROB);
+  }
+
+  public get stepCount(): number {
+    return this.rawBriers.length;
+  }
+
+  public getCurrentEstimate(): ReturnType<typeof deriveSkillShrinkage> {
+    const s = this.rawBriers.length;
+    if (s === 0) {
+      return deriveSkillShrinkage({ evaluatedWindows: 0 });
+    }
+    let sumRaw = 0;
+    let sumNull = 0;
+    const perStepBss: number[] = new Array(s);
+    for (let i = 0; i < s; i++) {
+      const r = this.rawBriers[i];
+      const n = this.nullBriers[i];
+      sumRaw += r;
+      sumNull += n;
+      perStepBss[i] = n > 0 ? 1 - r / n : 0;
+    }
+    const cumulativeBss = sumNull > 0 ? 1 - sumRaw / sumNull : 0;
+    if (s === 1) {
+      return deriveSkillShrinkage({
+        evaluatedWindows: 1,
+        brierSkillScore: cumulativeBss,
+      });
+    }
+    let meanStepBss = 0;
+    for (let i = 0; i < s; i++) meanStepBss += perStepBss[i];
+    meanStepBss /= s;
+    let varStep = 0;
+    for (let i = 0; i < s; i++) {
+      const d = perStepBss[i] - meanStepBss;
+      varStep += d * d;
+    }
+    const se = Math.sqrt(varStep / (s * (s - 1)));
+    return deriveSkillShrinkage({
+      evaluatedWindows: s,
+      brierSkillScore: cumulativeBss,
+      blockBootstrapBssMean: cumulativeBss,
+      blockBootstrapBssStd: Math.max(se, 1 / Math.sqrt(s)),
+    });
+  }
+
+  /**
+   * Retourne les probabilités calibrées (index 1..90) sans connaître la cible courante.
+   */
+  public calibrateStep(rawProbs91: readonly number[]): {
+    calibratedProbs91: number[];
+    lambdaApplied: number;
+  } {
+    const estimate = this.getCurrentEstimate();
+    const rawVec90 = new Array<number>(90);
+    for (let n = 1; n <= 90; n++) {
+      const v = rawProbs91[n];
+      rawVec90[n - 1] = Number.isFinite(v) && v > 0 ? v : NULL_BALL_PROB;
+    }
+    const shrunk90 =
+      estimate.shrinkage > 0
+        ? shrinkProbabilityVector(rawVec90, estimate.shrinkage)
+        : this.uniformVector90;
+
+    const calibratedProbs91 = new Array<number>(91);
+    calibratedProbs91[0] = 0;
+    for (let n = 1; n <= 90; n++) {
+      calibratedProbs91[n] = Math.min(1, Math.max(0, shrunk90[n - 1]));
+    }
+    return {
+      calibratedProbs91,
+      lambdaApplied: estimate.shrinkage,
+    };
+  }
+
+  public evaluateStep(
+    rawProbs91: readonly number[],
+    actualWinners: readonly number[]
+  ): {
+    calibratedProbs91: number[];
+    brierStep: number;
+    nullBrierStep: number;
+    lambdaApplied: number;
+  } {
+    const { calibratedProbs91, lambdaApplied } = this.calibrateStep(rawProbs91);
+    const { brierStep, nullBrierStep } = computeOosStepBrier(
+      calibratedProbs91,
+      actualWinners
+    );
+    const { brierStep: rawBrierStep } = computeOosStepBrier(
+      rawProbs91,
+      actualWinners
+    );
+    this.rawBriers.push(rawBrierStep);
+    this.nullBriers.push(nullBrierStep);
+    return {
+      calibratedProbs91,
+      brierStep,
+      nullBrierStep,
+      lambdaApplied,
+    };
+  }
+}
 
 // ============================================================================
 // 1. ORCHESTRATION HARMONIQUE : VALIDATION OOS & MATRICE SOURCE -> CIBLE
@@ -221,6 +340,7 @@ export const evaluateOrchestrationWalkForwardOos = (params: {
     Math.min(params.depth ?? 25, maxEvaluatable)
   );
   const steps: OosStepObservation[] = [];
+  const calibrator = new CausalOosBayesianCalibrator();
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -234,10 +354,13 @@ export const evaluateOrchestrationWalkForwardOos = (params: {
     const actual = targetDraw.gagnants;
     const hits = predicted.filter((n) => actual.includes(n));
 
-    const probs = scoresRecordToCalibratedProbabilities(
+    const rawProbs = scoresRecordToCalibratedProbabilities(
       pipeline.calibratedScores
     );
-    const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+    const { brierStep, nullBrierStep } = calibrator.evaluateStep(
+      rawProbs,
+      actual
+    );
     const { hurstStep, entropyStep } = measureHistoryRegimeStep(pastHistory);
 
     steps.push({
@@ -382,6 +505,11 @@ export const evaluateCombinationsWalkForwardOos = (params: {
     entropy_optimal: [],
     reduced: [],
   };
+  const calibratorByStrat: Record<WheelStrategyKey, CausalOosBayesianCalibrator> = {
+    nexus_simplex: new CausalOosBayesianCalibrator(),
+    entropy_optimal: new CausalOosBayesianCalibrator(),
+    reduced: new CausalOosBayesianCalibrator(),
+  };
   const bestHitCountByStrat: Record<WheelStrategyKey, number> = {
     nexus_simplex: 0,
     entropy_optimal: 0,
@@ -450,7 +578,7 @@ export const evaluateCombinationsWalkForwardOos = (params: {
         }
       }
 
-      const { brierStep, nullBrierStep } = computeOosStepBrier(
+      const { brierStep, nullBrierStep } = calibratorByStrat[strat].evaluateStep(
         wheelProbs,
         actual
       );
@@ -782,6 +910,12 @@ export const evaluateClusteringWalkForwardOos = (params: {
     Dormeur: [],
     Neutre: [],
   };
+  const calibratorByCluster: Record<ClusterKind, CausalOosBayesianCalibrator> = {
+    Sprinter: new CausalOosBayesianCalibrator(),
+    Marathonien: new CausalOosBayesianCalibrator(),
+    Dormeur: new CausalOosBayesianCalibrator(),
+    Neutre: new CausalOosBayesianCalibrator(),
+  };
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -811,8 +945,11 @@ export const evaluateClusteringWalkForwardOos = (params: {
         rawScores[m.number] =
           memberBoost + 0.25 * Math.tanh(m.recentFreq / 10) - 0.1 * Math.tanh(m.currentGap / 30);
       }
-      const probs = scoresRecordToCalibratedProbabilities(rawScores);
-      const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+      const rawProbs = scoresRecordToCalibratedProbabilities(rawScores);
+      const { brierStep, nullBrierStep } = calibratorByCluster[cluster].evaluateStep(
+        rawProbs,
+        actual
+      );
 
       stepsByCluster[cluster].push({
         stepIndex: stepsByCluster[cluster].length + 1,
@@ -1025,6 +1162,7 @@ export const evaluateMachineTransferWalkForwardOos = (params: {
     Math.min(params.depth ?? 25, clean.length - 6)
   );
   const steps: OosStepObservation[] = [];
+  const calibrator = new CausalOosBayesianCalibrator();
   let directHitsSum = 0;
   let stepsWithDirectHit = 0;
 
@@ -1086,9 +1224,12 @@ export const evaluateMachineTransferWalkForwardOos = (params: {
     directHitsSum += directHits;
     if (directHits > 0) stepsWithDirectHit++;
 
-    // Calibration bayésienne empirique lissée vers H0 proportionnellement à l'évidence
-    const probs = scoresRecordToCalibratedProbabilities(rawScores);
-    const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+    // Calibration bayésienne empirique causale vers H0 proportionnellement à l'évidence
+    const rawProbs = scoresRecordToCalibratedProbabilities(rawScores);
+    const { brierStep, nullBrierStep } = calibrator.evaluateStep(
+      rawProbs,
+      actual
+    );
     const { hurstStep, entropyStep } = measureHistoryRegimeStep(pastHistory);
 
     steps.push({
@@ -1163,6 +1304,7 @@ export const evaluateFusionWalkForwardOos = (params: {
     Math.min(params.depth ?? 18, clean.length - 6)
   );
   const steps: OosStepObservation[] = [];
+  const calibrator = new CausalOosBayesianCalibrator();
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -1190,8 +1332,11 @@ export const evaluateFusionWalkForwardOos = (params: {
     const predicted = [...fusion.finalTicket].sort((a, b) => a - b);
     const actual = targetDraw.gagnants;
     const hits = predicted.filter((n) => actual.includes(n));
-    const probs = scoresRecordToCalibratedProbabilities(scoreRecord);
-    const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+    const rawProbs = scoresRecordToCalibratedProbabilities(scoreRecord);
+    const { brierStep, nullBrierStep } = calibrator.evaluateStep(
+      rawProbs,
+      actual
+    );
     const { hurstStep, entropyStep } = measureHistoryRegimeStep(pastHistory);
 
     steps.push({
@@ -1359,6 +1504,9 @@ export const evaluateOracleBaseWalkForwardOos = async (params: {
   const activeSteps: OosStepObservation[] = [];
   const uniformSteps: OosStepObservation[] = [];
   const epiSteps: OosStepObservation[] = [];
+  const activeCalibrator = new CausalOosBayesianCalibrator();
+  const uniformCalibrator = new CausalOosBayesianCalibrator();
+  const epiCalibrator = new CausalOosBayesianCalibrator();
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -1377,7 +1525,10 @@ export const evaluateOracleBaseWalkForwardOos = async (params: {
     const { hurstStep, entropyStep } = measureHistoryRegimeStep(pastHistory);
     const actual = targetDraw.gagnants;
 
-    const scoreStep = (w: AlgoWeights): OosStepObservation => {
+    const scoreStep = (
+      w: AlgoWeights,
+      calibrator: CausalOosBayesianCalibrator
+    ): OosStepObservation => {
       const scored = calculateScores(
         features,
         w,
@@ -1395,8 +1546,8 @@ export const evaluateOracleBaseWalkForwardOos = async (params: {
         .map((s) => s.num)
         .sort((a, b) => a - b);
       const hits = predicted.filter((n) => actual.includes(n));
-      const probs = scoresRecordToCalibratedProbabilities(rawScores);
-      const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+      const rawProbs = scoresRecordToCalibratedProbabilities(rawScores);
+      const { brierStep, nullBrierStep } = calibrator.evaluateStep(rawProbs, actual);
       return {
         stepIndex: 0,
         drawDate: targetDraw.date,
@@ -1412,16 +1563,16 @@ export const evaluateOracleBaseWalkForwardOos = async (params: {
       };
     };
 
-    const sActive = scoreStep(effectiveWeights);
+    const sActive = scoreStep(effectiveWeights, activeCalibrator);
     sActive.stepIndex = activeSteps.length + 1;
     activeSteps.push(sActive);
 
-    const sUniform = scoreStep(uniformWeights);
+    const sUniform = scoreStep(uniformWeights, uniformCalibrator);
     sUniform.stepIndex = uniformSteps.length + 1;
     uniformSteps.push(sUniform);
 
     if (effectiveEpi) {
-      const sEpi = scoreStep(effectiveEpi);
+      const sEpi = scoreStep(effectiveEpi, epiCalibrator);
       sEpi.stepIndex = epiSteps.length + 1;
       epiSteps.push(sEpi);
     }
@@ -1744,6 +1895,9 @@ export const evaluateIaNeuroVectorWalkForwardOos = async (params: {
   const activeSteps: OosStepObservation[] = [];
   const uniformSteps: OosStepObservation[] = [];
   const epiSteps: OosStepObservation[] = [];
+  const activeCalibrator = new CausalOosBayesianCalibrator();
+  const uniformCalibrator = new CausalOosBayesianCalibrator();
+  const epiCalibrator = new CausalOosBayesianCalibrator();
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -1773,7 +1927,10 @@ export const evaluateIaNeuroVectorWalkForwardOos = async (params: {
     if (!hasMachine) causalRegimeWeights[AlgoKey.MACHINE_TRANSFER] = 0;
 
     const actual = targetDraw.gagnants;
-    const scoreStep = (w: AlgoWeights): OosStepObservation => {
+    const scoreStep = (
+      w: AlgoWeights,
+      calibrator: CausalOosBayesianCalibrator
+    ): OosStepObservation => {
       const scored = calculateScores(
         features,
         w,
@@ -1791,8 +1948,8 @@ export const evaluateIaNeuroVectorWalkForwardOos = async (params: {
         .map((s) => s.num)
         .sort((a, b) => a - b);
       const hits = predicted.filter((n) => actual.includes(n));
-      const probs = scoresRecordToCalibratedProbabilities(rawScores);
-      const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+      const rawProbs = scoresRecordToCalibratedProbabilities(rawScores);
+      const { brierStep, nullBrierStep } = calibrator.evaluateStep(rawProbs, actual);
       return {
         stepIndex: 0,
         drawDate: targetDraw.date,
@@ -1808,16 +1965,16 @@ export const evaluateIaNeuroVectorWalkForwardOos = async (params: {
       };
     };
 
-    const sActive = scoreStep(normalizeWeights(causalRegimeWeights));
+    const sActive = scoreStep(normalizeWeights(causalRegimeWeights), activeCalibrator);
     sActive.stepIndex = activeSteps.length + 1;
     activeSteps.push(sActive);
 
-    const sUniform = scoreStep(uniformWeights);
+    const sUniform = scoreStep(uniformWeights, uniformCalibrator);
     sUniform.stepIndex = uniformSteps.length + 1;
     uniformSteps.push(sUniform);
 
     if (effectiveEpi) {
-      const sEpi = scoreStep(effectiveEpi);
+      const sEpi = scoreStep(effectiveEpi, epiCalibrator);
       sEpi.stepIndex = epiSteps.length + 1;
       epiSteps.push(sEpi);
     }
@@ -1875,6 +2032,8 @@ export const evaluateInertiaCyberneticWalkForwardOos = async (params: {
 
   const activeSteps: OosStepObservation[] = [];
   const uniformSteps: OosStepObservation[] = [];
+  const activeCalibrator = new CausalOosBayesianCalibrator();
+  const uniformCalibrator = new CausalOosBayesianCalibrator();
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -1895,8 +2054,11 @@ export const evaluateInertiaCyberneticWalkForwardOos = async (params: {
       .map((s) => s.num)
       .sort((a, b) => a - b);
     const hits = predicted.filter((n) => actual.includes(n));
-    const probs = scoresRecordToCalibratedProbabilities(rawScores);
-    const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+    const rawProbs = scoresRecordToCalibratedProbabilities(rawScores);
+    const { brierStep, nullBrierStep } = activeCalibrator.evaluateStep(
+      rawProbs,
+      actual
+    );
 
     activeSteps.push({
       stepIndex: activeSteps.length + 1,
@@ -1933,8 +2095,8 @@ export const evaluateInertiaCyberneticWalkForwardOos = async (params: {
       .map((s) => s.num)
       .sort((a, b) => a - b);
     const uHits = uPred.filter((n) => actual.includes(n));
-    const uProbs = scoresRecordToCalibratedProbabilities(uRaw);
-    const uBrier = computeOosStepBrier(uProbs, actual);
+    const uRawProbs = scoresRecordToCalibratedProbabilities(uRaw);
+    const uBrier = uniformCalibrator.evaluateStep(uRawProbs, actual);
 
     uniformSteps.push({
       stepIndex: uniformSteps.length + 1,
@@ -2000,6 +2162,8 @@ export const evaluateNeuralGraphWalkForwardOos = async (params: {
 
   const activeSteps: OosStepObservation[] = [];
   const uniformSteps: OosStepObservation[] = [];
+  const activeCalibrator = new CausalOosBayesianCalibrator();
+  const uniformCalibrator = new CausalOosBayesianCalibrator();
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -2052,8 +2216,11 @@ export const evaluateNeuralGraphWalkForwardOos = async (params: {
       .map((s) => s.num)
       .sort((a, b) => a - b);
     const hits = predicted.filter((n) => actual.includes(n));
-    const probs = scoresRecordToCalibratedProbabilities(rawScores);
-    const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+    const rawProbs = scoresRecordToCalibratedProbabilities(rawScores);
+    const { brierStep, nullBrierStep } = activeCalibrator.evaluateStep(
+      rawProbs,
+      actual
+    );
 
     activeSteps.push({
       stepIndex: activeSteps.length + 1,
@@ -2090,8 +2257,8 @@ export const evaluateNeuralGraphWalkForwardOos = async (params: {
       .map((s) => s.num)
       .sort((a, b) => a - b);
     const uHits = uPred.filter((n) => actual.includes(n));
-    const uProbs = scoresRecordToCalibratedProbabilities(uRaw);
-    const uBrier = computeOosStepBrier(uProbs, actual);
+    const uRawProbs = scoresRecordToCalibratedProbabilities(uRaw);
+    const uBrier = uniformCalibrator.evaluateStep(uRawProbs, actual);
 
     uniformSteps.push({
       stepIndex: uniformSteps.length + 1,
@@ -2161,6 +2328,8 @@ export const evaluateSignalDomainWalkForwardOos = async (params: {
 
   const activeSteps: OosStepObservation[] = [];
   const uniformSteps: OosStepObservation[] = [];
+  const activeCalibrator = new CausalOosBayesianCalibrator();
+  const uniformCalibrator = new CausalOosBayesianCalibrator();
 
   for (let j = evalDepth; j >= 1; j--) {
     const targetDraw = clean[j - 1];
@@ -2178,7 +2347,10 @@ export const evaluateSignalDomainWalkForwardOos = async (params: {
     const { hurstStep, entropyStep } = measureHistoryRegimeStep(pastHistory);
     const actual = targetDraw.gagnants;
 
-    const scoreStep = (w: AlgoWeights): OosStepObservation => {
+    const scoreStep = (
+      w: AlgoWeights,
+      calibrator: CausalOosBayesianCalibrator
+    ): OosStepObservation => {
       const scored = calculateScores(
         features,
         w,
@@ -2194,8 +2366,8 @@ export const evaluateSignalDomainWalkForwardOos = async (params: {
         .map((s) => s.num)
         .sort((a, b) => a - b);
       const hits = predicted.filter((n) => actual.includes(n));
-      const probs = scoresRecordToCalibratedProbabilities(rawScores);
-      const { brierStep, nullBrierStep } = computeOosStepBrier(probs, actual);
+      const rawProbs = scoresRecordToCalibratedProbabilities(rawScores);
+      const { brierStep, nullBrierStep } = calibrator.evaluateStep(rawProbs, actual);
       return {
         stepIndex: 0,
         drawDate: targetDraw.date,
@@ -2211,11 +2383,11 @@ export const evaluateSignalDomainWalkForwardOos = async (params: {
       };
     };
 
-    const sActive = scoreStep(effectiveWeights);
+    const sActive = scoreStep(effectiveWeights, activeCalibrator);
     sActive.stepIndex = activeSteps.length + 1;
     activeSteps.push(sActive);
 
-    const sUniform = scoreStep(uniformWeights);
+    const sUniform = scoreStep(uniformWeights, uniformCalibrator);
     sUniform.stepIndex = uniformSteps.length + 1;
     uniformSteps.push(sUniform);
   }

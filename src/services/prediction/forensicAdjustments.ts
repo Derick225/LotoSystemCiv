@@ -189,6 +189,45 @@ export const applyForensicAdjustments = async (
   };
 };
 
+export const hasNonZeroScoreMap = (map?: Record<number, number>): boolean => {
+  if (!map) return false;
+  for (const key in map) {
+    const val = map[key];
+    if (typeof val === "number" && Number.isFinite(val) && val !== 0) {
+      return true;
+    }
+  }
+  return false;
+};
+
+export const hasNonZeroDynamicModifiers = (
+  mods?: Record<number, Partial<Record<string, number>>>
+): boolean => {
+  if (!mods) return false;
+  for (const numKey in mods) {
+    const perAlgo = mods[numKey];
+    if (!perAlgo) continue;
+    for (const algoKey in perAlgo) {
+      const val = perAlgo[algoKey];
+      if (typeof val === "number" && Number.isFinite(val) && val !== 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+export const hasNonZeroForensicAdjustments = (forensicAdjustments: {
+  proximityScores?: Record<number, number>;
+  missedScores?: Record<number, number>;
+  driftScores?: Record<number, number>;
+  dynamicWeightModifiers?: Record<number, Partial<Record<string, number>>>;
+}): boolean =>
+  hasNonZeroScoreMap(forensicAdjustments.proximityScores) ||
+  hasNonZeroScoreMap(forensicAdjustments.missedScores) ||
+  hasNonZeroScoreMap(forensicAdjustments.driftScores) ||
+  hasNonZeroDynamicModifiers(forensicAdjustments.dynamicWeightModifiers);
+
 export const resolveForensicAdjustments = async (
   context: PredictionRuntimeContext,
   baseScores: ScoredNumber[]
@@ -200,6 +239,18 @@ export const resolveForensicAdjustments = async (
   dynamicWeightModifiers: Record<number, Partial<Record<string, number>>>;
   oracleDriftMap: Record<string, number>;
 }> => {
+  // Fast-path neutre : évite le calcul de médiane, écart-type et detectGameRegime quand l'optimisation forensique est inactive
+  if (!context.isForensicOptimized) {
+    return {
+      recentReports: [],
+      proximityScores: {},
+      missedScores: {},
+      driftScores: {},
+      dynamicWeightModifiers: {},
+      oracleDriftMap: {},
+    };
+  }
+
   const algoBreakdowns: Record<number, Record<string, number>> = {};
   baseScores.forEach(curr => {
     algoBreakdowns[curr.num] = curr.breakdown;

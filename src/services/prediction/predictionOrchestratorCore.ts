@@ -25,11 +25,16 @@ import { getLocalForensicReports } from "../postPredictionAnalysisService";
 
 // Split module imports
 import { TUNING, applyDeterministicMicroSgd, hashHistoryContent, getMedian, getStdDev } from "./microSgd";
-import { resolveForensicAdjustments } from "./forensicAdjustments";
+import {
+  resolveForensicAdjustments,
+  hasNonZeroForensicAdjustments,
+  hasNonZeroDynamicModifiers,
+} from "./forensicAdjustments";
 import { getStoreStateSafely, handleScenarioADegradedPrediction, tryCloudPrediction } from "./predictionScenarios";
 import {
   calibrateAndShrinkBeforeSelection,
   finalizePredictionPayload,
+  precalibrateWeightsWithOofStacking,
   type PreSelectionCalibrationResult,
 } from "./predictionFinalize";
 import { SHRINKAGE_CALIBRATION } from "./calibrationConstants";
@@ -168,7 +173,13 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
   await yieldToUi();
 
   context.onProgress?.(10, "Optimisation des hyperparamètres...");
-  const weights = await resolvePredictionWeights(context);
+  const baseWeights = await resolvePredictionWeights(context);
+  await yieldToUi();
+
+  context.onProgress?.(20, "Calibration OOF & pondération bayésienne des 24 canaux...");
+  const boundedHistory = context.history.slice(0, context.validTemporalDepth);
+  const oofPrecal = precalibrateWeightsWithOofStacking(context.drawName, boundedHistory, baseWeights);
+  const weights = oofPrecal.tunedWeights;
   await yieldToUi();
 
   context.onProgress?.(30, "Calcul des métriques avancées...");
@@ -188,15 +199,22 @@ export const runLocalPredictionPipeline = async (context: PredictionRuntimeConte
   await yieldToUi();
 
   context.onProgress?.(85, "Double Aveugle : Alignement avec les rapports d'autopsie...");
-  const { rescored, enhancedMetrics } = rescoreWithAdjustments(context, features, weights, advancedMetrics, forensicAdjustments);
+  const { rescored, enhancedMetrics } = rescoreWithAdjustments(
+    context,
+    features,
+    weights,
+    advancedMetrics,
+    forensicAdjustments,
+    baseScores
+  );
   await yieldToUi();
 
   context.onProgress?.(88, "Désensibilisation au bruit (PCA)...");
   const denoised = await applyPredictionDenoising(context, rescored, weights, enhancedMetrics);
   await yieldToUi();
 
-  context.onProgress?.(92, "Calibration Walk-Forward OOF & Shrinkage Empirical-Bayes...");
-  const calibration = await calibrateAndShrinkBeforeSelection(context, denoised, weights);
+  context.onProgress?.(92, "Calibration Platt & Shrinkage Empirical-Bayes...");
+  const calibration = await calibrateAndShrinkBeforeSelection(context, denoised, weights, oofPrecal);
   await yieldToUi();
 
   context.onProgress?.(96, "Formulation finale et sélection des combinaisons...");
@@ -230,11 +248,13 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
   await yieldToUi();
   initializeLcgForDraw(context.drawName);
 
-  const weights = normalizeWeights(context.weightsToUse || (await getAlgoWeights(context.drawName)));
+  const baseWeights = normalizeWeights(context.weightsToUse || (await getAlgoWeights(context.drawName)));
 
   context.onProgress?.(30, "Calcul des métriques essentielles...");
   await yieldToUi();
   const subHistory = context.history.slice(0, context.validTemporalDepth);
+  const oofPrecal = precalibrateWeightsWithOofStacking(context.drawName, subHistory, baseWeights);
+  const weights = oofPrecal.tunedWeights;
   const statisticalBounds = calculateStatisticalBounds(subHistory);
   
   const advancedMetrics: EnhancedMetrics = {
@@ -260,9 +280,9 @@ export const runLocalSimplifiedPipeline = async (context: PredictionRuntimeConte
     subHistory
   );
 
-  context.onProgress?.(85, "Calibration Walk-Forward OOF & Shrinkage Empirical-Bayes...");
+  context.onProgress?.(85, "Calibration Platt & Shrinkage Empirical-Bayes...");
   await yieldToUi();
-  const calibration = await calibrateAndShrinkBeforeSelection(context, baseScores, weights);
+  const calibration = await calibrateAndShrinkBeforeSelection(context, baseScores, weights, oofPrecal);
 
   context.onProgress?.(92, "Formulation finale et sélection (Mode Secours)...");
   await yieldToUi();
@@ -371,8 +391,21 @@ export const computeAdvancedMetricsBundle = async (context: PredictionRuntimeCon
     context.useSpatioTemporalHawkes,
     context.metrics
   );
-  if (context.epigenomeGuidance?.scoringContext) {
-    computed.epigenomeContext = context.epigenomeGuidance.scoringContext;
+  const anomalyDetection =
+    computed.anomalyDetection ??
+    (computed.anomaly as Record<number, number> | undefined) ??
+    {};
+  const epigenomeContext =
+    computed.epigenomeContext ?? context.epigenomeGuidance?.scoringContext ?? null;
+  if (
+    computed.anomalyDetection !== anomalyDetection ||
+    (computed.epigenomeContext ?? null) !== epigenomeContext
+  ) {
+    return {
+      ...computed,
+      anomalyDetection,
+      epigenomeContext,
+    };
   }
   return computed;
 };
@@ -413,7 +446,8 @@ export const rescoreWithAdjustments = (
     driftScores: Record<number, number>;
     dynamicWeightModifiers: Record<number, Partial<Record<string, number>>>;
     oracleDriftMap: Record<string, number>;
-  }
+  },
+  baseScores?: ScoredNumber[]
 ): { rescored: ScoredNumber[]; enhancedMetrics: EnhancedMetrics } => {
   const boundedHistory = context.history.slice(0, context.validTemporalDepth);
   const mergedModifiers: Record<number, Partial<Record<string, number>>> = {};
@@ -438,6 +472,13 @@ export const rescoreWithAdjustments = (
     }
   }
 
+  const anomalyDetection =
+    advancedMetrics.anomalyDetection ??
+    (advancedMetrics.anomaly as Record<number, number> | undefined) ??
+    {};
+  const epigenomeContext =
+    advancedMetrics.epigenomeContext ?? context.epigenomeGuidance?.scoringContext ?? null;
+
   const enhancedMetrics: EnhancedMetrics = {
     ...advancedMetrics,
     proximityDiagnostic: forensicAdjustments.proximityScores,
@@ -445,21 +486,33 @@ export const rescoreWithAdjustments = (
     driftCorrection: forensicAdjustments.driftScores,
     symbioticClusters: {},
     entropyRegime: {},
-    anomalyDetection: (advancedMetrics.anomaly as Record<number, number> | undefined) || {},
+    anomalyDetection,
     symbioticContext: context.symbioticContext,
     dynamicWeightModifiers: mergedModifiers,
-    epigenomeContext:
-      advancedMetrics.epigenomeContext ?? context.epigenomeGuidance?.scoringContext ?? null,
+    epigenomeContext,
   };
 
-  const rescored = calculateScores(
-    features,
-    weights,
-    enhancedMetrics,
-    boundedHistory,
-    0.90,
-    context.drawName
-  );
+  // Court-circuit sans perte mathématique : lorsque ni l'ajustement forensique ni la
+  // convergence multi-cycles n'introduisent de delta et que anomalyDetection/epigenomeContext
+  // étaient déjà alignés lors du premier scoring, calculateScores est déterministiquement identique.
+  const canReuseBaseScores =
+    Array.isArray(baseScores) &&
+    baseScores.length > 0 &&
+    !hasNonZeroForensicAdjustments(forensicAdjustments) &&
+    !hasNonZeroDynamicModifiers(mergedModifiers) &&
+    advancedMetrics.anomalyDetection === anomalyDetection &&
+    (advancedMetrics.epigenomeContext ?? null) === epigenomeContext;
+
+  const rescored = canReuseBaseScores
+    ? baseScores
+    : calculateScores(
+        features,
+        weights,
+        enhancedMetrics,
+        boundedHistory,
+        0.90,
+        context.drawName
+      );
 
   return { rescored, enhancedMetrics };
 };

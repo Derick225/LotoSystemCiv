@@ -8,7 +8,12 @@ import {
   computeEmpiricalBayesProofCredibility,
 } from "./weightsManager";
 import { extractFeatures } from "./featureExtractor";
-import { calculateScores } from "./scoringEngine";
+import {
+  calculateScores,
+  precomputeScoringStepData,
+  scoreFromPrecomputedStep,
+  type PrecomputedScoreStep,
+} from "./scoringEngine";
 import { computeAdvancedMetrics } from "./advancedMetricsCalculator";
 import { calculateFractalIndex } from "../mathService";
 
@@ -54,6 +59,45 @@ export const hashHistoryContent = (history: DrawResult[]): string => {
   return (h >>> 0).toString(16);
 };
 
+const hashHistoryStepKey = (history: DrawResult[]): string => {
+  let h = 0x811c9dc5;
+  for (const d of history) {
+    const s = `${d.drawName || ""}|${d.date}|${(d.gagnants || []).join(",")}|${(d.machine || []).join(",")}`;
+    for (let i = 0; i < s.length; i++) {
+      h ^= s.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+  }
+  return `${history.length}_${(h >>> 0).toString(16)}`;
+};
+
+const MAX_MICRO_SGD_STEP_CACHE_ENTRIES = 150;
+const MICRO_SGD_STEP_CACHE = new Map<string, PrecomputedScoreStep>();
+
+const getCachedStepData = (key: string): PrecomputedScoreStep | undefined => {
+  const hit = MICRO_SGD_STEP_CACHE.get(key);
+  if (!hit) return undefined;
+  MICRO_SGD_STEP_CACHE.delete(key);
+  MICRO_SGD_STEP_CACHE.set(key, hit);
+  return hit;
+};
+
+const setCachedStepData = (key: string, step: PrecomputedScoreStep): void => {
+  if (MICRO_SGD_STEP_CACHE.has(key)) {
+    MICRO_SGD_STEP_CACHE.delete(key);
+  } else if (MICRO_SGD_STEP_CACHE.size >= MAX_MICRO_SGD_STEP_CACHE_ENTRIES) {
+    const oldestKey = MICRO_SGD_STEP_CACHE.keys().next().value;
+    if (oldestKey !== undefined) {
+      MICRO_SGD_STEP_CACHE.delete(oldestKey);
+    }
+  }
+  MICRO_SGD_STEP_CACHE.set(key, step);
+};
+
+export const clearMicroSgdStepCache = (): void => {
+  MICRO_SGD_STEP_CACHE.clear();
+};
+
 type AlgoBundle = EnhancedMetrics;
 
 export const buildAlgoBundle = async (
@@ -63,6 +107,10 @@ export const buildAlgoBundle = async (
 ): Promise<AlgoBundle> => {
   return await computeAdvancedMetrics(subHistory, drawName, {}, useSpatioTemporalHawkes);
 };
+
+export interface MicroSgdOptions {
+  useFastScoring?: boolean;
+}
 
 /**
  * Micro-ajustement continu des poids par descente de gradient (SGD)
@@ -76,8 +124,10 @@ export const applyDeterministicMicroSgd = async (
   learningRateOverride: number | undefined,
   useSpatioTemporalHawkes: boolean,
   hurstOverride?: number,
+  options?: MicroSgdOptions,
 ): Promise<AlgoWeights> => {
   let adjustedWeights = { ...weights };
+  const useFastScoring = options?.useFastScoring !== false;
 
   // Guard 1: Ne l'exécuter que si history.length >= 25
   if (history.length < 25) {
@@ -110,13 +160,16 @@ export const applyDeterministicMicroSgd = async (
   const proofMap = stableProofHistory.length >= 5
     ? evaluateAlgoEmpiricalProof(drawName, stableProofHistory)
     : null;
+  const proofHash = stableProofHistory.length >= 5 ? hashHistoryStepKey(stableProofHistory) : "none";
 
   // Pré-calcul des hashes de sous-historiques hors boucle pour éviter O(K × N) hachages
   const subHistoryHashes: string[] = new Array(K);
   for (let t = K - 1; t >= 0; t--) {
     const rawSub = history.slice(t + 1);
     const sub = rawSub.slice(0, Math.min(60, rawSub.length));
-    subHistoryHashes[t] = `${sub.length}_${hashHistoryContent(sub)}`;
+    subHistoryHashes[t] = useFastScoring
+      ? hashHistoryStepKey(sub)
+      : `${sub.length}_${hashHistoryContent(sub)}`;
   }
 
   // Cache des bundles d'algos par hash de sous-historique
@@ -137,20 +190,45 @@ export const applyDeterministicMicroSgd = async (
     attempted++;
 
     try {
-      // Bundle mémoïsé par hash du sous-historique (mode allégé sans Hawkes spatio-temporel lourd pour le SGD intermédiaire)
       const subHash = subHistoryHashes[t];
-      let subMetrics = bundleCache.get(subHash);
-      if (!subMetrics) {
-        subMetrics = await buildAlgoBundle(subHistory, drawName, false);
-        bundleCache.set(subHash, subMetrics);
-      }
+      let scoredNumbers;
 
-      const subFeatures = await extractFeatures(drawName, subHistory);
-      const metricsForStep: EnhancedMetrics = {
-        ...subMetrics,
-        ...(proofMap ? { empiricalProofMap: proofMap } : {}),
-      };
-      const scoredNumbers = calculateScores(subFeatures, adjustedWeights, metricsForStep, subHistory, 0.90, drawName);
+      if (useFastScoring) {
+        const stepCacheKey = `${drawName}__${useSpatioTemporalHawkes ? 1 : 0}__${subHash}__${proofHash}`;
+        let stepData = getCachedStepData(stepCacheKey);
+        if (!stepData) {
+          let subMetrics = bundleCache.get(subHash);
+          if (!subMetrics) {
+            subMetrics = await buildAlgoBundle(subHistory, drawName, false);
+            bundleCache.set(subHash, subMetrics);
+          }
+          const subFeatures = await extractFeatures(drawName, subHistory);
+          const metricsForStep: EnhancedMetrics = {
+            ...subMetrics,
+            ...(proofMap ? { empiricalProofMap: proofMap } : {}),
+          };
+          stepData = precomputeScoringStepData(subFeatures, metricsForStep, subHistory, drawName);
+          setCachedStepData(stepCacheKey, stepData);
+        }
+        scoredNumbers = scoreFromPrecomputedStep(stepData, adjustedWeights, 0.90, {
+          skipLogLinearSimplex: true,
+          skipShapNormalization: true,
+          readonlyBreakdown: true,
+        });
+      } else {
+        // Chemin non optimisé (référence de parité exacte)
+        let subMetrics = bundleCache.get(subHash);
+        if (!subMetrics) {
+          subMetrics = await buildAlgoBundle(subHistory, drawName, false);
+          bundleCache.set(subHash, subMetrics);
+        }
+        const subFeatures = await extractFeatures(drawName, subHistory);
+        const metricsForStep: EnhancedMetrics = {
+          ...subMetrics,
+          ...(proofMap ? { empiricalProofMap: proofMap } : {}),
+        };
+        scoredNumbers = calculateScores(subFeatures, adjustedWeights, metricsForStep, subHistory, 0.90, drawName);
+      }
 
       // Normalisation Z-score
       const subScores = scoredNumbers.map(s => s.score);

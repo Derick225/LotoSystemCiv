@@ -15,7 +15,10 @@ import { PredictionComputationOverlay } from "../prediction/PredictionComputatio
 import { GapRangeSequenceWidget } from "../prediction/GapRangeSequenceWidget";
 import { PredictionVectorPortfolio } from "../prediction/PredictionVectorPortfolio";
 import { XAPTransparencyPanel } from "../prediction/XAPTransparencyPanel";
-import { PredictiveCalibrationAnalyticsDashboard } from "../prediction/PredictiveCalibrationAnalyticsDashboard";
+import {
+  PredictiveCalibrationAnalyticsDashboard,
+  buildOofMetaChannelRows,
+} from "../prediction/PredictiveCalibrationAnalyticsDashboard";
 import { NeuralWeightsAuditDashboard } from "../prediction/NeuralWeightsAuditDashboard";
 import { OracleScenarioMatrixDeck } from "../prediction/OracleScenarioMatrixDeck";
 import { OosBenchmarkContractStrip } from "./backtest/OosBenchmarkContractStrip";
@@ -1219,6 +1222,25 @@ export const PredictionTab = React.memo<{ drawName: string }>(({ drawName }) => 
                           ×{activePrediction.empiricalSkill.liftVsUniform.toFixed(2)}
                         </span>
                       </div>
+                      {activePrediction.walkForwardCalibration?.oofMetaChannelWeights && (() => {
+                        const oofSummary = buildOofMetaChannelRows(
+                          activePrediction.walkForwardCalibration.oofMetaChannelWeights,
+                          activePrediction.walkForwardCalibration.channelWeights,
+                          activePrediction.empiricalSkill.shrinkage
+                        );
+                        const topOof = oofSummary.rows[0];
+                        if (!oofSummary.hasLearnedWeights || !topOof || topOof.learnedWeight === null) {
+                          return null;
+                        }
+                        return (
+                          <div className="flex justify-between items-center text-[10px] text-slate-400">
+                            <span className="font-sans truncate pr-2">Méta-canal OOF leader</span>
+                            <span className="text-cyan-300 font-semibold shrink-0">
+                              {topOof.label} ({(topOof.learnedWeight * 100).toFixed(1)}%)
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                   )}
 
