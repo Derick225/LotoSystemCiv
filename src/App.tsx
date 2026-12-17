@@ -18,7 +18,6 @@ import { getSettings, saveSettings } from './services/userPreferencesService';
 import { ShieldAlert, Lock, ArrowLeft, Loader2 } from 'lucide-react';
 import type { Draw } from './types';
 import { ALL_DRAWS } from './constants';
-import { getNextScheduledDraw } from './services/lotteryService';
 import { motion, AnimatePresence } from 'framer-motion';
 import { lazyWithRetry } from './utils/lazyWithRetry';
 
@@ -103,15 +102,13 @@ const AppContent: React.FC = () => {
 
   const [viewMode, setViewMode] = useState<ViewMode>('home');
   const [selectedDraw, setSelectedDraw] = useState<Draw | null>(null);
-  const selectedDrawRef = React.useRef<Draw | null>(selectedDraw);
-  selectedDrawRef.current = selectedDraw;
 
   // Global Cross-Navigation Hub
   useEffect(() => {
     const handleGlobalNavigation = (e: Event) => {
       const customEvent = e as CustomEvent;
       const { view, mainTab, subTab, drawName } = customEvent.detail || {};
-
+      
       if (view === 'admin') {
         setViewMode('admin');
         setSelectedDraw(null);
@@ -123,31 +120,10 @@ const AppContent: React.FC = () => {
             setDrawName(foundDraw.name);
             refreshData(foundDraw.name, false);
           }
-        } else if (mainTab) {
-          const currentDraw = selectedDrawRef.current;
-          const storeDraw = useNexusStore.getState().drawName;
-          const fallbackName =
-            currentDraw?.name ||
-            (storeDraw && storeDraw !== 'ALL' ? storeDraw : undefined) ||
-            getNextScheduledDraw()?.name ||
-            ALL_DRAWS[0]?.name;
-          const foundDraw = fallbackName
-            ? ALL_DRAWS.find(d => d.name.toLowerCase() === fallbackName.toLowerCase())
-            : undefined;
-          if (foundDraw) {
-            if (!currentDraw || currentDraw.name.toLowerCase() !== foundDraw.name.toLowerCase()) {
-              setSelectedDraw(foundDraw);
-              setDrawName(foundDraw.name);
-              refreshData(foundDraw.name, false);
-            }
-          }
         } else {
           setSelectedDraw(null);
         }
         setViewMode('home');
-        if (!mainTab && useNexusStore.getState().activeMainTab === 'admin') {
-          useNexusStore.getState().navigateToModule('Flux');
-        }
       }
 
       if (mainTab) {
@@ -202,9 +178,6 @@ const AppContent: React.FC = () => {
 
   const handleSelectDraw = useCallback((draw: Draw) => {
     audioEngine.play('click');
-    if (useNexusStore.getState().activeMainTab === 'admin') {
-      useNexusStore.getState().navigateToModule('Flux');
-    }
     setDrawName(draw.name);
     refreshData(draw.name, false);
     setSelectedDraw(draw);
@@ -245,9 +218,6 @@ const AppContent: React.FC = () => {
       if (drawParam) {
         const foundDraw = ALL_DRAWS.find(d => d.name.toLowerCase() === drawParam.toLowerCase());
         if (foundDraw) {
-          if (useNexusStore.getState().activeMainTab === 'admin') {
-            useNexusStore.getState().navigateToModule('Flux');
-          }
           setSelectedDraw(foundDraw);
           setDrawName(foundDraw.name);
           refreshData(foundDraw.name, false);

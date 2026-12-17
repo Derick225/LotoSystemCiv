@@ -76,17 +76,11 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
 
   const lastPrediction = useNexusStore((state) => state.lastPrediction);
   const setActivePrediction = useNexusStore((state) => state.setActivePrediction);
-  const pendingCombinationPool = useNexusStore(
-    (state) => state.pendingCombinationPool,
-  );
-  const setPendingCombinationPool = useNexusStore(
-    (state) => state.setPendingCombinationPool,
-  );
   const engineConfig = useUnifiedEngineConfig();
 
   const [mode, setMode] = useState<"auto" | "manual">("auto");
-  const [inputs, setInputs] = useState<{ val: string; isBanker: boolean }[]>(() =>
-    Array.from({ length: 12 }, () => ({ val: "", isBanker: false })),
+  const [inputs, setInputs] = useState<{ val: string; isBanker: boolean }[]>(
+    Array(12).fill({ val: "", isBanker: false }),
   );
   const [systemType, setSystemType] = useState<
     "full" | "reduced" | "entropy_optimal" | "nexus_simplex"
@@ -180,42 +174,6 @@ export const CombinationsTab: React.FC<CombinationsTabProps> = ({
     estimateSize: () => (columns === 1 ? 155 : 175),
     overscan: 5,
   });
-
-  useEffect(() => {
-    if (!pendingCombinationPool) return;
-    if (
-      pendingCombinationPool.drawName &&
-      normalizeDrawName(pendingCombinationPool.drawName) !==
-        normalizeDrawName(drawName)
-    ) {
-      return;
-    }
-
-    const mergedPool = getUniqueSortedNumbers([
-      ...pendingCombinationPool.primary,
-      ...pendingCombinationPool.secondary,
-    ]).slice(0, 12);
-
-    if (mergedPool.length > 0) {
-      const nextInputs = Array.from({ length: 12 }, (_, idx) => ({
-        val: idx < mergedPool.length ? String(mergedPool[idx]) : "",
-        isBanker: false,
-      }));
-      setMode("auto");
-      setSystemType("nexus_simplex");
-      setInputs(nextInputs);
-      setSelectedPairFilter(null);
-      setLogs((prev) => [
-        `> Pool importé (${mergedPool.length} numéros) : ${pendingCombinationPool.sourceLabel || "Transfert inter-modules"}`,
-        ...prev,
-      ].slice(0, 6));
-      showToast(
-        `${mergedPool.length} numéros chargés dans le Réducteur Simplex (${pendingCombinationPool.sourceLabel || "Inertie"}).`,
-        "success",
-      );
-    }
-    setPendingCombinationPool(null);
-  }, [pendingCombinationPool, drawName, setPendingCombinationPool, showToast]);
 
   useEffect(() => {
     if (history.length > 20) loadAco();
