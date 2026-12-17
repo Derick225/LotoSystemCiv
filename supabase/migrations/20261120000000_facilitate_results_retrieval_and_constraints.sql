@@ -144,3 +144,4 @@ $$;
 
 GRANT EXECUTE ON FUNCTION public.get_recent_sync_status(INTEGER)
   TO anon, authenticated, service_role;
+;
