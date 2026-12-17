@@ -27,7 +27,7 @@ ALTER TABLE IF EXISTS public.forensic_reports
 UPDATE public.forensic_reports
    SET draw_date_iso = draw_date::DATE
  WHERE draw_date_iso IS NULL
-   AND draw_date ~ '^\d{4}-\d{2}-\d{2}$';
+   AND draw_date::text ~ '^\d{4}-\d{2}-\d{2}$';
 
 -- 2. Journal d'apprentissage global par tirage (anti-pseudo-réplication)
 CREATE TABLE IF NOT EXISTS public.global_learning_draw_log (
@@ -443,3 +443,4 @@ GRANT EXECUTE ON FUNCTION public.apply_forensic_autopsy_atomic(
   TEXT, TEXT, JSONB, INTEGER[], JSONB, JSONB, NUMERIC, NUMERIC, NUMERIC, INTEGER[],
   BOOLEAN, BIGINT, TEXT, JSONB
 ) TO service_role;
+;

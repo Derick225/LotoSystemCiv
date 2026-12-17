@@ -494,7 +494,7 @@ BEGIN
     user_id, prediction_id, draw_name, draw_date, draw_date_iso,
     draw_result_id, draw_result_version, model_version, report_data, ai_model_used
   ) VALUES (
-    p_user_id, p_snapshot_id, p_draw_name, p_draw_date::TEXT, p_draw_date,
+    p_user_id, p_snapshot_id, p_draw_name, p_draw_date, p_draw_date,
     p_draw_result_id, v_effective_result_version, p_model_version, p_final_report, p_ai_model_used
   ) ON CONFLICT DO NOTHING;
 
@@ -609,3 +609,4 @@ GRANT EXECUTE ON FUNCTION public.apply_forensic_autopsy_atomic(
   TEXT, TEXT, JSONB, INTEGER[], JSONB, JSONB, NUMERIC, NUMERIC, NUMERIC, INTEGER[],
   BOOLEAN, BIGINT, TEXT, JSONB, JSONB, BOOLEAN, INTEGER
 ) TO service_role;
+;

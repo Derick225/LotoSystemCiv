@@ -1,3 +1,11 @@
+-- Une vue temporaire a occupé ce nom en production : la retirer avant de créer la table
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_class WHERE oid = to_regclass('public.global_learning_draw_log') AND relkind = 'v') THEN
+    DROP VIEW public.global_learning_draw_log;
+  END IF;
+END $$;
+
 -- ==============================================================================
 -- MIGRATION: HARDENED FORENSIC AUTOPSY, PER-DRAW LOCKED LEARNING & RLS FIXES
 -- Date: 2026-11-27
@@ -453,3 +461,4 @@ GRANT EXECUTE ON FUNCTION public.apply_forensic_autopsy_atomic(
   TEXT, TEXT, JSONB, INTEGER[], JSONB, JSONB, NUMERIC, NUMERIC, NUMERIC, INTEGER[],
   BOOLEAN, INTEGER
 ) TO service_role;
+;
