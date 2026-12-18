@@ -14,12 +14,12 @@ const ForensicReportRequestSchema = z.object({
     .object({
       suggestedNumbers: z.array(z.number().int().min(1).max(90)).optional(),
       candidates: z.array(z.number().int().min(1).max(90)).optional(),
-      breakdown: z.record(z.record(z.number())).optional(),
+      breakdown: z.record(z.string(), z.record(z.string(), z.number())).optional(),
       walkForwardCalibration: z
-        .object({ channelWeights: z.record(z.number()).optional() })
+        .object({ channelWeights: z.record(z.string(), z.number()).optional() })
         .passthrough()
         .optional(),
-      decision_dna: z.record(z.number()).optional(),
+      decision_dna: z.record(z.string(), z.number()).optional(),
       confidence: z.number().optional(),
     })
     .passthrough(),

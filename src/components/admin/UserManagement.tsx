@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { adminService, AdminUser, UserMetrics } from "../../services/adminService";
+import { isSupabaseConfigured } from "../../services/supabaseClient";
 import { useToast } from "../ui/Toast";
 import {
   Users,
@@ -18,6 +19,7 @@ import {
   X,
   Check,
   Filter,
+  Mail,
 } from "lucide-react";
 import { audioEngine } from "../../utils/audioEngine";
 
@@ -37,6 +39,7 @@ export const UserManagement: React.FC = () => {
   const [newRole, setNewRole] = useState<"user" | "admin">("user");
   const [newPlan, setNewPlan] = useState<"basic" | "trial" | "premium">("premium");
   const [newDuration, setNewDuration] = useState<number>(30);
+  const [newSendInvite, setNewSendInvite] = useState<boolean>(() => isSupabaseConfigured());
   const [isCreating, setIsCreating] = useState(false);
 
   // Edit Subscription Modal State
@@ -110,7 +113,8 @@ export const UserManagement: React.FC = () => {
       }
     } catch (e: unknown) {
       audioEngine.play("error");
-      showToast("Erreur mise à jour rôle", "error");
+      const message = e instanceof Error ? e.message : "Erreur mise à jour rôle";
+      showToast(message, "error");
     } finally {
       setProcessingId(null);
     }
@@ -158,9 +162,10 @@ export const UserManagement: React.FC = () => {
       } else {
         throw new Error("Erreur de sauvegarde");
       }
-    } catch {
+    } catch (e: unknown) {
       audioEngine.play("error");
-      showToast("Erreur modification abonnement", "error");
+      const message = e instanceof Error ? e.message : "Erreur modification abonnement";
+      showToast(message, "error");
     } finally {
       setIsUpdatingSub(false);
     }
@@ -175,20 +180,33 @@ export const UserManagement: React.FC = () => {
     audioEngine.play("click");
     setIsCreating(true);
     try {
-      const created = await adminService.createUser({
+      const result = await adminService.createUser({
         email: newEmail,
         role: newRole,
         plan: newPlan,
         durationDays: newDuration,
+        sendInvite: newSendInvite,
       });
       audioEngine.play("success");
-      showToast(`Utilisateur ${created.email} créé !`, "success");
-      setUsers((prev) => [created, ...prev]);
+      if (result.inviteSent) {
+        showToast(`Invitation envoyée par e-mail à ${result.user.email} !`, "success");
+      } else if (result.inviteError) {
+        showToast(
+          `Compte ${result.user.email} créé, mais invitation non envoyée (${result.inviteError}).`,
+          "info",
+        );
+      } else if (!result.persistedRemote) {
+        showToast(`Compte ${result.user.email} créé localement (mode hors-ligne).`, "info");
+      } else {
+        showToast(`Utilisateur ${result.user.email} créé !`, "success");
+      }
+      setUsers((prev) => [result.user, ...prev]);
       setShowAddModal(false);
       setNewEmail("");
-    } catch (err) {
+    } catch (err: unknown) {
       audioEngine.play("error");
-      showToast("Erreur lors de la création", "error");
+      const message = err instanceof Error ? err.message : "Erreur lors de la création";
+      showToast(message, "error");
     } finally {
       setIsCreating(false);
     }
@@ -208,9 +226,10 @@ export const UserManagement: React.FC = () => {
       } else {
         throw new Error("Erreur");
       }
-    } catch {
+    } catch (e: unknown) {
       audioEngine.play("error");
-      showToast("Erreur suppression", "error");
+      const message = e instanceof Error ? e.message : "Erreur suppression";
+      showToast(message, "error");
     } finally {
       setProcessingId(null);
     }
@@ -230,7 +249,13 @@ export const UserManagement: React.FC = () => {
       if (planFilter !== "all") {
         const sub = u.subscription;
         if (planFilter === "expired") {
-          const isExpired = !sub || sub.status === "expired" || new Date(sub.expires_at).getTime() <= now;
+          const expiryMs = sub ? new Date(sub.expires_at).getTime() : NaN;
+          const isExpired =
+            !sub ||
+            sub.status === "expired" ||
+            sub.status === "suspended" ||
+            !Number.isFinite(expiryMs) ||
+            expiryMs <= now;
           if (!isExpired) return false;
         } else {
           if (!sub || sub.plan !== planFilter) return false;
@@ -250,11 +275,22 @@ export const UserManagement: React.FC = () => {
       );
     }
 
-    const isExpired = new Date(sub.expires_at).getTime() < Date.now();
-    const isActive = (sub.status === "active" || sub.status === "trial") && !isExpired;
+    const expiryMs = new Date(sub.expires_at).getTime();
+    const isExpiredDate = !Number.isFinite(expiryMs) || expiryMs <= Date.now();
+    const isRevoked = sub.status === "suspended" || sub.status === "expired";
+    const isActive =
+      (sub.status === "active" || sub.status === "paid" || sub.status === "trial") &&
+      !isExpiredDate &&
+      !isRevoked;
     const isPremium = sub.plan === "premium";
     const statusLabel =
-      sub.status === "suspended" ? "Suspendu" : isActive ? "Actif" : "Expiré";
+      sub.status === "suspended"
+        ? "Suspendu"
+        : sub.status === "expired" || isExpiredDate
+          ? "Expiré"
+          : sub.status === "trial"
+            ? "Essai"
+            : "Actif";
 
     return (
       <span
@@ -425,13 +461,29 @@ export const UserManagement: React.FC = () => {
           </div>
         </div>
 
+        {!isSupabaseConfigured() && (
+          <div className="mb-4 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/60 flex items-center gap-3 text-xs text-amber-800 dark:text-amber-200">
+            <AlertTriangle size={16} className="shrink-0 text-amber-500" />
+            <span>
+              <strong>Mode démonstration hors-ligne :</strong> Supabase n'est pas configuré ; les comptes affichés et modifiés sont stockés localement dans le navigateur.
+            </span>
+          </div>
+        )}
+
         {error ? (
           <div className="p-8 rounded-2xl bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 text-center">
             <AlertTriangle className="mx-auto text-rose-500 mb-4" size={32} />
             <h4 className="text-rose-700 dark:text-rose-300 font-bold mb-2">
               Accès aux données impossible
             </h4>
-            <p className="text-xs text-rose-600 dark:text-rose-400 mb-4">{error}</p>
+            <p className="text-xs text-rose-600 dark:text-rose-400 mb-5">{error}</p>
+            <button
+              type="button"
+              onClick={loadUsers}
+              className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-black uppercase tracking-wider inline-flex items-center gap-2 transition-colors"
+            >
+              <RefreshCw size={14} /> Réessayer
+            </button>
           </div>
         ) : (
           <div className="overflow-x-auto custom-scrollbar rounded-2xl border border-slate-100 dark:border-slate-700">
@@ -615,9 +667,30 @@ export const UserManagement: React.FC = () => {
                   max="3650"
                   value={newDuration}
                   onChange={(e) => setNewDuration(parseInt(e.target.value, 10) || 30)}
-                  className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none"
+                  className="w-full px-4 py-3 bg-slate-50 dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold outline-none tabular-nums"
                 />
               </div>
+
+              <label className="flex items-start gap-3 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/60 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={newSendInvite}
+                  disabled={!isSupabaseConfigured()}
+                  onChange={(e) => setNewSendInvite(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 disabled:opacity-50"
+                />
+                <div className="flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
+                    <Mail size={13} className="text-indigo-500 shrink-0" />
+                    <span>Envoyer une invitation par e-mail</span>
+                  </div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                    {isSupabaseConfigured()
+                      ? "Envoie un lien sécurisé pour que l'utilisateur définisse son mot de passe dès la création."
+                      : "Indisponible en mode hors-ligne (création locale uniquement)."}
+                  </p>
+                </div>
+              </label>
 
               <div className="pt-4 flex gap-3">
                 <button
@@ -630,10 +703,10 @@ export const UserManagement: React.FC = () => {
                 <button
                   type="submit"
                   disabled={isCreating}
-                  className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg"
+                  className="flex-1 py-3 bg-indigo-600 hover:bg-indigo-500 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg whitespace-nowrap shrink-0"
                 >
                   {isCreating ? <RefreshCw className="animate-spin" size={14} /> : <Check size={14} />}
-                  Créer
+                  {newSendInvite && isSupabaseConfigured() ? "Inviter & Créer" : "Créer"}
                 </button>
               </div>
             </form>

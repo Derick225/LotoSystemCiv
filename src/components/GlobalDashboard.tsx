@@ -53,6 +53,7 @@ import {
   WifiOff,
   PauseCircle,
   AlertTriangle,
+  ScanLine,
 } from "lucide-react";
 import { generateTacticalReport } from "../services/reportService";
 import { useToast } from "./ui/Toast";
@@ -864,10 +865,23 @@ export const GlobalDashboard: React.FC<GlobalDashboardProps> = React.memo(
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 w-full md:flex md:gap-4 md:w-auto relative z-10">
+          <div className="grid grid-cols-3 gap-2 w-full md:flex md:gap-4 md:w-auto relative z-10">
+            <button
+              type="button"
+              onClick={() => {
+                audioEngine.play("click");
+                window.dispatchEvent(new CustomEvent("OPEN_TICKET_SCANNER"));
+              }}
+              className="group flex-1 md:flex-none px-2 py-3 md:px-6 md:py-5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-2xl transition-all shadow-xl flex flex-col sm:flex-row items-center justify-center gap-1.5 md:gap-3 active:scale-95 whitespace-nowrap shrink-0"
+            >
+              <ScanLine className="w-3.5 h-3.5 md:w-4 md:h-4 text-indigo-400" />
+              <span className="text-[8px] sm:text-[10px] md:text-xs font-black uppercase tracking-widest text-white text-center">
+                Scan Ticket
+              </span>
+            </button>
             <button
               onClick={handleExportReport}
-              className="group flex-1 md:flex-none px-2 py-3 md:px-8 md:py-5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-[8px] sm:text-[10px] md:text-xs uppercase tracking-widest shadow-xl transition-all active:scale-95 flex flex-col sm:flex-row items-center justify-center gap-1.5 md:gap-3"
+              className="group flex-1 md:flex-none px-2 py-3 md:px-8 md:py-5 bg-indigo-600 hover:bg-indigo-500 text-white rounded-2xl font-black text-[8px] sm:text-[10px] md:text-xs uppercase tracking-widest shadow-xl transition-all active:scale-95 flex flex-col sm:flex-row items-center justify-center gap-1.5 md:gap-3 whitespace-nowrap shrink-0"
             >
               <FileText className="w-3.5 h-3.5 md:w-4 md:h-4" />
               <span className="text-center">Rapport PDF</span>
@@ -875,7 +889,7 @@ export const GlobalDashboard: React.FC<GlobalDashboardProps> = React.memo(
             <button
               onClick={handleManualSync}
               disabled={fullSyncing}
-              className="group flex-1 md:flex-none px-2 py-3 md:px-10 md:py-5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-2xl transition-all shadow-xl flex flex-col sm:flex-row items-center justify-center gap-1.5 md:gap-4 active:scale-95 disabled:opacity-50 relative"
+              className="group flex-1 md:flex-none px-2 py-3 md:px-10 md:py-5 bg-white/5 hover:bg-white/10 border border-white/10 rounded-2xl transition-all shadow-xl flex flex-col sm:flex-row items-center justify-center gap-1.5 md:gap-4 active:scale-95 disabled:opacity-50 relative whitespace-nowrap shrink-0"
             >
               <div className="absolute top-1 right-2 flex items-center gap-0.5 sm:gap-1">
                 <div className="w-1 h-1 sm:w-1.5 sm:h-1.5 bg-emerald-500 rounded-full"></div>

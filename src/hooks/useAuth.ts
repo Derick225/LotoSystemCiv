@@ -1,5 +1,5 @@
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Session } from '@supabase/supabase-js';
 import { authService } from '../services/authService';
 import { supabase } from '../services/supabaseClient';
@@ -14,17 +14,42 @@ export const useAuth = () => {
     const [isAdmin, setIsAdmin] = useState(false);
     const [loading, setLoading] = useState(true);
     const [subscription, setSubscription] = useState<SubscriptionState | null>(null);
+    const sessionRef = useRef<Session | null>(null);
     const { showToast } = useToast();
+
+    useEffect(() => {
+        sessionRef.current = session;
+    }, [session]);
 
     useEffect(() => {
         let isMounted = true;
         let unsubscribeSub: (() => void) | null = null;
+
+        const attachSubscriptionListener = (userId: string) => {
+            if (unsubscribeSub) {
+                unsubscribeSub();
+                unsubscribeSub = null;
+            }
+            unsubscribeSub = subscribeToSubscriptionUpdates(userId, (newSub) => {
+                if (!isMounted) return;
+                setSubscription((prev) => {
+                    if (newSub.status === 'active' && prev?.status !== 'active') {
+                        showToast("Accès débloqué en temps réel !", "success");
+                        audioEngine.play('success');
+                    } else if (newSub.status === 'suspended' && prev?.status !== 'suspended') {
+                        showToast("Votre accès a été suspendu par un administrateur.", "error");
+                    }
+                    return newSub;
+                });
+            });
+        };
 
         const checkAuth = async () => {
             setLoading(true);
             try {
                 const currentSession = await authService.getSession();
                 if (!isMounted) return;
+                sessionRef.current = currentSession;
                 setSession(currentSession);
 
                 if (currentSession?.user) {
@@ -39,15 +64,9 @@ export const useAuth = () => {
                         setSubscription({ status: 'active', daysLeft: 999, expiresAt: '', plan: 'premium' });
                     } else {
                         const subState = await checkSubscriptionStatus(userId);
+                        if (!isMounted) return;
                         setSubscription(subState);
-
-                        unsubscribeSub = subscribeToSubscriptionUpdates(userId, (newSub) => {
-                            setSubscription(newSub);
-                            if (newSub.status === 'active') {
-                                showToast("Accès débloqué en temps réel !", "success");
-                                audioEngine.play('success');
-                            }
-                        });
+                        attachSubscriptionListener(userId);
                     }
                 }
             } catch (e) {
@@ -61,6 +80,7 @@ export const useAuth = () => {
 
         const { data: { subscription: authListener } } = supabase.auth.onAuthStateChange(async (_event, newSession) => {
             if (!isMounted) return;
+            sessionRef.current = newSession;
             setSession(newSession);
             if (newSession?.user) {
                 hydrateUserData(newSession.user.id).catch(err => {
@@ -70,12 +90,22 @@ export const useAuth = () => {
                 setIsAdmin(adminStatus);
 
                 if (adminStatus) {
+                    if (unsubscribeSub) {
+                        unsubscribeSub();
+                        unsubscribeSub = null;
+                    }
                     setSubscription({ status: 'active', daysLeft: 999, expiresAt: '', plan: 'premium' });
                 } else {
                     const subState = await checkSubscriptionStatus(newSession.user.id);
+                    if (!isMounted) return;
                     setSubscription(subState);
+                    attachSubscriptionListener(newSession.user.id);
                 }
             } else {
+                if (unsubscribeSub) {
+                    unsubscribeSub();
+                    unsubscribeSub = null;
+                }
                 setSubscription(null);
                 setIsAdmin(false);
             }
@@ -86,14 +116,22 @@ export const useAuth = () => {
             authListener.unsubscribe();
             if (unsubscribeSub) unsubscribeSub();
         };
-    }, [hydrateUserData, showToast]);
+    }, [showToast]);
 
-    const refreshSubscription = async () => {
-        if (session?.user) {
-            const subState = await checkSubscriptionStatus(session.user.id);
+    const refreshSubscription = useCallback(async (): Promise<SubscriptionState | null> => {
+        const activeUser = sessionRef.current?.user;
+        if (activeUser) {
+            if (authService.isAdminUser(activeUser)) {
+                const adminSub: SubscriptionState = { status: 'active', daysLeft: 999, expiresAt: '', plan: 'premium' };
+                setSubscription(adminSub);
+                return adminSub;
+            }
+            const subState = await checkSubscriptionStatus(activeUser.id);
             setSubscription(subState);
+            return subState;
         }
-    };
+        return null;
+    }, []);
 
     return { session, isAdmin, loading, subscription, refreshSubscription };
 };

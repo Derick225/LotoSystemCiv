@@ -42,10 +42,14 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
     let triggerSource: 'cron' | 'manual' | 'internal' = 'internal'
 
     if (cronSecret) {
-      const { data: verified } = await supabase.rpc('verify_cron_secret', { p_secret: cronSecret }).catch(() => ({ data: false }))
-      if (verified === true) {
-        isAuthorized = true
-        triggerSource = 'cron'
+      try {
+        const { data: verified } = await supabase.rpc('verify_cron_secret', { p_secret: cronSecret })
+        if (verified === true) {
+          isAuthorized = true
+          triggerSource = 'cron'
+        }
+      } catch {
+        isAuthorized = false
       }
     }
     if (!isAuthorized && authHeader) {

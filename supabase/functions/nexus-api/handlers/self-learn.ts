@@ -170,10 +170,12 @@ export async function handleSelfLearn(
     if (!isAuthorized) {
       const cronSecret = req.headers.get('x-cron-secret');
       if (cronSecret) {
-        const { data: verified } = await supabase
-          .rpc('verify_cron_secret', { p_secret: cronSecret })
-          .catch(() => ({ data: false }));
-        if (verified === true) isAuthorized = true;
+        try {
+          const { data: verified } = await supabase.rpc('verify_cron_secret', { p_secret: cronSecret });
+          if (verified === true) isAuthorized = true;
+        } catch {
+          isAuthorized = false;
+        }
       }
     }
     if (!isAuthorized) {
@@ -244,7 +246,7 @@ export async function handleSelfLearn(
     const FOLDS = 3;
     const FOLD_SIZE = 5;
     const TRAIN_SIZE = 50;
-    const foldsData = [];
+    const foldsData: Array<{ signalMatrix: Record<number, Record<string, number>>; targets: number[][] }> = [];
 
     for (let k = 0; k < FOLDS; k++) {
       const startIdx = k * FOLD_SIZE;

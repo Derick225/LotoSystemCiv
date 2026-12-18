@@ -23,7 +23,7 @@ const SimulationDrawSchema = z.object({
 const SimulationRequestSchema = z.object({
   drawName: z.string().min(1),
   history: z.array(SimulationDrawSchema).min(12, "Minimum 12 tirages requis pour la simulation."),
-  weights: z.record(z.number()).optional().default({}),
+  weights: z.record(z.string(), z.number()).optional().default({}),
   depth: z.number().int().min(1).max(500),
   strategy: z.enum(["FLAT", "MARTINGALE", "KELLY", "CONFIDENCE_SMART"]).default("FLAT"),
 });

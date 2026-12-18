@@ -12,8 +12,10 @@ const AdminActionSchema = z.discriminatedUnion("action", [
     action: z.literal("create"),
     email: z.string().trim().email().max(320),
     role: z.enum(["user", "admin"]).default("user"),
+    sendInvite: z.boolean().default(false),
+    redirectTo: z.string().url().max(500).optional(),
     subscription: z.object({
-      status: z.enum(["active", "trial", "expired", "paid"]).default("active"),
+      status: z.enum(["active", "trial", "expired", "paid", "suspended"]).default("active"),
       plan: z.string().trim().min(1).max(40).default("premium"),
       expires_at: z.string().datetime(),
     }).optional(),
@@ -27,7 +29,7 @@ const AdminActionSchema = z.discriminatedUnion("action", [
     action: z.literal("updateSubscription"),
     userId: z.string().uuid(),
     subscription: z.object({
-      status: z.enum(["active", "trial", "expired", "paid"]),
+      status: z.enum(["active", "trial", "expired", "paid", "suspended"]),
       plan: z.string().trim().min(1).max(40),
       expires_at: z.string().datetime(),
     }),
@@ -123,7 +125,15 @@ export async function handleAdminUsers(req: Request, reqBody?: any): Promise<Res
         .select('*');
       if (subsError) throw subsError;
 
-      const subMap = new Map(subs.map((s) => [s.user_id, s]));
+      type SubscriptionRow = {
+        user_id: string;
+        status: string;
+        plan: string;
+        expires_at: string;
+      };
+      const subMap = new Map(
+        ((subs || []) as SubscriptionRow[]).map((s) => [s.user_id, s])
+      );
 
       const combinedUsers = paginatedUsersList.map((u) => {
         const sub = subMap.get(u.id);
@@ -155,22 +165,78 @@ export async function handleAdminUsers(req: Request, reqBody?: any): Promise<Res
       const normalizedEmail = params.email.toLowerCase();
       const nowIso = new Date().toISOString();
 
-      const { data: createdData, error: createError } = await supabaseClient.auth.admin.createUser({
-        email: normalizedEmail,
-        email_confirm: true,
-        app_metadata: { role: params.role },
-      });
-
-      if (createError) {
-        const msg = createError.message || 'Création utilisateur refusée';
-        const isConflict = msg.toLowerCase().includes('already') || msg.toLowerCase().includes('exists');
-        return new Response(JSON.stringify({ error: msg }), {
-          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-          status: isConflict ? 409 : 400,
-        });
+      let safeRedirectTo: string | undefined;
+      if (params.redirectTo) {
+        try {
+          const parsedUrl = new URL(params.redirectTo);
+          const isAllowedProto =
+            parsedUrl.protocol === 'https:' ||
+            (parsedUrl.protocol === 'http:' &&
+              (parsedUrl.hostname === 'localhost' || parsedUrl.hostname === '127.0.0.1'));
+          if (isAllowedProto) {
+            safeRedirectTo = parsedUrl.toString();
+          }
+        } catch {
+          safeRedirectTo = undefined;
+        }
       }
 
-      const createdUser = createdData?.user;
+      let createdUser: {
+        id: string;
+        email?: string | null;
+        last_sign_in_at?: string | null;
+        created_at?: string | null;
+        app_metadata?: Record<string, unknown>;
+      } | undefined;
+      let inviteSent = false;
+      let inviteErrorMessage: string | undefined;
+
+      if (params.sendInvite && typeof supabaseClient.auth.admin.inviteUserByEmail === 'function') {
+        const { data: invitedData, error: inviteError } =
+          await supabaseClient.auth.admin.inviteUserByEmail(normalizedEmail, {
+            ...(safeRedirectTo ? { redirectTo: safeRedirectTo } : {}),
+            data: { invited_role: params.role },
+          });
+
+        if (!inviteError && invitedData?.user) {
+          createdUser = invitedData.user;
+          inviteSent = true;
+          await supabaseClient.auth.admin.updateUserById(invitedData.user.id, {
+            app_metadata: { role: params.role },
+          });
+        } else if (inviteError) {
+          const msg = inviteError.message || 'Invitation impossible';
+          const isConflict =
+            msg.toLowerCase().includes('already') || msg.toLowerCase().includes('exists');
+          if (isConflict) {
+            return new Response(JSON.stringify({ error: msg }), {
+              headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+              status: 409,
+            });
+          }
+          inviteErrorMessage = msg;
+        }
+      }
+
+      if (!createdUser) {
+        const { data: createdData, error: createError } = await supabaseClient.auth.admin.createUser({
+          email: normalizedEmail,
+          email_confirm: true,
+          app_metadata: { role: params.role },
+        });
+
+        if (createError) {
+          const msg = createError.message || 'Création utilisateur refusée';
+          const isConflict = msg.toLowerCase().includes('already') || msg.toLowerCase().includes('exists');
+          return new Response(JSON.stringify({ error: msg }), {
+            headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+            status: isConflict ? 409 : 400,
+          });
+        }
+
+        createdUser = createdData?.user ?? undefined;
+      }
+
       if (!createdUser) {
         throw new Error("Échec de création de l'utilisateur dans Supabase Auth.");
       }
@@ -201,6 +267,8 @@ export async function handleAdminUsers(req: Request, reqBody?: any): Promise<Res
       return new Response(
         JSON.stringify({
           success: true,
+          inviteSent,
+          ...(inviteErrorMessage ? { inviteError: inviteErrorMessage } : {}),
           user: {
             id: createdUser.id,
             email: createdUser.email || normalizedEmail,

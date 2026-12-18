@@ -11,6 +11,7 @@ import {
   RotateCcw,
   RefreshCw,
   X,
+  ScanLine,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useNexusStore } from "../../store/useNexusStore";
@@ -172,7 +173,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               </div>
 
               {/* Raccourcis Utilitaires */}
-              <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/5">
+              <div className="grid grid-cols-3 gap-2 pt-2 border-t border-white/5">
                 <button
                   onClick={() => {
                     audioEngine.play("click");
@@ -180,10 +181,22 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     setShowQuickSheet(false);
                   }}
                   disabled={loading}
-                  className="p-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-xs font-black uppercase tracking-wider text-slate-300 flex items-center justify-center gap-2"
+                  className="p-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[11px] font-black uppercase tracking-wider text-slate-300 flex items-center justify-center gap-1.5"
                 >
                   <RefreshCw size={14} className={loading ? "animate-spin text-indigo-400" : "text-indigo-400"} />
-                  <span>Sync Cloud</span>
+                  <span>Sync</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    audioEngine.play("click");
+                    setShowQuickSheet(false);
+                    window.dispatchEvent(new CustomEvent("OPEN_TICKET_SCANNER"));
+                  }}
+                  className="p-3 bg-white/5 hover:bg-white/10 border border-white/10 rounded-xl text-[11px] font-black uppercase tracking-wider text-slate-200 flex items-center justify-center gap-1.5"
+                >
+                  <ScanLine size={14} className="text-indigo-400" />
+                  <span>Scan OCR</span>
                 </button>
 
                 <button
@@ -192,10 +205,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
                     setShowQuickSheet(false);
                     onOpenPalette?.();
                   }}
-                  className="p-3 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 rounded-xl text-xs font-black uppercase tracking-wider text-indigo-300 flex items-center justify-center gap-2"
+                  className="p-3 bg-indigo-600/20 hover:bg-indigo-600/30 border border-indigo-500/30 rounded-xl text-[11px] font-black uppercase tracking-wider text-indigo-300 flex items-center justify-center gap-1.5"
                 >
                   <Zap size={14} className="text-indigo-400" />
-                  <span>Commande ⌘K</span>
+                  <span>⌘K</span>
                 </button>
               </div>
             </motion.div>

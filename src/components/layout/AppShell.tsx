@@ -8,6 +8,7 @@ import {
   Maximize,
   Minimize,
   Cpu,
+  ScanLine,
 } from "lucide-react";
 import { MarqueeTicker } from "../ui/MarqueeTicker";
 import { useNexusStore } from "../../store/useNexusStore";
@@ -26,6 +27,9 @@ const CommandPalette = lazy(() =>
 );
 const QuantumInspector = lazy(() =>
   import("../QuantumInspector").then((m) => ({ default: m.QuantumInspector })),
+);
+const TicketScannerModal = lazy(() =>
+  import("../TicketScannerModal").then((m) => ({ default: m.TicketScannerModal })),
 );
 
 export type ViewMode = "home" | "admin";
@@ -54,6 +58,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onLogout,
 }) => {
   const [showPalette, setShowPalette] = useState(false);
+  const [showTicketScanner, setShowTicketScanner] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
   const [confirmDialog, setConfirmDialog] = useState<null | "reset_infra" | "sw_update">(null);
@@ -66,8 +71,13 @@ export const AppShell: React.FC<AppShellProps> = ({
 
   useEffect(() => {
     const handleSwUpdate = () => setConfirmDialog("sw_update");
+    const handleOpenScanner = () => setShowTicketScanner(true);
     window.addEventListener("pwa-update-available", handleSwUpdate);
-    return () => window.removeEventListener("pwa-update-available", handleSwUpdate);
+    window.addEventListener("OPEN_TICKET_SCANNER", handleOpenScanner);
+    return () => {
+      window.removeEventListener("pwa-update-available", handleSwUpdate);
+      window.removeEventListener("OPEN_TICKET_SCANNER", handleOpenScanner);
+    };
   }, []);
 
   useEffect(() => {
@@ -142,6 +152,22 @@ export const AppShell: React.FC<AppShellProps> = ({
             <Home size={20} className={viewMode === "home" ? "scale-110" : "group-hover:scale-105 transition-transform"} />
             <span className="absolute left-16 bg-slate-950 border border-white/10 text-white text-[10px] uppercase font-black tracking-widest px-2.5 py-1.5 rounded-xl opacity-0 pointer-events-none group-hover:opacity-100 transition-all duration-300 translate-x-2 group-hover:translate-x-0 shadow-2xl whitespace-nowrap z-50">
               Station
+            </span>
+          </button>
+
+          {/* Ticket OCR Scanner Button */}
+          <button
+            type="button"
+            aria-label="Scanner un ticket OCR"
+            onClick={() => {
+              setShowTicketScanner(true);
+              audioEngine.play("click");
+            }}
+            className="relative w-12 h-12 rounded-2xl flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/5 transition-all duration-300 group"
+          >
+            <ScanLine size={20} className="group-hover:scale-105 transition-transform" />
+            <span className="absolute left-16 bg-slate-950 border border-white/10 text-white text-[10px] uppercase font-black tracking-widest px-2.5 py-1.5 rounded-xl opacity-0 pointer-events-none group-hover:opacity-100 transition-all duration-300 translate-x-2 group-hover:translate-x-0 shadow-2xl whitespace-nowrap z-50">
+              Scan Ticket
             </span>
           </button>
 
@@ -371,6 +397,10 @@ export const AppShell: React.FC<AppShellProps> = ({
 
       <Suspense fallback={null}>
         <QuantumInspector />
+        <TicketScannerModal
+          isOpen={showTicketScanner}
+          onClose={() => setShowTicketScanner(false)}
+        />
         <CommandPalette
           isOpen={showPalette}
           onClose={() => setShowPalette(false)}
@@ -386,7 +416,9 @@ export const AppShell: React.FC<AppShellProps> = ({
             }
           }}
           onAction={(action) => {
-            if (action === "settings") {
+            if (action === "scan_ticket") {
+              setShowTicketScanner(true);
+            } else if (action === "settings") {
               if (isAdmin) {
                 setViewMode("admin");
               } else {

@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useCallback, Suspense } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense } from 'react';
 import { NexusProvider } from './components/NexusProvider';
 import { useNexusStore } from './store/useNexusStore';
 import { useAuth } from './hooks/useAuth';
@@ -14,6 +14,8 @@ import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client
 import { queryClient, idbPersister } from './services/queryClient';
 import { audioEngine } from './utils/audioEngine';
 import { authService } from './services/authService';
+import { verifyTransaction } from './services/paymentService';
+import { clearPendingTransactionId, getPendingTransactionId } from './services/subscriptionService';
 import { getSettings, saveSettings } from './services/userPreferencesService';
 import { ShieldAlert, Lock, ArrowLeft, Loader2 } from 'lucide-react';
 import type { Draw } from './types';
@@ -78,6 +80,8 @@ const AppContent: React.FC = () => {
     return sessionStorage.getItem('nexus_booted') === 'true';
   });
   const [isResettingPassword, setIsResettingPassword] = useState(false);
+  const [pendingPaymentCheck, setPendingPaymentCheck] = useState(false);
+  const paymentReturnHandledRef = useRef(false);
 
   // Initialisation et pré-chauffage automatique du Neural Engine dès la fin de la BootSequence
   useNeuralWarmup(isBooted);
@@ -147,22 +151,68 @@ const AppContent: React.FC = () => {
     if (savedSettings.theme !== 'system') setTheme(savedSettings.theme);
 
     const params = new URLSearchParams(window.location.search);
-    if (params.get('payment') === 'success') {
-        showToast("Paiement confirmé ! Abonnement activé.", "success");
-        audioEngine.play('success');
+    const paymentParam = params.get('payment');
+    if (paymentParam === 'success') {
+        setPendingPaymentCheck(true);
         window.history.replaceState({}, document.title, window.location.pathname);
-    } else if (params.get('payment') === 'cancel') {
+    } else if (paymentParam === 'cancel') {
+        clearPendingTransactionId();
         showToast("Paiement annulé.", "info");
         window.history.replaceState({}, document.title, window.location.pathname);
     }
 
-    // Check for password reset hash
+    // Check for password reset or email invite onboarding hash
     const hashParams = new URLSearchParams(window.location.hash.substring(1));
-    if (hashParams.get('type') === 'recovery' || params.get('reset') === 'true') {
+    const hashType = hashParams.get('type');
+    if (hashType === 'recovery' || hashType === 'invite' || params.get('reset') === 'true') {
         setIsResettingPassword(true);
         window.history.replaceState({}, document.title, window.location.pathname);
     }
   }, [showToast]);
+
+  useEffect(() => {
+    if (!pendingPaymentCheck || !session?.user?.id || paymentReturnHandledRef.current) return;
+    paymentReturnHandledRef.current = true;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const verifyReturnPayment = async () => {
+      const pendingTxId = getPendingTransactionId();
+      const [txVerified, refreshedSub] = await Promise.all([
+        pendingTxId ? verifyTransaction(pendingTxId).catch(() => false) : Promise.resolve(false),
+        refreshSubscription().catch(() => null),
+      ]);
+      if (cancelled) return;
+
+      if (txVerified || refreshedSub?.status === 'active') {
+        clearPendingTransactionId();
+        showToast("Paiement confirmé ! Abonnement activé.", "success");
+        audioEngine.play('success');
+        return;
+      }
+
+      showToast("Retour de paiement détecté : confirmation serveur en cours...", "info");
+      retryTimer = setTimeout(async () => {
+        if (cancelled) return;
+        const [recheckTx, recheckSub] = await Promise.all([
+          pendingTxId ? verifyTransaction(pendingTxId).catch(() => false) : Promise.resolve(false),
+          refreshSubscription().catch(() => null),
+        ]);
+        if (cancelled) return;
+        if (recheckTx || recheckSub?.status === 'active') {
+          clearPendingTransactionId();
+          showToast("Paiement confirmé ! Abonnement activé.", "success");
+          audioEngine.play('success');
+        }
+      }, 3000);
+    };
+
+    verifyReturnPayment();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+    };
+  }, [pendingPaymentCheck, session?.user?.id, refreshSubscription, showToast]);
 
   useRealtimeSync();
 
@@ -239,8 +289,18 @@ const AppContent: React.FC = () => {
   };
 
   const handlePaymentSuccess = async () => {
-      // Callback local immédiat (optimiste)
-      await refreshSubscription();
+      const pendingTxId = getPendingTransactionId();
+      const [txVerified, subState] = await Promise.all([
+        pendingTxId ? verifyTransaction(pendingTxId).catch(() => false) : Promise.resolve(false),
+        refreshSubscription(),
+      ]);
+      if (txVerified || subState?.status === 'active') {
+        clearPendingTransactionId();
+        showToast("Accès activé !", "success");
+        audioEngine.play('success');
+      } else {
+        showToast("Aucun paiement validé détecté pour le moment.", "info");
+      }
   };
 
   if (authLoading) return <div className="min-h-screen bg-nexus-950 flex items-center justify-center text-indigo-500 animate-pulse font-black tracking-widest">INITIALISATION SECURE...</div>;
@@ -261,10 +321,10 @@ const AppContent: React.FC = () => {
     );
   }
 
-  if (!isAdmin && subscription?.status === 'expired') {
+  if (!isAdmin && (subscription?.status === 'expired' || subscription?.status === 'suspended')) {
       return (
         <Suspense fallback={<div className="min-h-screen bg-nexus-950 flex items-center justify-center"><Loader2 className="w-8 h-8 text-indigo-500 animate-spin" /></div>}>
-          <SubscriptionWall userId={session.user.id} onPaymentSuccess={handlePaymentSuccess} onLogout={handleLogout} />
+          <SubscriptionWall userId={session.user.id} status={subscription.status} onPaymentSuccess={handlePaymentSuccess} onLogout={handleLogout} />
         </Suspense>
       );
   }

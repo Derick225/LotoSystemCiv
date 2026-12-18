@@ -9,9 +9,9 @@ import { createClient } from "supabase";
 
 const MLRequestSchema = z.object({
   model: z.enum(['aco', 'genetic', 'forest']),
-  history: z.array(z.record(z.unknown())).optional(),
+  history: z.array(z.record(z.string(), z.unknown())).optional(),
   drawName: z.string().optional(),
-  config: z.record(z.unknown()).optional()
+  config: z.record(z.string(), z.unknown()).optional()
 });
 
 interface MLConfig {

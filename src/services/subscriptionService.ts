@@ -14,6 +14,7 @@ import type { RealtimePostgresChangesPayload } from '@supabase/supabase-js';
 
 const TRIAL_DURATION_DAYS = 30;
 const SUBSCRIPTION_COST = 3000; // FCFA
+const PENDING_TX_STORAGE_KEY = 'nexus_pending_payment_tx_id';
 
 const createTrialState = (now: Date): SubscriptionState => {
     const trialEnd = new Date(now);
@@ -34,14 +35,32 @@ const createExpiredState = (expiresAt: string): SubscriptionState => ({
     plan: 'free'
 });
 
-const buildSubscriptionState = (row: SubscriptionRow, now: Date): SubscriptionState => {
+const createSuspendedState = (expiresAt: string): SubscriptionState => ({
+    status: 'suspended',
+    daysLeft: 0,
+    expiresAt,
+    plan: 'free'
+});
+
+export const buildSubscriptionState = (row: SubscriptionRow, now: Date = new Date()): SubscriptionState => {
+    const normalizedStatus = (row.status || '').trim().toLowerCase();
+    const normalizedPlanRaw = (row.plan || '').trim().toLowerCase();
+
+    if (normalizedStatus === 'suspended') {
+        return createSuspendedState(row.expires_at || now.toISOString());
+    }
+
+    if (normalizedStatus === 'expired') {
+        return createExpiredState(row.expires_at || now.toISOString());
+    }
+
     if (!row.expires_at) {
         return createTrialState(now);
     }
 
     const expiryDate = new Date(row.expires_at);
     if (Number.isNaN(expiryDate.getTime())) {
-        return createTrialState(now);
+        return createExpiredState(now.toISOString());
     }
 
     const diffTime = expiryDate.getTime() - now.getTime();
@@ -51,11 +70,25 @@ const buildSubscriptionState = (row: SubscriptionRow, now: Date): SubscriptionSt
         return createExpiredState(row.expires_at);
     }
 
+    const status: SubscriptionState['status'] =
+        normalizedStatus === 'paid' || normalizedStatus === 'active'
+            ? 'active'
+            : 'trial';
+
+    const plan: SubscriptionState['plan'] =
+        normalizedPlanRaw === 'free'
+            ? 'free'
+            : normalizedPlanRaw === 'basic'
+                ? 'basic'
+                : normalizedPlanRaw === 'trial'
+                    ? 'trial'
+                    : 'premium';
+
     return {
-        status: row.status === 'paid' ? 'active' : 'trial',
+        status,
         daysLeft,
         expiresAt: row.expires_at,
-        plan: row.plan === 'free' ? 'free' : 'premium'
+        plan
     };
 };
 
@@ -105,7 +138,7 @@ export const checkSubscriptionStatus = async (userId: string): Promise<Subscript
         const parsedSub = SubscriptionRowSchema.safeParse(rawData);
         if (!parsedSub.success) {
             console.warn("Format d'abonnement Supabase invalide :", parsedSub.error.format());
-            return createTrialState(now);
+            return createExpiredState(now.toISOString());
         }
 
         return buildSubscriptionState(parsedSub.data, now);
@@ -130,7 +163,7 @@ export const subscribeToSubscriptionUpdates = (userId: string, onUpdate: (sub: S
             },
             (payload: RealtimePostgresChangesPayload<SubscriptionRow>) => {
                 const newSub = payload.new ? SubscriptionRowSchema.safeParse(payload.new) : null;
-                if (newSub && newSub.success && typeof newSub.data.expires_at === 'string') {
+                if (newSub && newSub.success) {
                     const row = newSub.data;
                     const now = new Date();
                     const stateCandidate = buildSubscriptionState(row, now);
@@ -147,6 +180,25 @@ export const subscribeToSubscriptionUpdates = (userId: string, onUpdate: (sub: S
     return () => { supabase.removeChannel(channel); };
 };
 
+export const getPendingTransactionId = (): string | null => {
+    if (typeof window === 'undefined') return null;
+    try {
+        const value = window.sessionStorage.getItem(PENDING_TX_STORAGE_KEY);
+        return value && value.trim() ? value.trim() : null;
+    } catch {
+        return null;
+    }
+};
+
+export const clearPendingTransactionId = (): void => {
+    if (typeof window === 'undefined') return;
+    try {
+        window.sessionStorage.removeItem(PENDING_TX_STORAGE_KEY);
+    } catch {
+        // Ignoré si le stockage de session est indisponible
+    }
+};
+
 export const processMobileMoneyPayment = async (userId: string, provider: MobileMoneyProvider): Promise<boolean> => {
     const providerValidation = MobileMoneyProviderSchema.safeParse(provider);
     if (!providerValidation.success) {
@@ -154,7 +206,6 @@ export const processMobileMoneyPayment = async (userId: string, provider: Mobile
         return false;
     }
 
-    // 1. Try Backend Edge Function (Preferred for Security)
     if (isSupabaseConfigured()) {
         try {
             const rawResponse = await apiClient.post<unknown>('init-payment', {
@@ -165,11 +216,23 @@ export const processMobileMoneyPayment = async (userId: string, provider: Mobile
 
             const parsedResponse = InitPaymentResponseSchema.safeParse(rawResponse);
             if (parsedResponse.success && parsedResponse.data.payment_url) {
-                window.location.href = parsedResponse.data.payment_url;
+                const parsedUrl = new URL(parsedResponse.data.payment_url);
+                if (parsedUrl.protocol !== 'https:') {
+                    console.error("URL de paiement non sécurisée refusée:", parsedUrl.protocol);
+                    return false;
+                }
+                if (parsedResponse.data.transaction_id && typeof window !== 'undefined') {
+                    try {
+                        window.sessionStorage.setItem(PENDING_TX_STORAGE_KEY, parsedResponse.data.transaction_id);
+                    } catch {
+                        // Ignoré si sessionStorage indisponible
+                    }
+                }
+                window.location.href = parsedUrl.toString();
                 return true;
             }
         } catch (e: unknown) {
-            console.warn("Backend payment init failed, falling back to Client SDK:", e);
+            console.warn("Backend payment init failed:", e);
         }
     }
     console.error("Configuration de paiement manquante (Pas de backend ni de clés API).");

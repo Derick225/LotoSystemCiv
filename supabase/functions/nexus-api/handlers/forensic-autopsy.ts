@@ -34,11 +34,13 @@ export async function handleForensicAutopsy(
     if (!actor) {
       const cronSecret = req.headers.get('x-cron-secret');
       if (cronSecret) {
-        const { data: verified } = await supabase
-          .rpc('verify_cron_secret', { p_secret: cronSecret })
-          .catch(() => ({ data: false }));
-        if (verified === true) {
-          actor = { kind: 'system' };
+        try {
+          const { data: verified } = await supabase.rpc('verify_cron_secret', { p_secret: cronSecret });
+          if (verified === true) {
+            actor = { kind: 'system' };
+          }
+        } catch {
+          actor = null;
         }
       }
     }

@@ -4,6 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   rust-wasm:
@@ -38,6 +39,20 @@ jobs:
           npm run build:wasm
           npm run verify:wasm -- --strict
 
+  deno-edge:
+    name: Supabase Edge Functions (Deno Check)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Typecheck des Edge Functions Deno
+        run: |
+          deno check --import-map=supabase/functions/import_map.json \
+            supabase/functions/nexus-api/index.ts \
+            supabase/functions/cron-sync/index.ts
+
   quality:
     name: TypeScript, Tests & Build
     runs-on: ubuntu-latest
@@ -49,7 +64,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - run: npm run verify:wasm
+      - run: npm run verify:wasm -- --strict
       - run: npm run verify:migrations
       - run: npm test -- --maxWorkers=1
       - run: npm run build

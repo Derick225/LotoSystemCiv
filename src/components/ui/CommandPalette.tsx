@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Dna,
   Network,
+  ScanLine,
 } from "lucide-react";
 import { useNexusStore } from "../../store/useNexusStore";
 import { useToast } from "./Toast";
@@ -103,6 +104,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         refreshData(currentDrawName || "", true);
         showToast("Scan lancé...", "info");
       },
+    },
+    {
+      id: "sys-ocr-ticket",
+      label: "Scanner un Ticket (OCR)",
+      icon: <ScanLine size={16} />,
+      group: "Système",
+      action: () => onAction("scan_ticket"),
     },
     {
       id: "sys-settings",

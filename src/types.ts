@@ -32,10 +32,10 @@ export interface Draw {
 }
 
 export interface SubscriptionState {
-  status: "active" | "trial" | "expired" | "paid";
+  status: "active" | "trial" | "expired" | "paid" | "suspended";
   daysLeft: number;
   expiresAt: string;
-  plan: "premium" | "free";
+  plan: "premium" | "basic" | "trial" | "free";
 }
 
 export interface DrawResult {

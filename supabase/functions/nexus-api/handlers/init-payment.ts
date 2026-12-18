@@ -121,21 +121,27 @@ export async function handleInitPayment(req: Request, reqBody?: any): Promise<Re
     const data = await response.json();
 
     if (data.code === '201' && data.data?.payment_url) {
-      await supabaseClient
-        .from('transactions')
-        .upsert(
-          {
-            transaction_id,
-            payment_token: typeof data.data?.payment_token === 'string' ? data.data.payment_token : null,
-            user_id: resolvedUserId,
-            amount: Math.round(amount),
-            provider: provider ?? 'CINETPAY',
-            status: 'PENDING',
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'transaction_id' }
-        )
-        .catch((err) => console.warn('[INIT PAYMENT] Failed to persist initial PENDING transaction:', err));
+      try {
+        const { error: txPersistError } = await supabaseClient
+          .from('transactions')
+          .upsert(
+            {
+              transaction_id,
+              payment_token: typeof data.data?.payment_token === 'string' ? data.data.payment_token : null,
+              user_id: resolvedUserId,
+              amount: Math.round(amount),
+              provider: provider ?? 'CINETPAY',
+              status: 'PENDING',
+              updated_at: new Date().toISOString(),
+            },
+            { onConflict: 'transaction_id' }
+          );
+        if (txPersistError) {
+          console.warn('[INIT PAYMENT] Failed to persist initial PENDING transaction:', txPersistError);
+        }
+      } catch (err: unknown) {
+        console.warn('[INIT PAYMENT] Failed to persist initial PENDING transaction:', err);
+      }
 
       return new Response(JSON.stringify({ success: true, payment_url: data.data.payment_url, transaction_id }), {
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },

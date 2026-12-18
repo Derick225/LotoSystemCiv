@@ -12,8 +12,8 @@ import { DrawResult } from "../../_shared/types.ts";
 const AnalyticsRequestSchema = z.object({
     task: z.string().optional(),
     drawName: z.string().optional(),
-    history: z.array(z.record(z.unknown())).optional(),
-    payload: z.record(z.unknown()).optional()
+    history: z.array(z.record(z.string(), z.unknown())).optional(),
+    payload: z.record(z.string(), z.unknown()).optional()
 });
 
 // --- Specialized Math Core Functions ---

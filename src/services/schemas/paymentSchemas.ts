@@ -78,10 +78,10 @@ export const PaymentResultSchema = z.object({
 });
 export type PaymentResult = z.infer<typeof PaymentResultSchema>;
 
-export const SubscriptionStatusSchema = z.enum(['active', 'trial', 'expired', 'paid']);
+export const SubscriptionStatusSchema = z.enum(['active', 'trial', 'expired', 'paid', 'suspended']);
 export type SubscriptionStatus = z.infer<typeof SubscriptionStatusSchema>;
 
-export const SubscriptionPlanSchema = z.enum(['premium', 'free']);
+export const SubscriptionPlanSchema = z.enum(['premium', 'basic', 'trial', 'free']);
 export type SubscriptionPlan = z.infer<typeof SubscriptionPlanSchema>;
 
 export const SubscriptionRowSchema = z.object({

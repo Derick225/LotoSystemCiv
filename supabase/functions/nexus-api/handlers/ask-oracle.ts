@@ -14,8 +14,39 @@ const RequestSchema = z.object({
         'getStrategistAdvice',
         'getOraclePrediction'
     ]),
-    payload: z.record(z.any())
+    payload: z.record(z.string(), z.unknown())
 });
+
+const asRecord = (val: unknown): Record<string, unknown> =>
+    typeof val === 'object' && val !== null && !Array.isArray(val)
+        ? (val as Record<string, unknown>)
+        : {};
+
+const asNumberArray = (val: unknown, min = -Infinity, max = Infinity, maxLen = 50): number[] => {
+    if (!Array.isArray(val)) return [];
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const item of val) {
+        const n = typeof item === 'number' ? item : Number(item);
+        if (Number.isInteger(n) && n >= min && n <= max && !seen.has(n)) {
+            seen.add(n);
+            out.push(n);
+            if (out.length >= maxLen) break;
+        }
+    }
+    return out;
+};
+
+const asFiniteNumber = (val: unknown): number | undefined =>
+    typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+
+const safeParseJsonRecord = (text: string | undefined): Record<string, unknown> => {
+    if (!text) return {};
+    const cleaned = text.replace(/```json\n?|\n?```/g, '').trim();
+    if (!cleaned) return {};
+    const parsed = JSON.parse(cleaned) as unknown;
+    return asRecord(parsed);
+};
 
 let isGenerating = false;
 const requestQueue: (() => void)[] = [];
@@ -39,9 +70,14 @@ function releaseGeminiLock() {
     }
 }
 
-async function generateWithFallback(ai: GoogleGenAI, primaryModel: string, params: Record<string, unknown>, retries = 3) {
+async function generateWithFallback(
+    ai: GoogleGenAI,
+    primaryModel: string,
+    params: { contents: unknown; config?: Record<string, unknown> },
+    retries = 3
+) {
     const fallbackModel = "gemini-3.5-flash";
-    const config = { ...(params.config as object) };
+    const config = { ...(params.config ?? {}) };
 
     await acquireGeminiLock();
 
@@ -131,23 +167,29 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
         if (!apiKey) throw new Error("Gemini API Key missing in Edge Environment.");
         
         const ai = new GoogleGenAI({ apiKey });
-        let result: unknown;
+        let result: Record<string, unknown> | undefined;
 
         if (task === 'analyzeDrawLogic') {
-            const { drawName, historyPayload, metrics, structuredContext } = payload;
-            const hurstVal = typeof metrics?.hurst === 'number' && Number.isFinite(metrics.hurst)
-                ? metrics.hurst
-                : (typeof structuredContext?.hurst === 'number' && Number.isFinite(structuredContext.hurst) ? structuredContext.hurst : 0.50);
+            const drawName = typeof payload.drawName === 'string' ? payload.drawName : 'Loto 5/90';
+            const historyPayload = payload.historyPayload;
+            const metrics = asRecord(payload.metrics);
+            const structuredContext = asRecord(payload.structuredContext);
+            const metricsHurst = asFiniteNumber(metrics.hurst);
+            const contextHurst = asFiniteNumber(structuredContext.hurst);
+            const hurstVal = metricsHurst ?? contextHurst ?? 0.50;
 
             const metricTerms: number[] = [];
-            if (typeof metrics?.brierScore === 'number' && Number.isFinite(metrics.brierScore)) {
-                metricTerms.push(1.0 - Math.max(0, Math.min(1, metrics.brierScore)));
+            const brierScore = asFiniteNumber(metrics.brierScore);
+            if (brierScore !== undefined) {
+                metricTerms.push(1.0 - Math.max(0, Math.min(1, brierScore)));
             }
-            if (typeof metrics?.volatility === 'number' && Number.isFinite(metrics.volatility)) {
-                metricTerms.push(1.0 - Math.max(0, Math.min(1, metrics.volatility)));
+            const volatility = asFiniteNumber(metrics.volatility);
+            if (volatility !== undefined) {
+                metricTerms.push(1.0 - Math.max(0, Math.min(1, volatility)));
             }
-            if (typeof metrics?.spectralEntropy === 'number' && Number.isFinite(metrics.spectralEntropy)) {
-                metricTerms.push(1.0 - Math.max(0, Math.min(1, metrics.spectralEntropy)));
+            const spectralEntropy = asFiniteNumber(metrics.spectralEntropy);
+            if (spectralEntropy !== undefined) {
+                metricTerms.push(1.0 - Math.max(0, Math.min(1, spectralEntropy)));
             }
 
             const temp = Math.max(0.10, Math.min(0.95, 0.10 + (0.85 / (1.0 + Math.exp(12.0 * (hurstVal - 0.50))))));
@@ -197,11 +239,12 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
                     }
                 }
             });
-            result = JSON.parse(response.text);
-            result.suggestedFocus = []; // Force empty focus array
-            if (!result.bayesianRecurrenceScore) {
-                result.bayesianRecurrenceScore = calculatedBayesianScore;
+            const parsedLogic = safeParseJsonRecord(response?.text);
+            parsedLogic.suggestedFocus = []; // Force empty focus array
+            if (!parsedLogic.bayesianRecurrenceScore) {
+                parsedLogic.bayesianRecurrenceScore = calculatedBayesianScore;
             }
+            result = parsedLogic;
         }
         else if (task === 'getNarrativeAnalysis') {
             const { drawName, historyPayload, metrics } = payload;
@@ -231,7 +274,7 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
                     }
                 }
             });
-            result = JSON.parse(response.text);
+            result = safeParseJsonRecord(response?.text);
         }
         else if (task === 'getPythonKernelAnalysis') {
             const { drawName, historyPayload, modelType, computedContext } = payload;
@@ -262,12 +305,31 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
                     }
                 }
             });
-            result = JSON.parse(response.text);
+            result = safeParseJsonRecord(response?.text);
         }
         else if (task === 'generateAutopsyAnalysis') {
-            const { drawName, predicted, actual, machine, exactHits, nearMissesCount, machineHits, rmse, spectralDeviations, entropyCollapse, benfordCompliance } = payload;
+            const drawName = typeof payload.drawName === 'string' ? payload.drawName : 'Loto 5/90';
+            const predicted = asNumberArray(payload.predicted, 1, 90, 10);
+            const actual = asNumberArray(payload.actual, 1, 90, 10);
+            const machine = asNumberArray(payload.machine, 1, 90, 10);
+            const exactHits = asFiniteNumber(payload.exactHits) ?? 0;
+            const nearMissesCount = asFiniteNumber(payload.nearMissesCount) ?? 0;
+            const machineHits = asFiniteNumber(payload.machineHits) ?? 0;
+            const rmse = asFiniteNumber(payload.rmse) ?? 0;
+            const rawDeviations = Array.isArray(payload.spectralDeviations) ? payload.spectralDeviations : [];
+            const spectralDeviations = rawDeviations
+                .map((item) => {
+                    const rec = asRecord(item);
+                    const num = asFiniteNumber(rec.number);
+                    const delta = asFiniteNumber(rec.delta);
+                    return num !== undefined && delta !== undefined ? { number: num, delta } : null;
+                })
+                .filter((item): item is { number: number; delta: number } => item !== null);
+            const entropyCollapse = Boolean(payload.entropyCollapse);
+            const benfordCompliance = asFiniteNumber(payload.benfordCompliance);
+
             const prompt = `Tu es l'Architecte Logiciel Senior d'une IA Prédictive appelée LotoPro Platinum Elite.
-            Fais l'autopsie post-mortem d'une prédiction de loterie ${drawName || 'Loto 5/90'} par rapport au résultat réel.
+            Fais l'autopsie post-mortem d'une prédiction de loterie ${drawName} par rapport au résultat réel.
 
             CONTEXTE DE LA PRÉDICTION:
             Prédiction de l'IA: [${predicted.join(', ')}]
@@ -277,9 +339,9 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
             Métrique Near Misses (Voisins +/- 1): ${nearMissesCount}
             Hits de l'IA dans la machine: ${machineHits}
             Erreur Quadratique Moyenne (RMSE du modèle): ${rmse.toFixed(2)}
-            Anomalies Spectrales Majeures: ${spectralDeviations.slice(0, 3).map((dev: {number: number, delta: number}) => 'Numéro ' + dev.number + ' (Delta: ' + dev.delta + ')').join(' | ') || 'Aucune majeure'}
+            Anomalies Spectrales Majeures: ${spectralDeviations.slice(0, 3).map((dev) => 'Numéro ' + dev.number + ' (Delta: ' + dev.delta + ')').join(' | ') || 'Aucune majeure'}
             Effondrement Entropique Détecté: ${entropyCollapse ? "Oui (Chaos localisé)" : "Non (Régularité normale)"}
-            Conformité à la Loi de Benford: ${benfordCompliance ? (benfordCompliance * 100).toFixed(1) + "%" : "Non calculée"}
+            Conformité à la Loi de Benford: ${benfordCompliance !== undefined ? (benfordCompliance * 100).toFixed(1) + "%" : "Non calculée"}
 
             OBJECTIF:
             Rédige un rapport technique "XAI" (Explainable AI) très immersif et expert pour le Data Scientist utilisateur.
@@ -304,7 +366,7 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
                     }
                 }
             });
-            result = JSON.parse(response.text);
+            result = safeParseJsonRecord(response?.text);
         }
         else if (task === 'generateGlobalForensicSynthesis') {
             const { summary } = payload;
@@ -333,7 +395,7 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
                     }
                 }
             });
-            result = JSON.parse(response.text);
+            result = safeParseJsonRecord(response?.text);
         }
         else if (task === 'scanTicket') {
             const { imageBase64 } = payload;
@@ -343,20 +405,45 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
                     status: 400
                 });
             }
-            const cleanedBase64 = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
+            const mimeMatch = imageBase64.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,/i);
+            const mimeType = mimeMatch ? mimeMatch[1].replace('image/jpg', 'image/jpeg') : 'image/jpeg';
+            const cleanedBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9+.-]+;base64,/, '');
             const response = await generateWithFallback(ai, 'gemini-3.5-flash', {
                 contents: {
                     parts: [
-                        { inlineData: { mimeType: "image/jpeg", data: cleanedBase64 } },
-                        { text: "ANALYSE OCR LOTO. Extrais les données de ce ticket ou résultat. Format strict: Date (YYYY-MM-DD), 5 Numéros Gagnants, 5 Numéros Machine (si présents). Si illisible, renvoie des tableaux vides. Retourne uniquement un objet JSON valide avec les clés 'date', 'gagnants' et 'machine'." }
+                        { inlineData: { mimeType, data: cleanedBase64 } },
+                        { text: "ANALYSE OCR LOTO. Extrais les données de ce ticket ou résultat. Format strict: Date (YYYY-MM-DD), 5 Numéros Gagnants (1..90), 5 Numéros Machine (1..90, si présents). Si illisible, renvoie des tableaux vides. Retourne uniquement un objet JSON valide avec les clés 'date', 'gagnants' et 'machine'." }
                     ]
+                },
+                config: {
+                    responseMimeType: "application/json",
+                    responseSchema: {
+                        type: Type.OBJECT,
+                        properties: {
+                            date: { type: Type.STRING },
+                            gagnants: { type: Type.ARRAY, items: { type: Type.INTEGER } },
+                            machine: { type: Type.ARRAY, items: { type: Type.INTEGER } }
+                        },
+                        required: ["date", "gagnants", "machine"]
+                    }
                 }
             });
-            const jsonStr = response?.text || '{}';
-            result = JSON.parse(jsonStr.replace(/```json\n?|\n?```/g, '').trim());
+            const rawOcr = safeParseJsonRecord(response?.text);
+            const rawDate = typeof rawOcr.date === 'string' ? rawOcr.date.trim() : '';
+            const safeDate = /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : '';
+            result = {
+                date: safeDate,
+                gagnants: asNumberArray(rawOcr.gagnants, 1, 90, 5),
+                machine: asNumberArray(rawOcr.machine, 1, 90, 5),
+            };
         }
         else if (task === 'getStrategistAdvice') {
-            const { drawName, strategyName, topWeights, backtestStats, forensicReportsStr } = payload;
+            const { drawName, strategyName, topWeights, forensicReportsStr } = payload;
+            const backtestStats = asRecord(payload.backtestStats);
+            const netProfit = asFiniteNumber(backtestStats.netProfit) ?? 0;
+            const roi = asFiniteNumber(backtestStats.roi) ?? 0;
+            const winRate = asFiniteNumber(backtestStats.winRate) ?? 0;
+            const maxDrawdown = asFiniteNumber(backtestStats.maxDrawdown) ?? 0;
             const prompt = `
             Tu es le "Strategist Advisor" de LotoPro Platinum Elite, un expert en théorie des jeux, mathématiques stochastiques et analyse de loterie.
             Tirage actuel: ${drawName}
@@ -364,10 +451,10 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
             Top Poids Algorithmiques: ${topWeights}
             
             Stats de Performance Récentes (Backtest):
-            - Profit Net: ${backtestStats?.netProfit || 0} FCFA
-            - ROI: ${backtestStats?.roi || 0}%
-            - Taux de réussite: ${backtestStats?.winRate || 0}%
-            - Max Drawdown: ${backtestStats?.maxDrawdown || 0} FCFA
+            - Profit Net: ${netProfit} FCFA
+            - ROI: ${roi}%
+            - Taux de réussite: ${winRate}%
+            - Max Drawdown: ${maxDrawdown} FCFA
 
             Derniers Rapports Forensic (Insights):
             ${forensicReportsStr}
@@ -404,7 +491,7 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
                     }
                 }
             });
-            result = JSON.parse(response.text);
+            result = safeParseJsonRecord(response?.text);
         }
 
         else if (task === 'getOraclePrediction') {
