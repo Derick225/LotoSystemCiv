@@ -15,6 +15,8 @@ export interface CombinationStrategyOptions {
   outsiderPenaltyGain?: number;
   explorationBoost?: number;
   strategyTag?: string;
+  /** Rétention Empirical-Bayes λ ∈ [0, 1] dérivée du BSS out-of-fold (0 ⇒ aucune atténuation des priors). */
+  skillShrinkage?: number;
 }
 
 export interface CombinationEnergyBreakdown {
@@ -532,31 +534,44 @@ export const calculateCombinationEnergyDetailed = (
       ? Math.max(0.2, Math.min(3.0, strategyOptions.outsiderPenaltyGain))
       : 1.0;
 
-  const scaledParityPenalty = parityPenalty * eqGain;
-  const scaledDecadePenalty = decadePenalty * eqGain;
-  const scaledAmplitudePenalty = amplitudePenalty * eqGain;
-  const scaledConsecutivePenalty = consecutivePenalty * eqGain;
-  const scaledAcPenalty = acPenalty * eqGain;
-  const scaledDecadeConcentrationPenalty = decadeConcentrationPenalty * eqGain;
+  // Interpolation bayésienne continue : à λ = 0 (aucune preuve OOF), les pénalités
+  // structurelles a priori conservent leur plein poids (1.0). À mesure que λ → 1
+  // (edge out-of-fold prouvé), elles s'atténuent continûment pour laisser le terme de
+  // vraisemblance (score / probabilité calibrée) dominer la sélection optimale MAP.
+  const skillRetention =
+    strategyOptions?.skillShrinkage !== undefined && Number.isFinite(strategyOptions.skillShrinkage)
+      ? Math.max(0.0, Math.min(1.0, strategyOptions.skillShrinkage))
+      : 0.0;
+  const priorWeight = 1.0 - skillRetention;
 
-  const scaledDiversityPenalty = diversityPenalty * divGain;
-  const scaledProfileSimilarityPenalty = profileSimilarityPenalty * divGain;
-  const scaledDominantFamilyPenalty = dominantFamilyPenalty * divGain;
+  const scaledRepetitionPenalty = repetitionPenalty * priorWeight;
+  const scaledParityPenalty = parityPenalty * eqGain * priorWeight;
+  const scaledDecadePenalty = decadePenalty * eqGain * priorWeight;
+  const scaledAmplitudePenalty = amplitudePenalty * eqGain * priorWeight;
+  const scaledConsecutivePenalty = consecutivePenalty * eqGain * priorWeight;
+  const scaledAcPenalty = acPenalty * eqGain * priorWeight;
+  const scaledDecadeConcentrationPenalty = decadeConcentrationPenalty * eqGain * priorWeight;
 
-  const scaledOutsiderQuotaPenalty = outsiderQuotaPenalty * outGain;
+  const scaledDiversityPenalty = diversityPenalty * divGain * priorWeight;
+  const scaledSpatialClusteringPenalty = spatialClusteringPenalty * priorWeight;
+  const scaledRecentBiasPenalty = recentBiasPenalty * priorWeight;
+  const scaledProfileSimilarityPenalty = profileSimilarityPenalty * divGain * priorWeight;
+  const scaledDominantFamilyPenalty = dominantFamilyPenalty * divGain * priorWeight;
+
+  const scaledOutsiderQuotaPenalty = outsiderQuotaPenalty * outGain * priorWeight;
 
   const totalEnergy =
     baseScoreTerm +
     affinityTerm +
-    repetitionPenalty +
+    scaledRepetitionPenalty +
     scaledParityPenalty +
     scaledDecadePenalty +
     scaledAmplitudePenalty +
     scaledConsecutivePenalty +
     scaledAcPenalty +
     scaledDiversityPenalty +
-    spatialClusteringPenalty +
-    recentBiasPenalty +
+    scaledSpatialClusteringPenalty +
+    scaledRecentBiasPenalty +
     scaledProfileSimilarityPenalty +
     scaledDominantFamilyPenalty +
     scaledDecadeConcentrationPenalty +
@@ -566,15 +581,15 @@ export const calculateCombinationEnergyDetailed = (
     totalEnergy,
     baseScoreTerm,
     affinityTerm,
-    repetitionPenalty,
+    repetitionPenalty: scaledRepetitionPenalty,
     parityPenalty: scaledParityPenalty,
     decadePenalty: scaledDecadePenalty,
     amplitudePenalty: scaledAmplitudePenalty,
     consecutivePenalty: scaledConsecutivePenalty,
     acPenalty: scaledAcPenalty,
     diversityPenalty: scaledDiversityPenalty,
-    spatialClusteringPenalty,
-    recentBiasPenalty,
+    spatialClusteringPenalty: scaledSpatialClusteringPenalty,
+    recentBiasPenalty: scaledRecentBiasPenalty,
     profileSimilarityPenalty: scaledProfileSimilarityPenalty,
     dominantFamilyPenalty: scaledDominantFamilyPenalty,
     decadeConcentrationPenalty: scaledDecadeConcentrationPenalty,
@@ -771,9 +786,11 @@ export const generateCombination = async (
   }
   const seed3 = await runGreedyConstruction(bestPair, allCandidatesPool, targetOutsiders);
 
-  // Seed 4 : Orientée outsiders forcés d'entrée
-  const firstOutsider = outsiderPool.length > 0 ? outsiderPool[0] : topPool[topPool.length - 1];
-  const seed4 = await runGreedyConstruction([firstOutsider], allCandidatesPool, targetOutsiders, true);
+  // Seed 4 : Orientée outsiders forcés d'entrée (ignorée lorsqu'aucun outsider n'est requis)
+  const seed4 =
+    targetOutsiders > 0 && outsiderPool.length > 0
+      ? await runGreedyConstruction([outsiderPool[0]], allCandidatesPool, targetOutsiders, true)
+      : [];
 
   // Seed 5 : Optimisation combinatoire globale par Recuit Simulé HPC (Rust WASM / SIMD)
   let seed5: number[] = [];

@@ -152,13 +152,24 @@ export const handleScenarioADegradedPrediction = (context: PredictionRuntimeCont
   // Calcul de l'entropie de Shannon sur l'échantillon disponible
   const shannonResult = calculateShannonEntropy(context.history);
   const currentEntropy = shannonResult.normalized;
-
-  // Calcul continu de la confiance basé sur le pouvoir statistique de l'échantillon
-  const samplePower = 1.0 - Math.exp(-historyLength / 5.0);
-  const calibratedConfidence = Math.max(
-    1,
-    Math.min(99, Math.round(100.0 * samplePower * Math.max(0.1, 1.0 - Math.abs(currentEntropy - 0.5))))
+  const maxShannonEntropy = Math.log2(DOMAIN_SIZE);
+  const currentEntropyBits = Math.min(
+    maxShannonEntropy,
+    Math.max(0.0, shannonResult.raw ?? currentEntropy * maxShannonEntropy)
   );
+
+  // Pouvoir statistique de l'échantillon (utilisé uniquement pour stabilityScore et l'incertitude épistémique)
+  const samplePower = 1.0 - Math.exp(-historyLength / 5.0);
+
+  // Sans preuve out-of-fold (< 12 tirages, λ = 0), la distribution marginale honnête est
+  // strictement uniforme (5/90 par numéro, somme = 5.0) afin de garantir une transition
+  // continue entre 11 tirages (degraded) et 12 tirages (full) sans gonfler la confiance.
+  const uniformMarginal = TICKET_SIZE / DOMAIN_SIZE;
+  const numberProbabilities: Record<number, number> = {};
+  for (let n = 1; n <= DOMAIN_SIZE; n++) {
+    numberProbabilities[n] = uniformMarginal;
+  }
+  const calibratedConfidence = Math.max(1, Math.min(99, Math.round(uniformMarginal * 100)));
 
   // Reality alignment continu basé sur la somme (écart-type théorique exact de la somme de 5 numéros sur 90)
   const sumVal = selected.reduce((a, b) => a + b, 0);
@@ -178,22 +189,24 @@ export const handleScenarioADegradedPrediction = (context: PredictionRuntimeCont
     };
   });
 
-  // Incertitude épistémique : déficit de pouvoir statistique rapporté à l'échelle de cohérence.
-  // Aucun plancher arbitraire : elle tend vers 0 quand l'échantillon suffit, et vers 100 - C sinon.
-  const epistemicUncertainty = parseFloat(((100 - calibratedConfidence) * (1.0 - samplePower)).toFixed(2));
+  // Incertitude épistémique : déficit de profondeur statistique rapporté à l'échelle [0, 100].
+  const stabilityScore = Math.round(samplePower * 100);
+  const epistemicUncertainty = parseFloat(((100 - stabilityScore) * (1.0 - samplePower)).toFixed(2));
   const aleatoricUncertainty = parseFloat((currentEntropy * 100.0).toFixed(2));
 
-  const ciLower = Math.max(1, Math.round(calibratedConfidence - epistemicUncertainty));
-  const ciUpper = Math.min(99, Math.round(calibratedConfidence + epistemicUncertainty));
+  const coherenceHalfWidth = parseFloat(((epistemicUncertainty / 100.0) * calibratedConfidence).toFixed(1));
+  const ciLower = Math.max(1, Math.round(calibratedConfidence - coherenceHalfWidth));
+  const ciUpper = Math.min(99, Math.round(calibratedConfidence + coherenceHalfWidth));
 
   const simulationScenarios: SimulationScenarioItem[] = [
     {
       scenarioId: "sim_degraded_laplace",
       scenarioName: "Attracteur Empirique de Laplace",
       ticket: selected,
-      coherenceScore: calibratedConfidence,
+      // Aucun calibrage de Platt disponible en mode dégradé → indicateur non mesurable, affiché « n/d ».
+      coherenceScore: null,
       riskProfile: "DEFENSIVE",
-      description: `Régression fréquentielle lissée (${historyLength} tirages historiques).`,
+      description: `Régression fréquentielle lissée (${historyLength} tirages historiques) — cohérence Platt non mesurable en mode dégradé.`,
       color: "#6366f1",
       genomicFocus: "Fréquence Laplace",
     },
@@ -201,7 +214,6 @@ export const handleScenarioADegradedPrediction = (context: PredictionRuntimeCont
       scenarioId: "sim_degraded_dispersion",
       scenarioName: "Dispersion Équirépartie",
       ticket: candidates.slice(0, TICKET_SIZE),
-      // Aucun calibrage de Platt disponible en mode dégradé → indicateur non mesurable, affiché « n/d ».
       coherenceScore: null,
       riskProfile: "BALANCED",
       description: "Orbitales secondaires de lissage empirique — cohérence non mesurable en mode dégradé.",
@@ -218,7 +230,7 @@ export const handleScenarioADegradedPrediction = (context: PredictionRuntimeCont
     suggestedNumbers: selected,
     candidates,
     confidence: calibratedConfidence,
-    confidenceNote: "MOTEUR EN MODE FAIBLE PROFONDEUR - " + HONEST_NOTE,
+    confidenceNote: `MOTEUR EN MODE FAIBLE PROFONDEUR - ${HONEST_NOTE} Aucun avantage prouvé (distribution neutre 5/90, lift 1.00x).`,
     analysis: `Dataset court (${historyLength} tirage${historyLength > 1 ? "s" : ""}). Inférence basée sur la loi de succession de Laplace et décomposition stochastique continue. Audit antagoniste et indice de diversité génétique non calculés : les pseudo-canaux de ce mode dégradé ne sont pas des algorithmes du registre, les mesurer produirait un diagnostic trompeur.`,
     breakdown: breakdownRecord,
     timestamp: Date.now(),
@@ -227,10 +239,24 @@ export const handleScenarioADegradedPrediction = (context: PredictionRuntimeCont
     realityAlignmentNote: HONEST_NOTE,
     adversarialApplied: false,
     challengedNumbers: [],
-    stabilityScore: Math.round(samplePower * 100),
+    stabilityScore,
     explainabilityData: {},
     shrinkageApplied: true,
     shrinkageFactor: 1.0,
+    numberProbabilities,
+    empiricalSkill: {
+      shrinkage: 0,
+      brierSkillScore: 0,
+      positiveBrierSkillScore: 0,
+      uncertainty: null,
+      evidenceDraws: 0,
+      source: 'none',
+      expectedHitsTopK: TICKET_SIZE * uniformMarginal,
+      uniformExpectedHitsTopK: TICKET_SIZE * uniformMarginal,
+      liftVsUniform: 1.0,
+      maxProbability: uniformMarginal,
+      maxLiftVsUniform: 1.0,
+    },
     uncertaintyQuantification: {
       epistemicUncertainty,
       aleatoricUncertainty,
@@ -238,7 +264,10 @@ export const handleScenarioADegradedPrediction = (context: PredictionRuntimeCont
         lower: ciLower,
         upper: ciUpper,
       },
-      entropyBits: parseFloat(currentEntropy.toFixed(3)),
+      intervalKind: 'epistemic_coherence_band' as const,
+      intervalNote:
+        'Bande de cohérence épistémique (± incertitude de profondeur statistique), distincte d’un intervalle de confiance fréquentiste sur les gains.',
+      entropyBits: parseFloat(currentEntropyBits.toFixed(3)),
       credibleIntervalRange: ciUpper - ciLower,
     },
     simulationScenarios,

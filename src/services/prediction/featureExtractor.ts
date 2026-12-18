@@ -92,10 +92,21 @@ export const extractFeatures = async (
 ): Promise<ExtractedFeatures> => {
   // Filtrage robuste selon la règle d'isolation (TIRAGE ISOLATION RULE)
   const filteredHistory = purifyHistoryForDraw(drawName, history);
+  // Hachage FNV-1a du contenu réel (date + gagnants + machine) pour éviter toute collision
+  // de cache entre deux historiques de même longueur partageant la même date la plus récente.
+  let contentHash = 0x811c9dc5;
+  for (let i = 0; i < filteredHistory.length; i++) {
+    const { winners, machine } = extractDrawNumbers(filteredHistory[i]);
+    const sig = `${filteredHistory[i].date || ''}|${winners.join(',')}|${machine.join(',')}`;
+    for (let c = 0; c < sig.length; c++) {
+      contentHash ^= sig.charCodeAt(c);
+      contentHash = Math.imul(contentHash, 0x01000193);
+    }
+  }
   const cacheKey = globalCache.generateKey(
     'features',
     drawName,
-    `${filteredHistory.length}_${sampleSize}_${filteredHistory[0]?.date || 'nodate'}`
+    `${filteredHistory.length}_${sampleSize}_${(contentHash >>> 0).toString(16)}`
   );
 
   return globalCache.getOrCompute(

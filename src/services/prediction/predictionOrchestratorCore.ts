@@ -618,6 +618,17 @@ export const selectPredictionNumbers = async (
     effectiveDriftConfidencePct
   );
 
+  const evidenceRetention = Math.max(
+    0.0,
+    Math.min(1.0, precomputedCalibration?.skillEstimate.shrinkage ?? 0.0)
+  );
+  // Lorsque le skill out-of-fold λ est prouvé (λ > 0), on atténue continûment le quota
+  // automatique d'outsiders par (1 - λ)² afin d'éviter de forcer des numéros froids (p < 5/90)
+  // au détriment des attracteurs calibrés. À λ = 0, le comportement reste strictement inchangé.
+  const skillAttenuatedOutsiders = parseFloat(
+    (baseAdaptiveOutsiders * Math.pow(1.0 - evidenceRetention, 2.0)).toFixed(4)
+  );
+
   const outsiderCount =
     typeof context.forcedOutsiderCount === "number" && Number.isFinite(context.forcedOutsiderCount)
       ? Math.max(0, Math.min(TICKET_SIZE, Math.round(context.forcedOutsiderCount)))
@@ -625,10 +636,10 @@ export const selectPredictionNumbers = async (
         ? parseFloat(
             Math.min(
               TICKET_SIZE - 1,
-              baseAdaptiveOutsiders * (1.0 + regimeStats.excursion / Math.sqrt(TICKET_SIZE))
+              skillAttenuatedOutsiders * (1.0 + regimeStats.excursion / Math.sqrt(TICKET_SIZE))
             ).toFixed(4)
           )
-        : baseAdaptiveOutsiders;
+        : skillAttenuatedOutsiders;
 
   const regimeStateNormalized = Math.max(0, Math.min(1,
     (thermoRegime.thermodynamicIndex + thermoRegime.entropy + thermoRegime.volatility / 100.0) / 3.0
@@ -643,8 +654,14 @@ export const selectPredictionNumbers = async (
           outsiderPenaltyGain: 1.0 + regimeStats.excursion / Math.SQRT2,
           explorationBoost: 1.0 + regimeStats.excursion,
           strategyTag: 'hybrid_inference',
+          skillShrinkage: evidenceRetention,
         }
-      : undefined;
+      : evidenceRetention > 0
+        ? {
+            strategy: 'optimal_selection',
+            skillShrinkage: evidenceRetention,
+          }
+        : undefined;
 
   const selection = await generateCombination(
     sortedScores,

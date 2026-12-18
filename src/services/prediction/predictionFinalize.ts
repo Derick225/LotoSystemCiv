@@ -9,7 +9,12 @@ import { calculateGeneticDiversityIndex } from "./diversityService";
 import { evaluateAdversarialSurvival } from "./adversarialProxy";
 import { calculateCyclicPhaseProfileMatrix } from "./dynamicProfileMatrix";
 import { TUNING } from "./microSgd";
-import { HONEST_NOTE, generateProbabilisticScenarioMatrix, type ScenarioCoherenceCalibration } from "./predictionScenarios";
+import {
+  HONEST_NOTE,
+  buildTicketCoherenceScorer,
+  generateProbabilisticScenarioMatrix,
+  type ScenarioCoherenceCalibration,
+} from "./predictionScenarios";
 import {
   SHRINKAGE_CALIBRATION,
   STABILITY_POLYHARMONIC_WEIGHTS,
@@ -205,6 +210,7 @@ export interface PreSelectionCalibrationResult {
   skillEstimate: EmpiricalSkillEstimate;
   calibratedParams: CalibratedHyperparamsSnapshot;
   currentEntropy: number;
+  currentEntropyBits?: number;
   rawProbabilityVector: number[];
   plattCalibratedVector: number[];
   probabilityVector: number[];
@@ -393,7 +399,9 @@ export const calibrateAndShrinkBeforeSelection = async (
   precomputedOof?: Pick<PreScoringOofCalibration, 'walkForwardCalibration' | 'skillEstimate'>
 ): Promise<PreSelectionCalibrationResult> => {
   const boundedHistory = context.history.slice(0, context.validTemporalDepth);
-  const currentEntropy = calculateShannonEntropy(context.history).normalized;
+  const shannonEntropy = calculateShannonEntropy(context.history);
+  const currentEntropy = shannonEntropy.normalized;
+  const currentEntropyBits = shannonEntropy.raw ?? currentEntropy * Math.log2(90);
 
   const walkForwardCalibration =
     precomputedOof?.walkForwardCalibration ??
@@ -536,6 +544,7 @@ export const calibrateAndShrinkBeforeSelection = async (
     skillEstimate,
     calibratedParams,
     currentEntropy,
+    currentEntropyBits,
     rawProbabilityVector,
     plattCalibratedVector,
     probabilityVector,
@@ -566,8 +575,15 @@ export const finalizePredictionPayload = async (
   if (isNaN(averageScore) || averageScore <= 0) averageScore = (DOMAIN_SIZE + 1) / 2.0;
 
   const boundedHistory = context.history.slice(0, context.validTemporalDepth);
-  const currentEntropy =
-    precomputedCalibration?.currentEntropy ?? calculateShannonEntropy(context.history).normalized;
+  const maxShannonEntropy = Math.log2(DOMAIN_SIZE);
+  const shannonEntropy = precomputedCalibration
+    ? {
+        normalized: precomputedCalibration.currentEntropy,
+        raw: precomputedCalibration.currentEntropyBits ?? precomputedCalibration.currentEntropy * maxShannonEntropy,
+      }
+    : calculateShannonEntropy(context.history);
+  const currentEntropy = shannonEntropy.normalized;
+  const currentEntropyBits = shannonEntropy.raw ?? currentEntropy * maxShannonEntropy;
 
   const walkForwardCalibration =
     precomputedCalibration?.walkForwardCalibration ??
@@ -802,8 +818,10 @@ export const finalizePredictionPayload = async (
   // ============================================================================
   // QUANTIFICATION CONTINUE DE L'INCERTITUDE (ÉPISTÉMIQUE & ALÉATOIRE)
   // ============================================================================
-  const maxShannonEntropy = Math.log2(DOMAIN_SIZE);
-  const normalizedEntropy = Math.min(1.0, Math.max(0.0, currentEntropy / maxShannonEntropy));
+  // `currentEntropy` est déjà normalisé dans [0, 1] par `calculateShannonEntropy().normalized` ;
+  // ne jamais re-diviser par log2(DOMAIN_SIZE). `entropyBits` conserve la mesure brute en bits.
+  const normalizedEntropy = Math.min(1.0, Math.max(0.0, currentEntropy));
+  const clampedEntropyBits = Math.min(maxShannonEntropy, Math.max(0.0, currentEntropyBits));
   const aleatoricUncertainty = parseFloat((normalizedEntropy * 100.0).toFixed(2));
   const epistemicUncertainty = parseFloat(
     (Math.max(0, 100.0 - stabilityScore) * (1.0 - (diversityMetrics?.meanSimilarity ?? 0.5))).toFixed(2)
@@ -820,7 +838,7 @@ export const finalizePredictionPayload = async (
     intervalKind: 'epistemic_coherence_band' as const,
     intervalNote:
       'Bande de cohérence épistémique (± incertitude de stabilité vectorielle), distincte d’un intervalle de confiance fréquentiste sur les gains.',
-    entropyBits: parseFloat(currentEntropy.toFixed(3)),
+    entropyBits: parseFloat(clampedEntropyBits.toFixed(3)),
     credibleIntervalRange: ciUpper - ciLower,
   };
 
@@ -837,11 +855,17 @@ export const finalizePredictionPayload = async (
     shrinkageMultiplier: shrinkageApplied ? shrinkageFactor : 1.0,
   };
 
+  // Tous les scénarios (y compris le vecteur primaire sim_balanced) partagent exactement
+  // la même échelle de cohérence de Platt appliquée à la moyenne des scores de leurs membres.
+  // `finalConfidence` reste la probabilité marginale honnête (5/90 ≈ 6% sous H0) sur la carte principale.
+  const primaryCoherenceScorer = buildTicketCoherenceScorer(denoisedScores, scenarioCalibration);
+  const primaryPlattCoherence = primaryCoherenceScorer(selection);
+
   const simulationScenarios = generateProbabilisticScenarioMatrix({
     selection,
     denoisedScores,
     explainabilityRecord,
-    primaryCoherence: finalConfidence,
+    primaryCoherence: primaryPlattCoherence,
     drawName: context.drawName,
     calibration: scenarioCalibration,
   });
