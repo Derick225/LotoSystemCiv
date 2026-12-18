@@ -70,10 +70,12 @@ function releaseGeminiLock() {
     }
 }
 
+type GenerateContentParams = Parameters<GoogleGenAI['models']['generateContent']>[0];
+
 async function generateWithFallback(
     ai: GoogleGenAI,
     primaryModel: string,
-    params: { contents: unknown; config?: Record<string, unknown> },
+    params: { contents: GenerateContentParams['contents']; config?: GenerateContentParams['config'] },
     retries = 3
 ) {
     const fallbackModel = "gemini-3.5-flash";

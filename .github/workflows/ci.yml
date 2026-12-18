@@ -49,7 +49,8 @@ jobs:
           deno-version: v2.x
       - name: Typecheck des Edge Functions Deno
         run: |
-          deno check --import-map=supabase/functions/import_map.json \
+          deno check --node-modules-dir=none \
+            --import-map=supabase/functions/import_map.json \
             supabase/functions/nexus-api/index.ts \
             supabase/functions/cron-sync/index.ts
 
