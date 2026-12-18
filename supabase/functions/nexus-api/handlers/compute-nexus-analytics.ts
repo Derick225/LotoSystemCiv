@@ -9,11 +9,27 @@ import {
 import { DrawResult } from "../../_shared/types.ts";
 
 // --- VALIDATION SCHEMAS ---
+const DrawResultInputSchema = z.object({
+    id: z.string().optional(),
+    drawDay: z.string().optional(),
+    date: z.string().optional(),
+    gagnants: z.array(z.number()),
+    extra: z.number().optional(),
+}).passthrough();
+
+const AnalyticsPayloadSchema = z.object({
+    matrix: z.array(z.array(z.number())).optional(),
+    variance: z.number().optional(),
+    features: z.array(z.array(z.number())).optional(),
+    labels: z.array(z.number()).optional(),
+    lambda: z.number().optional(),
+}).passthrough();
+
 const AnalyticsRequestSchema = z.object({
     task: z.string().optional(),
     drawName: z.string().optional(),
-    history: z.array(z.record(z.string(), z.unknown())).optional(),
-    payload: z.record(z.string(), z.unknown()).optional()
+    history: z.array(DrawResultInputSchema).optional(),
+    payload: AnalyticsPayloadSchema.optional()
 });
 
 // --- Specialized Math Core Functions ---
@@ -373,28 +389,33 @@ export async function handleComputeNexusAnalytics(req: Request, reqBody?: any): 
         throw new Error("Paramètre manquant: task ou drawName")
     }
 
+    const parsedHistory: DrawResult[] = (history || []).map((item) => ({
+        ...item,
+        machine: typeof item.machine === 'string' ? item.machine : undefined,
+    }));
+
     let result: unknown;
     switch (task) {
         case 'full_analysis':
             result = {
-                spectral: runSpectral(history || []),
-                fractal: runFractal(history || [])
+                spectral: runSpectral(parsedHistory),
+                fractal: runFractal(parsedHistory)
             };
             break;
         case 'hurst_exponent': 
-            result = runFractal(history || []);
+            result = runFractal(parsedHistory);
             break;
         case 'DENOISE_PCA':
-            result = denoiseFeaturesPCA(payload?.matrix || [], payload?.variance || 0.95);
+            result = denoiseFeaturesPCA(payload?.matrix || [], payload?.variance ?? 0.95);
             break;
         case 'TRAIN_RIDGE':
-            result = trainRidgeRegression(payload?.features || [], payload?.labels || [], payload?.lambda || 0.1);
+            result = trainRidgeRegression(payload?.features || [], payload?.labels || [], payload?.lambda ?? 0.1);
             break;
         case 'GAP_EFFICIENCY':
-            result = runGapEfficiency(history || []);
+            result = runGapEfficiency(parsedHistory);
             break;
         case 'SPECTRAL_METRICS':
-            result = runSpectral(history || []);
+            result = runSpectral(parsedHistory);
             break;
         default:
             throw new Error(`Tâche inconnue: ${task}`);

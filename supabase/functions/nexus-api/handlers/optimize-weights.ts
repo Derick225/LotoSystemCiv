@@ -28,10 +28,12 @@ export async function handleOptimizeWeights(req: Request, reqBody?: any): Promis
     let isAuthorized = false;
     const cronSecret = req.headers.get("x-cron-secret");
     if (cronSecret) {
-      const { data: verified } = await supabase
-        .rpc("verify_cron_secret", { p_secret: cronSecret })
-        .catch(() => ({ data: false }));
-      if (verified === true) isAuthorized = true;
+      try {
+        const { data: verified } = await supabase.rpc("verify_cron_secret", { p_secret: cronSecret });
+        if (verified === true) isAuthorized = true;
+      } catch {
+        isAuthorized = false;
+      }
     }
     if (!isAuthorized) {
       const authHeader = req.headers.get("Authorization");

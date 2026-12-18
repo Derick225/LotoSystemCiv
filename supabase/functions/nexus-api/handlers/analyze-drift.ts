@@ -31,10 +31,12 @@ export async function handleAnalyzeDrift(req: Request, reqBody?: any): Promise<R
     let isSystemOrAdmin = false;
     const cronSecret = req.headers.get('x-cron-secret');
     if (cronSecret) {
-      const { data: verified } = await supabase
-        .rpc('verify_cron_secret', { p_secret: cronSecret })
-        .catch(() => ({ data: false }));
-      if (verified === true) isSystemOrAdmin = true;
+      try {
+        const { data: verified } = await supabase.rpc('verify_cron_secret', { p_secret: cronSecret });
+        if (verified === true) isSystemOrAdmin = true;
+      } catch {
+        isSystemOrAdmin = false;
+      }
     }
 
     if (!isSystemOrAdmin) {
