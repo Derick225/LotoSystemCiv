@@ -455,7 +455,7 @@ export const calibrateAndShrinkBeforeSelection = async (
     sumSqDiff += diff * diff;
   }
   const stdDevScore = Math.sqrt(sumSqDiff / Math.max(1, nScores));
-  const cvScore = stdDevScore / (meanScore + 1e-6);
+  const cvScore = stdDevScore / (Math.abs(meanScore) + 1e-6);
 
   const shrinkageSigmoid =
     1.0 /
@@ -629,14 +629,15 @@ export const finalizePredictionPayload = async (
     analysisText = `${strategyPrefix} (${cyclicPhaseProfile.phaseLabel}) générée à partir de l'ADN Algorithmique du moment.`;
   }
 
+  // Ne pas injecter les scores post-PCA/post-shrinkage comme référence : la passe perturbée
+  // évalue `calculateScores` brut, il faut comparer deux vecteurs issus du même espace.
   const stabilityScore = evaluatePredictionStability(
     selection,
     features,
     weights,
     enhancedMetrics,
     context.history.slice(0, context.validTemporalDepth),
-    context.drawName,
-    denoisedScores
+    context.drawName
   );
 
   const breakdownRecord: Record<number, Record<string, number>> = {};
@@ -740,7 +741,7 @@ export const finalizePredictionPayload = async (
   const edgeSummary = summarizePredictionEdge(probabilityVector, selection);
 
   // Indicateurs statistiques objectifs et honnêtes (AGENTS.md & Audit):
-  const sumSelectedProbs = selection.reduce((sum, n) => sum + (numberProbabilities[n] || (5.0 / DOMAIN_SIZE)), 0);
+  const sumSelectedProbs = selection.reduce((sum, n) => sum + (numberProbabilities[n] ?? (5.0 / DOMAIN_SIZE)), 0);
   const meanSelectedProb = selection.length > 0 ? sumSelectedProbs / selection.length : 5.0 / DOMAIN_SIZE;
   const uniformMarginal = 5.0 / DOMAIN_SIZE; // 5.0 / 90.0 ≈ 0.0555556
   const expectedLift = parseFloat((meanSelectedProb / uniformMarginal).toFixed(3));

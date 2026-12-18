@@ -809,9 +809,10 @@ export const generateCombination = async (
         for (let j = 1; j <= 90; j++) {
           const rawAff = row[j] || 0;
           const lift = Math.max(0.1, rawAff / P0_PAIR);
-          // Même paysage que calculateCombinationEnergyDetailed (12.0) : le recuit doit
-          // optimiser la fonctionnelle canonique de re-scoring, pas une variante affaiblie.
-          flatAffinity[offset + j] = Math.max(0.0, Math.log(lift) * 12.0);
+          // Même paysage signé que calculateCombinationEnergyDetailed (12.0) : préserve les
+          // pénalités d'affinité négative (lift < 1) afin que le recuit Rust/WASM optimise
+          // la fonctionnelle canonique sans ignorer 80-90% des paires.
+          flatAffinity[offset + j] = Math.log(lift) * 12.0;
         }
       }
     }

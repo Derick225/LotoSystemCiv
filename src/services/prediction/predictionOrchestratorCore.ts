@@ -576,7 +576,7 @@ export const selectPredictionNumbers = async (
       sumSqDiff += Math.pow(sortedScores[i].score - meanScore, 2);
     }
     const stdDevScore = Math.sqrt(sumSqDiff / Math.max(1, nScores));
-    const cvScore = stdDevScore / (meanScore + 1e-6);
+    const cvScore = stdDevScore / (Math.abs(meanScore) + 1e-6);
 
     const shrinkageSigmoid = 1.0 / (1.0 + Math.exp(-SHRINKAGE_CALIBRATION.SIGMOID_STEEPNESS * (cvScore - SHRINKAGE_CALIBRATION.CV_MIDPOINT)));
     shrinkageFactor = parseFloat((SHRINKAGE_CALIBRATION.FACTOR_FLOOR + SHRINKAGE_CALIBRATION.FACTOR_SPAN * shrinkageSigmoid).toFixed(4));

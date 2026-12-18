@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AlgoWeights, DrawResult, Prediction } from "../src/types";
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS } from "../src/shared/prediction.types";
+import type { AlgoWeights, DrawResult, ForensicReport, Prediction } from "../src/types";
+import { AlgoKey, DEFAULT_ALGO_WEIGHTS, RETIRED_ALGO_WEIGHT_KEYS } from "../src/shared/prediction.types";
 import {
   buildPredictionRequestContext,
   generateMasterPredictionCore,
@@ -20,7 +20,11 @@ import { extractFeatures } from "../src/services/prediction/featureExtractor";
 import { calculateScores, applyPCADenoising } from "../src/services/prediction/scoringEngine";
 import { computeAdvancedMetrics } from "../src/services/prediction/advancedMetricsCalculator";
 import { generateEmpiricalCalibration } from "../src/services/prediction/ticketAnalysisService";
-import { applyQuantumWeightRelaxation } from "../src/services/backtest/moduleOosValidators";
+import { applyQuantumWeightRelaxation as applyQuantumWeightRelaxationFromOos } from "../src/services/backtest/moduleOosValidators";
+import { applyQuantumWeightRelaxation } from "../src/services/prediction/weightsManager";
+import { hashHistoryContent } from "../src/services/prediction/microSgd";
+import { resolveLiveEpigenomeGuidance } from "../src/services/prediction/epigenomeLiveAdapter";
+import type { ModelDnaRecord } from "../src/services/prediction/modelDnaKnowledgeBase";
 import { LCG } from "../src/utils/mathUtils";
 
 const DOMAIN_SIZE = 90;
@@ -571,17 +575,20 @@ describe("Audit & vérification logique — Vecteur Formulé · Oracle Base · S
     );
     const top5 = denoisedScores.slice(0, 5).map((s) => s.num);
 
+    const stabDefaultRaw = evaluatePredictionStability(top5, features, weights, metrics, bounded, "SIKA");
     const stabRaw = evaluatePredictionStability(top5, features, weights, metrics, bounded, "SIKA", rawScores);
     const stabDenoised = evaluatePredictionStability(top5, features, weights, metrics, bounded, "SIKA", denoisedScores);
     const perturbed = createStabilityPerturbedWeights(weights);
     const pertSum = Object.values(perturbed).reduce((a, b) => a + (b || 0), 0);
 
     console.log("[AUDIT-10 STABILITY]", {
+      stabDefaultRaw,
       stabWithRawBase: stabRaw,
       stabWithDenoisedBase: stabDenoised,
       diff: stabDenoised - stabRaw,
       perturbedWeightsSum: parseFloat(pertSum.toFixed(6)),
     });
+    expect(stabDefaultRaw).toBe(stabRaw);
     expect(pertSum).toBeCloseTo(1.0, 5);
   });
 
@@ -635,5 +642,106 @@ describe("Audit & vérification logique — Vecteur Formulé · Oracle Base · S
       }
     }
     console.log("[AUDIT-11 NEGATIVE LIFT PAIRS]", { negLiftPairs, totalPairs: (90 * 89) / 2 });
+  });
+
+  it("12. Durcissement des caches & source unique applyQuantumWeightRelaxation", async () => {
+    // Source unique entre weightsManager et moduleOosValidators
+    expect(applyQuantumWeightRelaxationFromOos).toBe(applyQuantumWeightRelaxation);
+    const skewed: AlgoWeights = {
+      ...DEFAULT_ALGO_WEIGHTS,
+      [AlgoKey.MACHINE_TRANSFER]: 0.35,
+    };
+    const relaxedNoMachine = applyQuantumWeightRelaxation(skewed, 1.5, false);
+    expect(relaxedNoMachine[AlgoKey.MACHINE_TRANSFER]).toBe(0);
+    for (const retired of RETIRED_ALGO_WEIGHT_KEYS) {
+      expect(relaxedNoMachine[retired] ?? 0).toBe(0);
+    }
+    const relaxedSum = Object.values(relaxedNoMachine).reduce((a, b) => a + (b || 0), 0);
+    expect(relaxedSum).toBeCloseTo(1.0, 5);
+
+    // hashHistoryContent sensible aux numéros machine
+    const baseHistory = sikaNoise.slice(0, 20);
+    const modifiedMachine = baseHistory.map((d, idx) =>
+      idx === 0 ? { ...d, machine: [10, 20, 30, 40, 50] } : d
+    );
+    expect(hashHistoryContent(modifiedMachine)).not.toBe(hashHistoryContent(baseHistory));
+
+    // extractFeatures sensible aux numéros gagnants et machine (même drawName, longueur, dates)
+    const modifiedWinners = baseHistory.map((d, idx) =>
+      idx === 0 ? { ...d, gagnants: [1, 2, 3, 4, 5] } : d
+    );
+    const fBase = await extractFeatures("SIKA", baseHistory, 20);
+    const fMach = await extractFeatures("SIKA", modifiedMachine, 20);
+    const fWin = await extractFeatures("SIKA", modifiedWinners, 20);
+    expect(fMach).not.toEqual(fBase);
+    expect(fWin).not.toEqual(fBase);
+
+    // resolveLiveEpigenomeGuidance ne collisionne pas quand forensicReports ou dnaLineage changent à longueur égale
+    const reportA: ForensicReport[] = [
+      {
+        id: "rep_A",
+        drawName: "SIKA",
+        date: "01/01/2025",
+        predictionId: "pred_A",
+        matches: [],
+        missedOpportunities: [],
+        scoreDivergence: [],
+        forensicScore: 10,
+        divergenceMetric: 12,
+        isBlackSwan: false,
+      },
+    ];
+    const reportB: ForensicReport[] = [
+      {
+        ...reportA[0],
+        id: "rep_B",
+        predictionId: "pred_B",
+        forensicScore: 95,
+        divergenceMetric: 88,
+        isBlackSwan: true,
+      },
+    ];
+    const lineageA: ModelDnaRecord[] = [
+      {
+        id: "dna_A",
+        drawName: "SIKA",
+        version: "v1.0",
+        timestamp: "2025-01-01T00:00:00.000Z",
+        origin: "GENETIC_EVOLUTION",
+        weights: { ...DEFAULT_ALGO_WEIGHTS },
+        dnaFingerprint: "fp_aaa",
+        performance: { score: 0.42 },
+        specializations: [],
+        causalAuditTrail: [],
+      },
+    ];
+    const lineageB: ModelDnaRecord[] = [
+      {
+        ...lineageA[0],
+        id: "dna_B",
+        version: "v2.0",
+        dnaFingerprint: "fp_bbb",
+        performance: { score: 0.85 },
+      },
+    ];
+
+    const g1 = await resolveLiveEpigenomeGuidance({
+      drawName: "SIKA",
+      history: baseHistory,
+      baseWeights: { ...DEFAULT_ALGO_WEIGHTS },
+      preloadedForensicReports: reportA,
+      preloadedDnaLineage: lineageA,
+    });
+    const g2 = await resolveLiveEpigenomeGuidance({
+      drawName: "SIKA",
+      history: baseHistory,
+      baseWeights: { ...DEFAULT_ALGO_WEIGHTS },
+      preloadedForensicReports: reportB,
+      preloadedDnaLineage: lineageB,
+    });
+    expect(g1).not.toBeNull();
+    expect(g2).not.toBeNull();
+    // Même avec une longueur identique (1, 1), l'objet mis en cache ne doit pas être réutilisé tel quel
+    expect(g2).not.toBe(g1);
   });
 });

@@ -2203,3 +2203,31 @@ export const getCalibratedHyperparameters = async (
 
   return resolveFromPartial(localStored?.hyperparameters);
 };
+
+/**
+ * Relaxation thermique Quantique canonique (source unique partagée entre Oracle Base UI et OOS) :
+ * mélange continûment les poids actifs vers l'uniformité proportionnellement à `resolvedNoiseLevel`,
+ * tout en maintenant strictement à 0 les clés retirées et `machine_transfer` si le tirage n'a pas de machine.
+ */
+export const applyQuantumWeightRelaxation = (
+  weights: AlgoWeights,
+  resolvedNoiseLevel: number,
+  hasMachine: boolean
+): AlgoWeights => {
+  const cleanBase: AlgoWeights = { ...DEFAULT_ALGO_WEIGHTS, ...weights };
+  const keys = (Object.values(AlgoKey) as AlgoKey[]).filter(
+    (k) => !RETIRED_ALGO_WEIGHT_KEYS.has(k) && (hasMachine || k !== AlgoKey.MACHINE_TRANSFER)
+  );
+  const mixingFactor = Math.max(0, Math.min(0.8, resolvedNoiseLevel * 0.15));
+  const uniformWeight = 1.0 / Math.max(1, keys.length);
+  const relaxed: AlgoWeights = { ...cleanBase };
+  for (const k of Object.values(AlgoKey)) {
+    if (RETIRED_ALGO_WEIGHT_KEYS.has(k) || (!hasMachine && k === AlgoKey.MACHINE_TRANSFER)) {
+      relaxed[k] = 0;
+      continue;
+    }
+    const orig = Number(cleanBase[k]) || 0;
+    relaxed[k] = orig * (1 - mixingFactor) + uniformWeight * mixingFactor;
+  }
+  return normalizeWeights(relaxed);
+};

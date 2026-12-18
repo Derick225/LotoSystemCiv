@@ -45,12 +45,13 @@ export const getStdDev = (arr: number[], mean: number): number => {
 
 /**
  * Hash déterministe du contenu réel des tirages (FNV-1a 32 bits)
- * Évite les collisions "même longueur + même date"
+ * Inclut la date, les numéros gagnants ET les numéros machine pour éviter
+ * toute collision "même longueur + même date" ou mise à jour de numéros machine.
  */
 export const hashHistoryContent = (history: DrawResult[]): string => {
   let h = 0x811c9dc5;
   for (const d of history) {
-    const s = `${d.date}|${(d.gagnants || []).join(",")}`;
+    const s = `${d.date}|${(d.gagnants || []).join(",")}|${(d.machine || []).join(",")}`;
     for (let i = 0; i < s.length; i++) {
       h ^= s.charCodeAt(i);
       h = Math.imul(h, 0x01000193);

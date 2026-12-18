@@ -176,8 +176,43 @@ export async function resolveLiveEpigenomeGuidance(params: {
   }
 
   const normDraw = normalizeDrawName(drawName);
-  const reportSig = preloadedForensicReports ? preloadedForensicReports.length : 'auto';
-  const lineageSig = preloadedDnaLineage ? preloadedDnaLineage.length : 'auto';
+  const hashCompact = (items: ReadonlyArray<unknown>): string => {
+    let h = 0x811c9dc5;
+    const sig = JSON.stringify(items);
+    for (let i = 0; i < sig.length; i++) {
+      h ^= sig.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return `${items.length}_${(h >>> 0).toString(16)}`;
+  };
+  const reportSig = preloadedForensicReports
+    ? hashCompact(
+        preloadedForensicReports.map((r) => [
+          r.id ?? '',
+          r.predictionId ?? '',
+          r.drawName ?? '',
+          r.date ?? '',
+          r.matches?.length ?? 0,
+          r.forensicScore ?? null,
+          r.divergenceMetric ?? null,
+          r.rmse ?? null,
+          r.brier_score ?? null,
+          r.isBlackSwan ? 1 : 0,
+        ])
+      )
+    : 'auto';
+  const lineageSig = preloadedDnaLineage
+    ? hashCompact(
+        preloadedDnaLineage.map((d) => [
+          d.id ?? '',
+          d.version ?? '',
+          d.timestamp ?? '',
+          d.dnaFingerprint ?? '',
+          d.performance?.score ?? null,
+          d.performance?.brierScore ?? null,
+        ])
+      )
+    : 'auto';
   const keyParams = `${normDraw}_${pureHistory.length}_${hashHistoryContent(pureHistory)}_w_${hashWeightsCompact(baseWeights)}_r_${reportSig}_l_${lineageSig}`;
   const cacheKey = globalCache.generateKey('epigenome_live', drawName, keyParams);
 

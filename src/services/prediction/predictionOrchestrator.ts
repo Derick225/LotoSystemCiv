@@ -247,7 +247,50 @@ export const generateMasterPrediction = async (
     typeof context.forcedOutsiderCount === "number" && Number.isFinite(context.forcedOutsiderCount)
       ? Math.max(0, Math.min(TICKET_SIZE, Math.round(context.forcedOutsiderCount)))
       : "auto";
-  const keyParams = `${engineType}_strat_${resolvedStrategy}_${context.history.length}_${context.contentHash}_w_${weightsHash}_adv_${context.adversarialMode}_outsider_${resolvedOutsiderKey}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}_hawkes_${context.useSpatioTemporalHawkes}`;
+  const hashString = (input: string): string => {
+    let h = 0x811c9dc5;
+    for (let i = 0; i < input.length; i++) {
+      h ^= input.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16);
+  };
+  const symbioticHash = context.symbioticContext
+    ? hashString(JSON.stringify(context.symbioticContext))
+    : "none";
+  const reportsHash = context.preloadedForensicReports
+    ? `${context.preloadedForensicReports.length}_${hashString(
+        JSON.stringify(
+          context.preloadedForensicReports.map((r) => [
+            r.id ?? "",
+            r.predictionId ?? "",
+            r.drawName ?? "",
+            r.date ?? "",
+            r.matches?.length ?? 0,
+            r.forensicScore ?? null,
+            r.divergenceMetric ?? null,
+            r.rmse ?? null,
+            r.brier_score ?? null,
+            r.isBlackSwan ? 1 : 0,
+          ])
+        )
+      )}`
+    : "auto";
+  const lineageHash = context.preloadedDnaLineage
+    ? `${context.preloadedDnaLineage.length}_${hashString(
+        JSON.stringify(
+          context.preloadedDnaLineage.map((d) => [
+            d.id ?? "",
+            d.version ?? "",
+            d.timestamp ?? "",
+            d.dnaFingerprint ?? "",
+            d.performance?.score ?? null,
+            d.performance?.brierScore ?? null,
+          ])
+        )
+      )}`
+    : "auto";
+  const keyParams = `${engineType}_strat_${resolvedStrategy}_${context.history.length}_${context.contentHash}_w_${weightsHash}_skip_${context.skipTraining}_sym_${symbioticHash}_rep_${reportsHash}_lin_${lineageHash}_adv_${context.adversarialMode}_outsider_${resolvedOutsiderKey}_depth_${context.temporalDepth}_forensic_${context.isForensicOptimized}_hawkes_${context.useSpatioTemporalHawkes}`;
   const cacheKey = globalCache.generateKey('prediction', context.drawName, keyParams);
 
   return globalCache.getOrCompute(

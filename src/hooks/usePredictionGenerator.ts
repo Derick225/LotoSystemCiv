@@ -1,6 +1,6 @@
 import { useState, useCallback, useMemo, useRef, useEffect, useDeferredValue } from 'react';
 import { useNexusStore, useUnifiedEngineConfig } from '../store/useNexusStore';
-import { generateMasterPrediction, getStrategyName, getAlgoWeights, normalizeWeights, generateEmpiricalCalibration } from '../services/prediction/predictionFacade';
+import { generateMasterPrediction, getStrategyName, getAlgoWeights, applyQuantumWeightRelaxation, generateEmpiricalCalibration } from '../services/prediction/predictionFacade';
 import { PREDICTION_SOURCE_LABELS, toEngineOutsiderQuota, buildAppliedInferenceConfig } from '../services/prediction/engineConfig';
 import { savePredictionToHistory, getLatestPredictionForDraw } from '../services/predictionHistoryService';
 import { calculateShannonEntropy, detectGameRegime, calculateVolatility } from '../services/mathService';
@@ -295,21 +295,10 @@ export const usePredictionGenerator = (drawName: string) => {
         let specificWeights = await resolveWeights(forcedWeights);
 
         if (quantumMode) {
-            // Mode Quantique (Exploratoire) : au lieu de booster arbitrairement 4 algorithmes,
-            // on augmente l'entropie globale de la distribution des poids (relaxation thermique).
-            // Les poids se rapprochent de l'uniformité proportionnellement à la volatilité (resolvedNoiseLevel).
-            const mixingFactor = Math.min(0.8, resolvedNoiseLevel * 0.15); 
-            const numAlgos = Object.keys(specificWeights).length;
-            const uniformWeight = 1.0 / (numAlgos || 1);
-            
-            const smoothedWeights = {} as AlgoWeights;
-            Object.keys(specificWeights).forEach((k) => {
-                const key = k as keyof AlgoWeights;
-                const original = specificWeights![key] || 0;
-                // Combinaison convexe entre le poids optimisé et le poids uniforme
-                smoothedWeights[key] = original * (1 - mixingFactor) + uniformWeight * mixingFactor;
-            });
-            specificWeights = normalizeWeights(smoothedWeights);
+            // Mode Quantique (Exploratoire) : relaxation thermique canonique partagée avec
+            // l'évaluateur Walk-Forward OOS (exclut les clés retirées et machine_transfer si absent).
+            const hasMachine = drawHasMachineNumbers(drawName, activeHistory);
+            specificWeights = applyQuantumWeightRelaxation(specificWeights!, resolvedNoiseLevel, hasMachine);
         }
 
         if (!forcedWeights) {
