@@ -883,24 +883,30 @@ export function computeWalkForwardCalibrationHpc(
       try {
         const rep = store.compute_walk_forward_calibration(normName, wSize);
         if (rep) {
-          return {
-            brierScore: readWasmField<number>(rep, 'brier_score', UNIFORM_BRIER_BENCHMARK),
-            brierSkillScore: readWasmField<number>(rep, 'brier_skill_score', 0.0),
-            plattAlpha: readWasmField<number>(rep, 'platt_alpha', 1.0),
-            plattBeta: readWasmField<number>(rep, 'platt_beta', 0.0),
-            empiricalReliabilityScore: readWasmField<number>(rep, 'empirical_reliability_score', 50.0),
-            evaluatedWindows: readWasmField<number>(rep, 'evaluated_windows', 0),
-            calibrationQualityLabel: readWasmField<string>(rep, 'calibration_quality_label', 'DIFFUSION_EQUIPROBABLE_NEUTRE'),
-            logLoss: readWasmField<number>(rep, 'log_loss', 0.0),
-            ece: readWasmField<number>(rep, 'ece', 0.0),
-            liftVsRandom: readWasmField<number>(rep, 'lift_vs_random', 1.0),
-            meanHits: readWasmField<number>(rep, 'mean_hits', 0.0),
-            holdoutBrierSkillScore: readWasmField<number>(rep, 'holdout_brier_skill_score', 0.0),
-            holdoutDraws: readWasmField<number>(rep, 'holdout_draws', 0),
-            blockBootstrapBssMean: readWasmField<number>(rep, 'block_bootstrap_bss_mean', 0.0),
-            blockBootstrapBssStd: readWasmField<number>(rep, 'block_bootstrap_bss_std', 0.0),
-            decileCalibration: emptyDeciles,
-          };
+          try {
+            return {
+              brierScore: readWasmField<number>(rep, 'brier_score', UNIFORM_BRIER_BENCHMARK),
+              brierSkillScore: readWasmField<number>(rep, 'brier_skill_score', 0.0),
+              plattAlpha: readWasmField<number>(rep, 'platt_alpha', 1.0),
+              plattBeta: readWasmField<number>(rep, 'platt_beta', 0.0),
+              empiricalReliabilityScore: readWasmField<number>(rep, 'empirical_reliability_score', 50.0),
+              evaluatedWindows: readWasmField<number>(rep, 'evaluated_windows', 0),
+              calibrationQualityLabel: readWasmField<string>(rep, 'calibration_quality_label', 'DIFFUSION_EQUIPROBABLE_NEUTRE'),
+              logLoss: readWasmField<number>(rep, 'log_loss', 0.0),
+              ece: readWasmField<number>(rep, 'ece', 0.0),
+              liftVsRandom: readWasmField<number>(rep, 'lift_vs_random', 1.0),
+              meanHits: readWasmField<number>(rep, 'mean_hits', 0.0),
+              holdoutBrierSkillScore: readWasmField<number>(rep, 'holdout_brier_skill_score', 0.0),
+              holdoutDraws: readWasmField<number>(rep, 'holdout_draws', 0),
+              blockBootstrapBssMean: readWasmField<number>(rep, 'block_bootstrap_bss_mean', 0.0),
+              blockBootstrapBssStd: readWasmField<number>(rep, 'block_bootstrap_bss_std', 0.0),
+              decileCalibration: emptyDeciles,
+            };
+          } finally {
+            if (typeof (rep as { free?: () => void }).free === 'function') {
+              (rep as { free: () => void }).free();
+            }
+          }
         }
       } catch {}
     }

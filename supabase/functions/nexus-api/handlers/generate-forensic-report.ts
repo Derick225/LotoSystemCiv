@@ -1,9 +1,29 @@
+import { createClient } from "supabase";
+import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts";
 import {
   computeCanonicalExactHitsAndNearMisses,
   computeCanonicalTopologicalLoss,
 } from "../../_shared/forensic-learning-engine.ts";
 import { analyzeAll90BallsGeneAttributionServer } from "../../_shared/forensic-90ball-audit.ts";
+
+const ForensicReportRequestSchema = z.object({
+  drawName: z.string().trim().min(1).max(80),
+  actualDraw: z.array(z.number().int().min(1).max(90)).min(1).max(10),
+  prediction: z
+    .object({
+      suggestedNumbers: z.array(z.number().int().min(1).max(90)).optional(),
+      candidates: z.array(z.number().int().min(1).max(90)).optional(),
+      breakdown: z.record(z.record(z.number())).optional(),
+      walkForwardCalibration: z
+        .object({ channelWeights: z.record(z.number()).optional() })
+        .passthrough()
+        .optional(),
+      decision_dna: z.record(z.number()).optional(),
+      confidence: z.number().optional(),
+    })
+    .passthrough(),
+});
 
 // generate-forensic-report: Generates the extensive XAP explainability JSON report
 // evaluating ALL 90 balls (winners vs non-winners) and excluding synthetic breakdown keys.
@@ -13,19 +33,55 @@ export async function handleGenerateForensicReport(req: Request, reqBody?: any):
   }
 
   try {
-    const body = reqBody || await req.json().catch(() => ({}));
-    const { prediction, actualDraw, drawName } = body;
+    const supabaseUrl = Deno.env.get("SUPABASE_URL");
+    const supabaseKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+    if (!supabaseUrl || !supabaseKey) {
+      throw new Error("Configuration Supabase manquante.");
+    }
 
-    if (!prediction || !actualDraw || !drawName) {
-      return new Response(JSON.stringify({ error: "Missing required parameters: prediction, actualDraw, drawName" }), {
-        status: 400,
+    const authHeader = req.headers.get("Authorization");
+    const token = (authHeader || "").replace(/^Bearer\s+/i, "").trim();
+    if (!token) {
+      return new Response(JSON.stringify({ error: "Non autorisé." }), {
+        status: 401,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
       });
     }
 
+    if (token !== supabaseKey) {
+      const supabase = createClient(supabaseUrl, supabaseKey);
+      const {
+        data: { user },
+        error: authErr,
+      } = await supabase.auth.getUser(token);
+      if (authErr || !user || user.is_anonymous) {
+        return new Response(JSON.stringify({ error: "Non autorisé." }), {
+          status: 401,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        });
+      }
+    }
+
+    const rawBody = reqBody !== undefined ? reqBody : await req.json().catch(() => ({}));
+    const validation = ForensicReportRequestSchema.safeParse(rawBody);
+    if (!validation.success) {
+      return new Response(
+        JSON.stringify({
+          error: "Missing or invalid required parameters: prediction, actualDraw, drawName",
+          details: validation.error.format(),
+        }),
+        {
+          status: 400,
+          headers: { ...corsHeaders, "Content-Type": "application/json" },
+        }
+      );
+    }
+
+    const { prediction, actualDraw, drawName } = validation.data;
+
     const matchSummary = computeCanonicalExactHitsAndNearMisses(
       prediction.suggestedNumbers || prediction.candidates || [],
-      Array.isArray(actualDraw) ? actualDraw : []
+      actualDraw
     );
     const predicted = matchSummary.predictedTop5;
     const actual = matchSummary.actualUnique;
@@ -82,9 +138,17 @@ export async function handleGenerateForensicReport(req: Request, reqBody?: any):
       }
     }
 
-    // 4. Regime change detection
-    const confidence = Number.isFinite(Number(prediction.confidence)) ? Number(prediction.confidence) : 50;
-    const regimeChangeDetected = (confidence > 75 && hits === 0) || (continuousTopologicalLoss > 0.8);
+    // 4. Continuous regime divergence probability (C^∞ smooth mapping without magic thresholds)
+    const confidence = Number.isFinite(Number(prediction.confidence))
+      ? Math.max(0, Math.min(100, Number(prediction.confidence)))
+      : 50;
+    const confidenceNorm = confidence / 100.0;
+    const missRatio = Math.max(0, 1.0 - hits / Math.max(1, predicted.length));
+    const pivot = Math.SQRT1_2; // 1/sqrt(2)
+    const pLoss = 1.0 / (1.0 + Math.exp(-6.0 * (continuousTopologicalLoss - pivot)));
+    const pSurpriseMiss = 1.0 / (1.0 + Math.exp(-6.0 * (confidenceNorm * missRatio - pivot)));
+    const regimeDivergenceProbability = 1.0 - (1.0 - pLoss) * (1.0 - pSurpriseMiss);
+    const regimeChangeDetected = regimeDivergenceProbability >= 1.0 - Math.exp(-1.0);
 
     const report = {
       drawName,
@@ -97,6 +161,7 @@ export async function handleGenerateForensicReport(req: Request, reqBody?: any):
         continuousTopologicalLoss: parseFloat(continuousTopologicalLoss.toFixed(4)),
         shapDistribution,
         geneAutopsy,
+        regimeDivergenceProbability: parseFloat(regimeDivergenceProbability.toFixed(4)),
         regimeChangeDetected,
       },
       timestamp: Date.now(),

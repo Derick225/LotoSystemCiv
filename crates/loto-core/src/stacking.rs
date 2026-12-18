@@ -226,8 +226,19 @@ pub fn stack_channels_l2(
         }
     }
 
+    let latest_channel_scores: Vec<Vec<f64>> = (0..num_channels)
+        .map(|k| {
+            oof_channel_scores[num_samples - 1]
+                .get(k)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    let final_fused = fuse_channels(&latest_channel_scores, &best_weights);
+    let final_probabilities = project_logits_to_simplex(&final_fused);
+
     StackingOutput {
-        probabilities: [0.0; TOTAL_NUMBERS + 1],
+        probabilities: final_probabilities,
         channel_weights: best_weights,
         final_log_loss: best_loss,
     }
@@ -258,6 +269,9 @@ mod tests {
         }
         let out = stack_channels_l2(&oof, &targets, 2);
         assert!(out.channel_weights[0] > 0.8, "Le canal informatif doit dominer");
+        let prob_sum: f64 = out.probabilities[1..=TOTAL_NUMBERS].iter().sum();
+        assert!((prob_sum - NUMBERS_PER_DRAW as f64).abs() < 1e-4, "Simplexe marginal doit sommer à 5.0");
+        assert!(out.probabilities[1] > out.probabilities[10], "Les numéros du canal informatif doivent primer");
     }
 
     #[test]

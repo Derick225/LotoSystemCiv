@@ -35,22 +35,30 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
 
     const supabase = createClient(supabaseUrl, supabaseKey, { auth: { persistSession: false } })
 
-    // Sécurisation de l'endpoint (pg_cron / service_role / client avec clé anon ou session JWT)
+    // Sécurisation stricte de l'endpoint (pg_cron / service_role / utilisateur authentifié non-anonyme)
     const authHeader = req.headers.get('Authorization')
     const cronSecret = req.headers.get('x-cron-secret')
     let isAuthorized = false
+    let triggerSource: 'cron' | 'manual' | 'internal' = 'internal'
 
     if (cronSecret) {
       const { data: verified } = await supabase.rpc('verify_cron_secret', { p_secret: cronSecret }).catch(() => ({ data: false }))
-      if (verified === true) isAuthorized = true
+      if (verified === true) {
+        isAuthorized = true
+        triggerSource = 'cron'
+      }
     }
     if (!isAuthorized && authHeader) {
       const token = authHeader.replace(/^Bearer\s+/i, '').trim()
-      if (token === supabaseKey || token === Deno.env.get('SUPABASE_ANON_KEY')) {
+      if (token && token === supabaseKey) {
         isAuthorized = true
+        triggerSource = 'internal'
       } else if (token) {
         const { data: { user }, error } = await supabase.auth.getUser(token)
-        if (user && !error) isAuthorized = true
+        if (user && !error && !user.is_anonymous) {
+          isAuthorized = true
+          triggerSource = 'manual'
+        }
       }
     }
 
@@ -131,14 +139,17 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
 
         const { data: existing } = await supabase
           .from('draw_results')
-          .select('draw_name,date,gagnants,machine')
+          .select('draw_name,date,gagnants,machine,version')
           .gte('date', minDate)
           .lte('date', maxDate)
           .limit(5000)
-        const existingMap = new Map<string, string>(
+        const existingMap = new Map<string, { sig: string; version: number }>(
           (existing || []).map((r: any) => [
             `${r.draw_name}|${r.date}`,
-            `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`,
+            {
+              sig: `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`,
+              version: typeof r.version === 'number' && Number.isFinite(r.version) ? r.version : 1,
+            },
           ])
         )
 
@@ -149,18 +160,27 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
           .lte('date', maxDate)
         const cancelMap = new Map<string, string>((cancels || []).map((c: any) => [`${c.draw_name}|${c.date}`, c.source]))
 
-        const changed = rows.filter(
-          (r) => existingMap.get(`${r.draw_name}|${r.date}`) !== `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`
-        )
+        const changed = rows.filter((r) => {
+          const prev = existingMap.get(`${r.draw_name}|${r.date}`)
+          return prev?.sig !== `${numbersKey(r.gagnants)}|${numbersKey(r.machine)}`
+        })
 
-        const toProcess: typeof upsertedResults = []
+        const toProcess: Array<{ id: string; draw_name: string; date: string; isCorrection: boolean }> = []
         if (changed.length > 0) {
           const nowIso = new Date().toISOString()
           for (let i = 0; i < changed.length; i += 200) {
             const slice = changed.slice(i, i + 200)
+            const payload = slice.map((r) => {
+              const prev = existingMap.get(`${r.draw_name}|${r.date}`)
+              return {
+                ...r,
+                version: prev ? prev.version + 1 : 1,
+                updated_at: nowIso,
+              }
+            })
             const { data: upsertedData, error } = await supabase
               .from('draw_results')
-              .upsert(slice.map((r) => ({ ...r, updated_at: nowIso })), { onConflict: 'draw_name,date' })
+              .upsert(payload, { onConflict: 'draw_name,date' })
               .select('id,draw_name,date,gagnants,machine,version')
 
             if (error) {
@@ -168,8 +188,23 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
             } else {
               log.upserted += slice.length
               if (upsertedData) {
-                toProcess.push(...(upsertedData as typeof upsertedResults))
-                upsertedResults.push(...(upsertedData as typeof upsertedResults))
+                for (const row of upsertedData as Array<{ id: string; draw_name: string; date: string; gagnants: number[]; machine: number[] | null; version?: number }>) {
+                  const version = typeof row.version === 'number' && Number.isFinite(row.version) ? row.version : 1
+                  upsertedResults.push({
+                    id: row.id,
+                    draw_name: row.draw_name,
+                    date: row.date,
+                    gagnants: row.gagnants,
+                    machine: row.machine,
+                    version,
+                  })
+                  toProcess.push({
+                    id: row.id,
+                    draw_name: row.draw_name,
+                    date: row.date,
+                    isCorrection: version > 1,
+                  })
+                }
               }
             }
           }
@@ -215,24 +250,25 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
           else log.cancelled_inferred += autoCancel.length
         }
 
-        // Autopsie & self-learn uniquement pour les nouveaux tirages ou mises à jour
+        // Autopsie & self-learn pour les nouveaux tirages (PENDING) ou corrections (PENDING + AUDITED)
         for (const result of toProcess) {
           if (Date.now() - startedAt.getTime() > MAX_EXECUTION_TIME) {
             log.errors.push('timeout avant la fin des autopsies')
             break
           }
-          const { data: pendingSnapshots } = await supabase
+          const allowedStatuses = result.isCorrection ? ['PENDING', 'AUDITED'] : ['PENDING']
+          const { data: snapshots } = await supabase
             .from('prediction_snapshots')
-            .select('id')
+            .select('id,status')
             .eq('draw_name', result.draw_name)
-            .eq('status', 'PENDING')
+            .in('status', allowedStatuses)
             .or(`target_date.is.null,target_date.lte.${result.date}`)
 
-          if (pendingSnapshots && pendingSnapshots.length > 0) {
-            for (let i = 0; i < pendingSnapshots.length; i += 5) {
-              const chunk = pendingSnapshots.slice(i, i + 5)
+          if (snapshots && snapshots.length > 0) {
+            for (let i = 0; i < snapshots.length; i += 5) {
+              const chunk = snapshots.slice(i, i + 5)
               await Promise.all(
-                chunk.map((snap: { id: string }) =>
+                chunk.map((snap: { id: string; status: string }) =>
                   handleForensicAutopsy(
                     req,
                     { snapshotId: snap.id, drawResultId: result.id },
@@ -243,10 +279,13 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
                 )
               )
             }
-            if (Date.now() - startedAt.getTime() <= MAX_EXECUTION_TIME) {
-              await handleSelfLearn(req, { drawName: result.draw_name }).catch((e) =>
-                console.error('Self-learn trigger error:', e)
-              )
+            const hasPending = snapshots.some((s: { status: string }) => s.status === 'PENDING')
+            if (hasPending && Date.now() - startedAt.getTime() <= MAX_EXECUTION_TIME) {
+              await handleSelfLearn(
+                req,
+                { drawName: result.draw_name },
+                { internalSystem: true }
+              ).catch((e) => console.error('Self-learn trigger error:', e))
             }
           }
         }
@@ -255,8 +294,93 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
       }
     }
 
+    // Rattrapage : snapshots PENDING dont le résultat existe déjà (écrit par un autre chemin)
+    // ou dont le tirage a été annulé.
+    try {
+      const { data: pendings } = await supabase
+        .from('prediction_snapshots')
+        .select('id, draw_name, target_date, created_at')
+        .eq('status', 'PENDING')
+        .or(`target_date.is.null,target_date.lte.${today}`)
+        .limit(40)
+
+      const drawsToLearn = new Set<string>()
+      for (const snap of (pendings || []) as Array<{ id: string; draw_name: string; target_date: string | null; created_at?: string }>) {
+        if (Date.now() - startedAt.getTime() > MAX_EXECUTION_TIME) {
+          log.errors.push('timeout avant la fin du rattrapage')
+          break
+        }
+
+        let resId: string | null = null
+        if (snap.target_date) {
+          const { data: res } = await supabase
+            .from('draw_results')
+            .select('id')
+            .eq('draw_name', snap.draw_name)
+            .eq('date', snap.target_date)
+            .maybeSingle()
+          resId = res?.id ?? null
+        } else {
+          const minDate = typeof snap.created_at === 'string' && snap.created_at.length >= 10 ? snap.created_at.slice(0, 10) : today
+          const { data: res } = await supabase
+            .from('draw_results')
+            .select('id')
+            .eq('draw_name', snap.draw_name)
+            .gte('date', minDate)
+            .order('date', { ascending: true })
+            .limit(1)
+            .maybeSingle()
+          resId = res?.id ?? null
+        }
+
+        if (resId) {
+          const autopsyResp = await handleForensicAutopsy(
+            req,
+            { snapshotId: snap.id, drawResultId: resId },
+            { systemTrusted: true }
+          ).catch((e) => {
+            console.error(`rattrapage autopsy ${snap.id}:`, e)
+            return null
+          })
+          if (autopsyResp && autopsyResp.ok) {
+            drawsToLearn.add(snap.draw_name)
+            log.caught_up++
+          }
+          continue
+        }
+
+        if (snap.target_date) {
+          const { data: canc } = await supabase
+            .from('draw_cancellations')
+            .select('draw_name')
+            .eq('draw_name', snap.draw_name)
+            .eq('date', snap.target_date)
+            .maybeSingle()
+          if (canc) {
+            const { error: cancelUpdateErr } = await supabase
+              .from('prediction_snapshots')
+              .update({ status: 'CANCELLED', updated_at: new Date().toISOString() })
+              .eq('id', snap.id)
+              .eq('status', 'PENDING')
+            if (!cancelUpdateErr) log.snapshots_cancelled++
+          }
+        }
+      }
+
+      for (const name of drawsToLearn) {
+        if (Date.now() - startedAt.getTime() > MAX_EXECUTION_TIME) break
+        await handleSelfLearn(
+          req,
+          { drawName: name },
+          { internalSystem: true }
+        ).catch((e) => console.error('self-learn rattrapage:', e))
+      }
+    } catch (e: any) {
+      log.errors.push(`rattrapage: ${e?.message || String(e)}`)
+    }
+
     // Journalisation sécurisée (ignore silencieusement si la table sync_logs n'est pas encore créée)
-    const noData = log.fetched_draws === 0 && log.upserted === 0
+    const noData = log.fetched_draws === 0 && log.upserted === 0 && log.caught_up === 0 && log.snapshots_cancelled === 0
     const status =
       log.errors.length === 0 && log.http_errors.length === 0
         ? 'success'
@@ -268,7 +392,7 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
       await supabase.from('sync_logs').insert({
         started_at: startedAt.toISOString(),
         finished_at: new Date().toISOString(),
-        trigger_source: 'internal',
+        trigger_source: triggerSource,
         status,
         months: log.months,
         fetched_draws: log.fetched_draws,
@@ -294,6 +418,8 @@ export async function handleCronSync(req: Request, reqBody?: any): Promise<Respo
         fetched: log.fetched_draws,
         upserted: log.upserted,
         cancelled_inferred: log.cancelled_inferred,
+        caught_up: log.caught_up,
+        snapshots_cancelled: log.snapshots_cancelled,
         skipped_invalid: log.skipped_invalid,
         months: log.months,
         http_errors: log.http_errors,

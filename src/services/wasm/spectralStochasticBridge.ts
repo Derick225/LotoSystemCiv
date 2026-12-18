@@ -132,17 +132,21 @@ export function computeCrossHawkesKernelHpc(params: {
         params.couplingMatrix,
         params.betaDecay
       );
-      const net = new Float64Array(res.net_excitations);
-      const lag = new Float64Array(res.lag_excitations);
-      return {
-        intensities: new Float64Array(res.intensities),
-        net_excitations: net,
-        netExcitations: net,
-        lag_excitations: lag,
-        lagExcitations: lag,
-        total_energy: res.total_energy,
-        totalEnergy: res.total_energy,
-      };
+      try {
+        const net = new Float64Array(res.net_excitations);
+        const lag = new Float64Array(res.lag_excitations);
+        return {
+          intensities: new Float64Array(res.intensities),
+          net_excitations: net,
+          netExcitations: net,
+          lag_excitations: lag,
+          lagExcitations: lag,
+          total_energy: res.total_energy,
+          totalEnergy: res.total_energy,
+        };
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('compute_cross_hawkes_kernel', e);
     }
@@ -230,11 +234,15 @@ export function solveCombinatorialAnnealingHpc(params: {
         iters,
         seed
       );
-      return {
-        best_combination: Array.from(res.best_combination),
-        best_energy: res.best_energy,
-        iterations_run: res.iterations_run,
-      };
+      try {
+        return {
+          best_combination: Array.from(res.best_combination),
+          best_energy: res.best_energy,
+          iterations_run: res.iterations_run,
+        };
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('solve_combinatorial_annealing_wasm', e);
     }
@@ -272,12 +280,16 @@ export function computeTopologicalLyapunovHpc(
         winCols,
         horizonLimit
       );
-      return {
-        lyapunov_exponent: res.lyapunov_exponent,
-        is_chaotic: res.is_chaotic,
-        divergence_force: res.divergence_force,
-        topological_entropy: res.topological_entropy,
-      };
+      try {
+        return {
+          lyapunov_exponent: res.lyapunov_exponent,
+          is_chaotic: res.is_chaotic,
+          divergence_force: res.divergence_force,
+          topological_entropy: res.topological_entropy,
+        };
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('compute_topological_lyapunov_wasm', e);
     }
@@ -313,12 +325,16 @@ export function computeCooccurrenceTensorHpc(
         winCols,
         activePred
       );
-      return {
-        targetPairHits: new Int32Array(res.target_pair_hits),
-        conditionedPairHits: new Int32Array(res.conditioned_pair_hits),
-        dyadMatrix: new Int32Array(res.dyad_matrix),
-        totalPairsEvaluated: res.total_pairs_evaluated,
-      };
+      try {
+        return {
+          targetPairHits: new Int32Array(res.target_pair_hits),
+          conditionedPairHits: new Int32Array(res.conditioned_pair_hits),
+          dyadMatrix: new Int32Array(res.dyad_matrix),
+          totalPairsEvaluated: res.total_pairs_evaluated,
+        };
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('compute_cooccurrence_tensor_wasm', e);
     }

@@ -203,11 +203,14 @@ function canonicalize25GeneVector(
   rawWeights?: Partial<Record<AlgoKey, number>> | AlgoWeights | number[] | null,
   hasMachine: boolean = true
 ): { vector: Float64Array; record: AlgoWeights } {
-  const vec = new Float64Array(CANONICAL_25_GENE_ORDER.length);
-  const activeCount = hasMachine ? CANONICAL_25_GENE_ORDER.length : CANONICAL_25_GENE_ORDER.length - 1;
-  const fallback = 1.0 / Math.max(1, activeCount);
+  const nGenes = CANONICAL_25_GENE_ORDER.length;
+  const vec = new Float64Array(nGenes);
+  const activeCount = Math.max(1, hasMachine ? nGenes : nGenes - 1);
+  const fallback = 1.0 / activeCount;
+  const floor = 1.0 / (2.0 * activeCount);
+  const ceiling = Math.min(0.50, 2.0 / Math.sqrt(activeCount));
 
-  for (let k = 0; k < CANONICAL_25_GENE_ORDER.length; k++) {
+  for (let k = 0; k < nGenes; k++) {
     if (!hasMachine && k === MACHINE_GENE_INDEX_25G) {
       vec[k] = 0.0;
       continue;
@@ -223,16 +226,40 @@ function canonicalize25GeneVector(
 
   let sum = 0;
   for (let k = 0; k < vec.length; k++) sum += vec[k];
-  if (sum > 1e-12) {
-    for (let k = 0; k < vec.length; k++) vec[k] /= sum;
-  } else {
+  if (sum <= 1e-12) {
     for (let k = 0; k < vec.length; k++) {
       vec[k] = !hasMachine && k === MACHINE_GENE_INDEX_25G ? 0.0 : fallback;
+    }
+  } else {
+    for (let k = 0; k < vec.length; k++) vec[k] /= sum;
+    for (let iter = 0; iter < 12; iter++) {
+      let changed = false;
+      let s = 0.0;
+      for (let k = 0; k < vec.length; k++) {
+        if (!hasMachine && k === MACHINE_GENE_INDEX_25G) {
+          vec[k] = 0.0;
+          continue;
+        }
+        if (vec[k] < floor) {
+          vec[k] = floor;
+          changed = true;
+        } else if (vec[k] > ceiling) {
+          vec[k] = ceiling;
+          changed = true;
+        }
+        s += vec[k];
+      }
+      if (s > 1e-12) {
+        for (let k = 0; k < vec.length; k++) {
+          vec[k] = !hasMachine && k === MACHINE_GENE_INDEX_25G ? 0.0 : vec[k] / s;
+        }
+      }
+      if (!changed && Math.abs(s - 1.0) <= 1e-9) break;
     }
   }
 
   const record = {} as AlgoWeights;
-  for (let k = 0; k < CANONICAL_25_GENE_ORDER.length; k++) {
+  for (let k = 0; k < nGenes; k++) {
     record[CANONICAL_25_GENE_ORDER[k]] = vec[k];
   }
   return { vector: vec, record };
@@ -356,61 +383,67 @@ export function runNative25GenePredictionHpc(params: {
         effectiveHasMachine
       );
       if (res) {
-        const top5Raw = readWasmField<number[]>(res, 'top_5', []);
-        const top10Raw = readWasmField<number[]>(res, 'top_10', []);
-        const scoresRaw = readWasmField<Float64Array>(res, 'scores', new Float64Array(91));
-        const wireLen = WASM_25_GENE_WIRE_KEYS.length;
-        const activeLen = CANONICAL_25_GENE_ORDER.length;
-        const matrixRaw = readWasmField<Float64Array>(
-          res,
-          'gene_matrix_flat',
-          new Float64Array(TOTAL_NUMBERS_25G * wireLen)
-        );
-        const geneMatrixUnpacked = new Float64Array(TOTAL_NUMBERS_25G * activeLen);
-        if (matrixRaw.length >= TOTAL_NUMBERS_25G * wireLen) {
-          for (let b = 0; b < TOTAL_NUMBERS_25G; b++) {
-            const srcRow = b * wireLen;
-            const dstRow = b * activeLen;
-            for (let k = 0; k < 23; k++) {
-              geneMatrixUnpacked[dstRow + k] = matrixRaw[srcRow + k];
+        try {
+          const top5Raw = readWasmField<number[]>(res, 'top_5', []);
+          const top10Raw = readWasmField<number[]>(res, 'top_10', []);
+          const scoresRaw = readWasmField<Float64Array>(res, 'scores', new Float64Array(91));
+          const wireLen = WASM_25_GENE_WIRE_KEYS.length;
+          const activeLen = CANONICAL_25_GENE_ORDER.length;
+          const matrixRaw = readWasmField<Float64Array>(
+            res,
+            'gene_matrix_flat',
+            new Float64Array(TOTAL_NUMBERS_25G * wireLen)
+          );
+          const geneMatrixUnpacked = new Float64Array(TOTAL_NUMBERS_25G * activeLen);
+          if (matrixRaw.length >= TOTAL_NUMBERS_25G * wireLen) {
+            for (let b = 0; b < TOTAL_NUMBERS_25G; b++) {
+              const srcRow = b * wireLen;
+              const dstRow = b * activeLen;
+              for (let k = 0; k < 23; k++) {
+                geneMatrixUnpacked[dstRow + k] = matrixRaw[srcRow + k];
+              }
+              geneMatrixUnpacked[dstRow + 23] = matrixRaw[srcRow + 24];
             }
-            geneMatrixUnpacked[dstRow + 23] = matrixRaw[srcRow + 24];
+          } else {
+            geneMatrixUnpacked.set(matrixRaw.subarray(0, geneMatrixUnpacked.length));
           }
-        } else {
-          geneMatrixUnpacked.set(matrixRaw.subarray(0, geneMatrixUnpacked.length));
-        }
 
-        const appliedVec = readWasmField<Float64Array>(
-          res,
-          'applied_weights',
-          new Float64Array(wasmWireWeights)
-        );
-        const appliedFromWasm = {} as AlgoWeights;
-        let appliedSum = 0;
-        for (let k = 0; k < activeLen; k++) {
-          const wireIdx = k < 23 ? k : 24;
-          const val = Number(appliedVec[wireIdx] ?? weightVec[k] ?? 0);
-          const safe = Number.isFinite(val) && val >= 0 ? val : 0;
-          appliedFromWasm[CANONICAL_25_GENE_ORDER[k]] = safe;
-          appliedSum += safe;
-        }
-        if (appliedSum > 1e-12 && Math.abs(appliedSum - 1.0) > 1e-6) {
-          for (const key of CANONICAL_25_GENE_ORDER) {
-            appliedFromWasm[key] = (appliedFromWasm[key] || 0) / appliedSum;
+          const appliedVec = readWasmField<Float64Array>(
+            res,
+            'applied_weights',
+            new Float64Array(wasmWireWeights)
+          );
+          const appliedFromWasm = {} as AlgoWeights;
+          let appliedSum = 0;
+          for (let k = 0; k < activeLen; k++) {
+            const wireIdx = k < 23 ? k : 24;
+            const val = Number(appliedVec[wireIdx] ?? weightVec[k] ?? 0);
+            const safe = Number.isFinite(val) && val >= 0 ? val : 0;
+            appliedFromWasm[CANONICAL_25_GENE_ORDER[k]] = safe;
+            appliedSum += safe;
+          }
+          if (appliedSum > 1e-12 && Math.abs(appliedSum - 1.0) > 1e-6) {
+            for (const key of CANONICAL_25_GENE_ORDER) {
+              appliedFromWasm[key] = (appliedFromWasm[key] || 0) / appliedSum;
+            }
+          }
+          return {
+            top5: Array.from(top5Raw),
+            top10: Array.from(top10Raw),
+            scores: new Float64Array(scoresRaw),
+            geneMatrixFlat: geneMatrixUnpacked,
+            appliedWeights: appliedFromWasm,
+            shannonEntropy: readWasmField<number>(res, 'shannon_entropy', 1.0),
+            hurstExponent: readWasmField<number>(res, 'hurst_exponent', 0.5),
+            confidenceScore: readWasmField<number>(res, 'confidence_score', 0.0),
+            hasMachineSignal: readWasmField<boolean>(res, 'has_machine_signal', effectiveHasMachine),
+            engineSource: 'RUST_WASM_25G',
+          };
+        } finally {
+          if (typeof (res as { free?: () => void }).free === 'function') {
+            (res as { free: () => void }).free();
           }
         }
-        return {
-          top5: Array.from(top5Raw),
-          top10: Array.from(top10Raw),
-          scores: new Float64Array(scoresRaw),
-          geneMatrixFlat: geneMatrixUnpacked,
-          appliedWeights: appliedFromWasm,
-          shannonEntropy: readWasmField<number>(res, 'shannon_entropy', 1.0),
-          hurstExponent: readWasmField<number>(res, 'hurst_exponent', 0.5),
-          confidenceScore: readWasmField<number>(res, 'confidence_score', 0.0),
-          hasMachineSignal: readWasmField<boolean>(res, 'has_machine_signal', effectiveHasMachine),
-          engineSource: 'RUST_WASM_25G',
-        };
       }
     } catch (e) {
       recordWasmFallback('run_native_25_gene_prediction_pipeline', e);
@@ -545,9 +578,19 @@ export function runNative25GenePredictionHpc(params: {
   }
 
   const spectral2Pi = (2 * Math.PI) / t0;
+  const spectralHarmonics = [spectral2Pi, 2.0 * spectral2Pi, 0.5 * spectral2Pi];
+  const spectralWeights = [1.0, 0.5, 0.5];
   const maxSpectralLen = Math.min(actualDraws, 64);
-  const rickerSigma = Math.max(1.0, t0 / 4.0);
-  const gapBandIndex = (g: number) => (g <= 5 ? 0 : g <= 14 ? 1 : g <= 24 ? 2 : g <= 39 ? 3 : 4);
+  const phiInv = (Math.sqrt(5) - 1.0) * 0.5;
+  const esnRho = Math.max(0.25, Math.min(0.9, 0.5 + 0.5 * (hurst - 0.5)));
+  const esnInGain = 1.0 - esnRho;
+  const esnPhaseGain = Math.min(0.25, 1.0 / Math.sqrt(t0));
+  const baselineAbsent = -DRAW_SIZE_25G / (TOTAL_NUMBERS_25G - DRAW_SIZE_25G);
+  const rickerScales = [0.5 * t0, t0, 2.0 * t0, 3.0 * t0, 4.0 * t0];
+  const rickerScaleNorm = rickerScales.length * 0.5;
+  const bandSigma = Math.max(1.0, t0 / DRAW_SIZE_25G);
+  const twoBandVar = 2.0 * bandSigma * bandSigma;
+  const uniformBandPrior = 1.0 / DRAW_SIZE_25G;
   const circularDist = (a: number, b: number) => {
     const diff = Math.abs(a - b);
     return Math.min(diff, TOTAL_NUMBERS_25G - diff);
@@ -568,15 +611,20 @@ export function runNative25GenePredictionHpc(params: {
     const gapRatio = gN / t0;
     geneMatrixFlat[row + 1] = Math.tanh(Math.min(3.0, gapRatio) / 3.0);
 
-    let cosS = 0;
-    let sinS = 0;
-    for (let d = 0; d < maxSpectralLen; d++) {
-      const x = drawMasks[d][n] ? 1.0 : 0.0;
-      const angle = spectral2Pi * d;
-      cosS += x * Math.cos(angle);
-      sinS += x * Math.sin(angle);
+    let spectralPower = 0;
+    for (let hIdx = 0; hIdx < spectralHarmonics.length; hIdx++) {
+      const omegaH = spectralHarmonics[hIdx];
+      let cosS = 0;
+      let sinS = 0;
+      for (let d = 0; d < maxSpectralLen; d++) {
+        const x = drawMasks[d][n] ? 1.0 : 0.0;
+        const angle = omegaH * d;
+        cosS += x * Math.cos(angle);
+        sinS += x * Math.sin(angle);
+      }
+      spectralPower += spectralWeights[hIdx] * (Math.hypot(cosS, sinS) / maxSpectralLen);
     }
-    geneMatrixFlat[row + 2] = Math.hypot(cosS, sinS) / maxSpectralLen;
+    geneMatrixFlat[row + 2] = spectralPower * 0.5;
 
     let markovScore = 0;
     for (const lw of latestWinners) {
@@ -628,9 +676,9 @@ export function runNative25GenePredictionHpc(params: {
     let reservoir = 0;
     const esnLen = Math.min(actualDraws, 24);
     for (let d = esnLen - 1; d >= 0; d--) {
-      const input = drawMasks[d][n] ? 1.0 : -0.05;
-      const phase = Math.sin((n + d) * 0.61803398875);
-      reservoir = Math.tanh(0.75 * reservoir + 0.35 * input + 0.1 * phase);
+      const input = drawMasks[d][n] ? 1.0 : baselineAbsent;
+      const phase = Math.sin((n + d) * phiInv);
+      reservoir = Math.tanh(esnRho * reservoir + esnInGain * input + esnPhaseGain * phase);
     }
     geneMatrixFlat[row + 12] = 0.5 * (reservoir + 1.0);
 
@@ -651,14 +699,56 @@ export function runNative25GenePredictionHpc(params: {
     for (let wIdx = 1; wIdx < appearIndices[n].length; wIdx++) {
       interGaps.push(Math.max(0, appearIndices[n][wIdx] - appearIndices[n][wIdx - 1]));
     }
-    const patternHits = interGaps.filter((ig) => Math.abs(ig - gN) <= 2).length;
-    geneMatrixFlat[row + 15] = interGaps.length === 0 ? 0.5 : patternHits / interGaps.length;
+    if (interGaps.length === 0) {
+      geneMatrixFlat[row + 15] = 0.5;
+    } else {
+      const bw = Math.max(1.0, t0 * 0.5);
+      let hawkesGap = 0;
+      let normDecay = 0;
+      const limitG = Math.min(12, interGaps.length);
+      for (let idxG = 0; idxG < limitG; idxG++) {
+        const rec = Math.exp(-Math.abs(interGaps[idxG] - gN) / bw);
+        const mem = Math.exp(-idxG / 6.0);
+        hawkesGap += rec * mem;
+        normDecay += mem;
+      }
+      geneMatrixFlat[row + 15] = Math.max(0.0, Math.min(1.0, hawkesGap / Math.max(1e-9, normDecay)));
+    }
 
-    if (interGaps.length >= 2) {
-      const mIg = interGaps.reduce((a, b) => a + b, 0) / interGaps.length;
-      const varIg = interGaps.reduce((a, b) => a + (b - mIg) * (b - mIg), 0) / interGaps.length;
-      const cv = Math.sqrt(varIg) / Math.max(1.0, mIg);
-      geneMatrixFlat[row + 16] = Math.exp(-cv * 0.5);
+    if (interGaps.length >= 4) {
+      const patCounts = [0, 0, 0, 0, 0, 0];
+      let patTotal = 0;
+      for (let idxW = 0; idxW <= interGaps.length - 3; idxW++) {
+        const a = interGaps[idxW];
+        const b = interGaps[idxW + 1];
+        const c = interGaps[idxW + 2];
+        const pat =
+          a <= b && b <= c
+            ? 0
+            : a <= c && c < b
+            ? 1
+            : b < a && a <= c
+            ? 2
+            : b <= c && c < a
+            ? 3
+            : c < a && a <= b
+            ? 4
+            : 5;
+        patCounts[pat]++;
+        patTotal++;
+      }
+      let hPerm = 0;
+      const maxH = Math.log(6);
+      if (patTotal > 0) {
+        for (const cnt of patCounts) {
+          if (cnt > 0) {
+            const p = cnt / patTotal;
+            hPerm -= p * Math.log(p);
+          }
+        }
+      }
+      const hNorm = Math.max(0.0, Math.min(1.0, hPerm / maxH));
+      geneMatrixFlat[row + 16] = 1.0 - hNorm;
     } else {
       geneMatrixFlat[row + 16] = 0.5;
     }
@@ -672,17 +762,27 @@ export function runNative25GenePredictionHpc(params: {
 
     let rickerResp = 0;
     for (const occD of appearIndices[n]) {
-      const u = (occD - t0) / rickerSigma;
-      rickerResp += (1.0 - u * u) * Math.exp(-0.5 * u * u);
+      for (const scaleK of rickerScales) {
+        const sigmaK = Math.max(1.0, scaleK * 0.25);
+        const u = (occD - scaleK) / sigmaK;
+        rickerResp += (1.0 - u * u) * Math.exp(-0.5 * u * u);
+      }
     }
-    geneMatrixFlat[row + 19] = 0.5 * (Math.tanh(rickerResp / 2.0) + 1.0);
+    geneMatrixFlat[row + 19] = 0.5 * (Math.tanh(rickerResp / rickerScaleNorm) + 1.0);
 
     const zFreq = (freqLaplace - 1.0 / TOTAL_NUMBERS_25G) * TOTAL_NUMBERS_25G;
     geneMatrixFlat[row + 20] = Math.tanh(Math.abs((gapRatio - 1.0) - zFreq) / 3.0);
 
-    const curBand = gapBandIndex(gN);
-    const sameBand = interGaps.filter((ig) => gapBandIndex(ig) === curBand).length;
-    geneMatrixFlat[row + 21] = interGaps.length === 0 ? 0.2 : (sameBand + 0.5) / (interGaps.length + 2.5);
+    if (interGaps.length === 0) {
+      geneMatrixFlat[row + 21] = uniformBandPrior;
+    } else {
+      let kernelSum = uniformBandPrior;
+      for (const ig of interGaps) {
+        const diff = ig - gN;
+        kernelSum += Math.exp(-(diff * diff) / twoBandVar);
+      }
+      geneMatrixFlat[row + 21] = kernelSum / (interGaps.length + 1.0);
+    }
 
     if (effectiveHasMachine) {
       let macCarry = machineFreqs[n];
@@ -809,22 +909,28 @@ export function runNativePredictionHpc(params: {
         hw
       );
       if (res) {
-        const top5Raw = readWasmField<number[]>(res, 'top_5', []);
-        const top10Raw = readWasmField<number[]>(res, 'top_10', []);
-        const scoresRaw = readWasmField<Float64Array>(res, 'scores', new Float64Array(91));
-        const entropy = readWasmField<number>(res, 'shannon_entropy', 1.0);
-        const hurst = readWasmField<number>(res, 'hurst_exponent', 0.5);
-        const conf = readWasmField<number>(res, 'confidence_score', 0.0);
+        try {
+          const top5Raw = readWasmField<number[]>(res, 'top_5', []);
+          const top10Raw = readWasmField<number[]>(res, 'top_10', []);
+          const scoresRaw = readWasmField<Float64Array>(res, 'scores', new Float64Array(91));
+          const entropy = readWasmField<number>(res, 'shannon_entropy', 1.0);
+          const hurst = readWasmField<number>(res, 'hurst_exponent', 0.5);
+          const conf = readWasmField<number>(res, 'confidence_score', 0.0);
 
-        if (top5Raw && top5Raw.length > 0) {
-          return {
-            top5: Array.from(top5Raw),
-            top10: Array.from(top10Raw),
-            scores: new Float64Array(scoresRaw),
-            shannonEntropy: entropy,
-            hurstExponent: hurst,
-            confidenceScore: conf,
-          };
+          if (top5Raw && top5Raw.length > 0) {
+            return {
+              top5: Array.from(top5Raw),
+              top10: Array.from(top10Raw),
+              scores: new Float64Array(scoresRaw),
+              shannonEntropy: entropy,
+              hurstExponent: hurst,
+              confidenceScore: conf,
+            };
+          }
+        } finally {
+          if (typeof (res as { free?: () => void }).free === 'function') {
+            (res as { free: () => void }).free();
+          }
         }
       }
     } catch (e) {
@@ -950,14 +1056,20 @@ export function analyzeDrawHistoryHpc(drawName: string): PriorAnalysisReportHpc 
     try {
       const rep = store.analyze_draw(normName);
       if (rep) {
-        return {
-          shannonEntropy: readWasmField<number>(rep, 'shannon_entropy', 1.0),
-          hurstExponent: readWasmField<number>(rep, 'hurst_exponent', 0.5),
-          dominantPeriod: readWasmField<number>(rep, 'dominant_period', 18.0),
-          spectralEnergy: readWasmField<number>(rep, 'spectral_energy', 0.0),
-          thermalVolatility: readWasmField<number>(rep, 'thermal_volatility', 1.0),
-          regimeLabel: readWasmField<string>(rep, 'regime_label', 'INIT_DIFFUSION'),
-        };
+        try {
+          return {
+            shannonEntropy: readWasmField<number>(rep, 'shannon_entropy', 1.0),
+            hurstExponent: readWasmField<number>(rep, 'hurst_exponent', 0.5),
+            dominantPeriod: readWasmField<number>(rep, 'dominant_period', 18.0),
+            spectralEnergy: readWasmField<number>(rep, 'spectral_energy', 0.0),
+            thermalVolatility: readWasmField<number>(rep, 'thermal_volatility', 1.0),
+            regimeLabel: readWasmField<string>(rep, 'regime_label', 'INIT_DIFFUSION'),
+          };
+        } finally {
+          if (typeof (rep as { free?: () => void }).free === 'function') {
+            (rep as { free: () => void }).free();
+          }
+        }
       }
     } catch (e) {
       recordWasmFallback('analyze_draw', e);
@@ -1042,30 +1154,36 @@ export function generateDiversifiedPortfolioHpc(
     try {
       const port = store.generate_portfolio(normName, kTickets);
       if (port) {
-        const rawFlat = readWasmField<any>(port, 'tickets_flat', []);
-        const flatTickets: number[] = Array.from(rawFlat as Iterable<number>);
-        const rawStrat = readWasmField<any>(port, 'strategies', []);
-        const strategies: string[] = Array.from(rawStrat as Iterable<string>);
-        const rawScores = readWasmField<any>(port, 'scores_flat', new Float64Array(91));
-        const ticketCount = readWasmField<number>(port, 'ticket_count', 0);
+        try {
+          const rawFlat = readWasmField<any>(port, 'tickets_flat', []);
+          const flatTickets: number[] = Array.from(rawFlat as Iterable<number>);
+          const rawStrat = readWasmField<any>(port, 'strategies', []);
+          const strategies: string[] = Array.from(rawStrat as Iterable<string>);
+          const rawScores = readWasmField<any>(port, 'scores_flat', new Float64Array(91));
+          const ticketCount = readWasmField<number>(port, 'ticket_count', 0);
 
-        if (flatTickets.length >= 5 && ticketCount > 0) {
-          const tickets: number[][] = [];
-          for (let i = 0; i < ticketCount; i++) {
-            tickets.push(flatTickets.slice(i * 5, (i + 1) * 5));
+          if (flatTickets.length >= 5 && ticketCount > 0) {
+            const tickets: number[][] = [];
+            for (let i = 0; i < ticketCount; i++) {
+              tickets.push(flatTickets.slice(i * 5, (i + 1) * 5));
+            }
+            return {
+              tickets,
+              strategies,
+              scores: new Float64Array(rawScores as ArrayLike<number>),
+              ticketCount,
+              uniqueNumbersCovered: readWasmField<number>(port, 'unique_numbers_covered', 0),
+              diversityJaccardDistance: readWasmField<number>(port, 'diversity_jaccard_distance', 0.8),
+              shannonEntropy: readWasmField<number>(port, 'shannon_entropy', 1.0),
+              hurstExponent: readWasmField<number>(port, 'hurst_exponent', 0.5),
+              confidenceScore: readWasmField<number>(port, 'confidence_score', 0.0),
+              predictionMode: normalizePredictionMode(readWasmField<string>(port, 'prediction_mode', 'CALIBRATED')),
+            };
           }
-          return {
-            tickets,
-            strategies,
-            scores: new Float64Array(rawScores as ArrayLike<number>),
-            ticketCount,
-            uniqueNumbersCovered: readWasmField<number>(port, 'unique_numbers_covered', 0),
-            diversityJaccardDistance: readWasmField<number>(port, 'diversity_jaccard_distance', 0.8),
-            shannonEntropy: readWasmField<number>(port, 'shannon_entropy', 1.0),
-            hurstExponent: readWasmField<number>(port, 'hurst_exponent', 0.5),
-            confidenceScore: readWasmField<number>(port, 'confidence_score', 0.0),
-            predictionMode: normalizePredictionMode(readWasmField<string>(port, 'prediction_mode', 'CALIBRATED')),
-          };
+        } finally {
+          if (typeof (port as { free?: () => void }).free === 'function') {
+            (port as { free: () => void }).free();
+          }
         }
       }
     } catch (e) {

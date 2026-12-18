@@ -366,7 +366,7 @@ export const resolvePredictionWeights = async (context: PredictionRuntimeContext
   // 4. Règle d'or : Les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"
   const hasMachine = drawHasMachineNumbers(context.drawName, boundedHistory);
   if (!hasMachine) {
-    (weights as any)[AlgoKey.MACHINE_TRANSFER] = 0.0;
+    weights = { ...weights, [AlgoKey.MACHINE_TRANSFER]: 0.0 };
   }
   const baseNormalized = normalizeWeights(weights);
 

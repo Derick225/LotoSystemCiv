@@ -50,22 +50,25 @@ export function runMonteCarloWhatIfHpc(params: {
         noiseStdDev,
         seedBigInt
       );
-      const count = report.count;
-      const stats: MonteCarloBallStatHpc[] = [];
-      for (let i = 0; i < count; i++) {
-        stats.push({
-          ball: report.get_ball(i),
-          meanScore: parseFloat(report.get_mean(i).toFixed(2)),
-          stdDev: parseFloat(report.get_std_dev(i).toFixed(2)),
-          p5: parseFloat(report.get_p5(i).toFixed(2)),
-          p95: parseFloat(report.get_p95(i).toFixed(2)),
-          stabilityIndex: parseFloat(report.get_stability_index(i).toFixed(1)),
-        });
+      try {
+        const count = report.count;
+        const stats: MonteCarloBallStatHpc[] = [];
+        for (let i = 0; i < count; i++) {
+          stats.push({
+            ball: report.get_ball(i),
+            meanScore: parseFloat(report.get_mean(i).toFixed(2)),
+            stdDev: parseFloat(report.get_std_dev(i).toFixed(2)),
+            p5: parseFloat(report.get_p5(i).toFixed(2)),
+            p95: parseFloat(report.get_p95(i).toFixed(2)),
+            stabilityIndex: parseFloat(report.get_stability_index(i).toFixed(1)),
+          });
+        }
+        return stats;
+      } finally {
+        if (typeof report?.free === 'function') {
+          report.free();
+        }
       }
-      if (typeof report.free === 'function') {
-        report.free();
-      }
-      return stats;
     } catch (e) {
       recordWasmFallback('run_what_if_monte_carlo_hpc', e);
     }
@@ -215,23 +218,26 @@ export function runFinancialSimulationHpc(params: {
         params.initialBankroll,
         params.unitBet
       );
-      const output: FinancialSimulationHpcResult = {
-        netProfit: res.net_profit,
-        roi: res.roi,
-        maxDrawdown: res.max_drawdown,
-        winRate: res.win_rate,
-        sharpeRatio: res.sharpe_ratio,
-        sortinoRatio: res.sortino_ratio,
-        profitFactor: res.profit_factor,
-        recoveryFactor: res.recovery_factor,
-        bankruptcyDraw: res.bankruptcy_draw >= 0 ? res.bankruptcy_draw : null,
-        balances: Array.from(res.balances),
-        drawdowns: Array.from(res.drawdowns),
-      };
-      if (typeof res.free === 'function') {
-        res.free();
+      try {
+        const output: FinancialSimulationHpcResult = {
+          netProfit: res.net_profit,
+          roi: res.roi,
+          maxDrawdown: res.max_drawdown,
+          winRate: res.win_rate,
+          sharpeRatio: res.sharpe_ratio,
+          sortinoRatio: res.sortino_ratio,
+          profitFactor: res.profit_factor,
+          recoveryFactor: res.recovery_factor,
+          bankruptcyDraw: res.bankruptcy_draw >= 0 ? res.bankruptcy_draw : null,
+          balances: Array.from(res.balances),
+          drawdowns: Array.from(res.drawdowns),
+        };
+        return output;
+      } finally {
+        if (typeof res?.free === 'function') {
+          res.free();
+        }
       }
-      return output;
     } catch (e) {
       recordWasmFallback('run_simulation_hpc', e);
     }
@@ -379,19 +385,22 @@ export function computeClosedLoopAutopsyHpc(params: {
         params.numAlgos,
         params.historyDepth
       );
-      const out: ClosedLoopAutopsyHpcResult = {
-        updatedWeights: new Float64Array(res.updated_weights),
-        brierScore: res.brier_score,
-        divergenceMetric: res.divergence_metric,
-        exactHits: res.exact_hits,
-        nearMisses: res.near_misses,
-        rmse: res.rmse,
-        wassersteinDistance: res.wasserstein_distance,
-      };
-      if (typeof res.free === 'function') {
-        res.free();
+      try {
+        const out: ClosedLoopAutopsyHpcResult = {
+          updatedWeights: new Float64Array(res.updated_weights),
+          brierScore: res.brier_score,
+          divergenceMetric: res.divergence_metric,
+          exactHits: res.exact_hits,
+          nearMisses: res.near_misses,
+          rmse: res.rmse,
+          wassersteinDistance: res.wasserstein_distance,
+        };
+        return out;
+      } finally {
+        if (typeof res?.free === 'function') {
+          res.free();
+        }
       }
-      return out;
     } catch (e) {
       recordWasmFallback('compute_closed_loop_autopsy_wasm', e);
     }
@@ -520,21 +529,24 @@ export function optimizeNeuralWeightsBceHpc(params: {
         params.momentum,
         params.l2Reg
       );
-      const out: NeuralBceOptimizationHpcResult = {
-        bestWeights: new Float64Array(res.best_weights),
-        lastGradients: new Float64Array(res.last_gradients),
-        lastMomentum: new Float64Array(res.last_momentum),
-        epochTrainLosses: new Float64Array(res.epoch_train_losses),
-        epochValLosses: new Float64Array(res.epoch_val_losses),
-        epochGradNorms: new Float64Array(res.epoch_grad_norms),
-        epochEntropies: new Float64Array(res.epoch_entropies),
-        bestEpoch: Number(res.best_epoch) || 0,
-        earlyStopped: Boolean(res.early_stopped),
-      };
-      if (typeof res.free === 'function') {
-        res.free();
+      try {
+        const out: NeuralBceOptimizationHpcResult = {
+          bestWeights: new Float64Array(res.best_weights),
+          lastGradients: new Float64Array(res.last_gradients),
+          lastMomentum: new Float64Array(res.last_momentum),
+          epochTrainLosses: new Float64Array(res.epoch_train_losses),
+          epochValLosses: new Float64Array(res.epoch_val_losses),
+          epochGradNorms: new Float64Array(res.epoch_grad_norms),
+          epochEntropies: new Float64Array(res.epoch_entropies),
+          bestEpoch: Number(res.best_epoch) || 0,
+          earlyStopped: Boolean(res.early_stopped),
+        };
+        return out;
+      } finally {
+        if (typeof res?.free === 'function') {
+          res.free();
+        }
       }
-      return out;
     } catch (e) {
       recordWasmFallback('optimize_neural_weights_bce_wasm', e);
     }

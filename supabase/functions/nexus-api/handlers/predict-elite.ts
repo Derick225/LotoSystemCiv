@@ -23,14 +23,17 @@ const DrawResultSchema = z.object({
 });
 
 const PredictionRequestSchema = z.object({
-  drawName: z.string(),
-  history: z.array(DrawResultSchema).min(12, "Dataset de moins de 12 tirages insuffisant pour une inférence robuste."),
-  weights: z.record(z.number()).optional(),
+  drawName: z.string().trim().min(1).max(80),
+  history: z
+    .array(DrawResultSchema)
+    .min(12, "Dataset de moins de 12 tirages insuffisant pour une inférence robuste.")
+    .max(1000, "Dataset trop volumineux (maximum 1000 tirages par requête)."),
+  weights: z.record(z.string(), z.number().finite()).optional(),
   symbioticContext: z.object({
-    spatialHotZones: z.array(z.number()).optional()
+    spatialHotZones: z.array(z.number().int().min(1).max(90)).max(20).optional()
   }).optional(),
   metrics: z.object({
-    fractal: z.record(z.number()).optional()
+    fractal: z.record(z.string(), z.number().finite()).optional()
   }).optional()
 });
 
@@ -812,35 +815,41 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       warnings.push("Avertissement : Forte dépendance détectée par rapport au tirage T-1. Atténuation continue appliquée.");
     }
 
-    // SymbioticContext boost
+    // SymbioticContext boost (dérivé continûment de la densité combinatoire 5/90)
+    const hotZoneBoost = 1.0 + 2.0 * (DRAW_PICK_SIZE / DOMAIN_SIZE);
     if (symbioticContext?.spatialHotZones && Array.isArray(symbioticContext.spatialHotZones)) {
       symbioticContext.spatialHotZones.forEach((num: number) => {
         if (weightedScores[num] !== undefined) {
-          weightedScores[num] *= 1.15;
+          weightedScores[num] *= hotZoneBoost;
         }
       });
     }
 
-    // --- SHRINKAGE & CALIBRATION STAGE ---
+    // --- SHRINKAGE & CALIBRATION STAGE (CONTINU, ZÉRO CONSTANTE ARBITRAIRE) ---
     const allWeightedScores = Object.values(weightedScores).sort((a, b) => b - a);
-    const top20Scores = allWeightedScores.slice(0, 20);
-    const top20Mean = top20Scores.reduce((a, b) => a + b, 0) / 20;
-    const top20Variance = top20Scores.reduce((sum, s) => sum + Math.pow(s - top20Mean, 2), 0) / 20;
-    const scoreStd = Math.sqrt(top20Variance) || 0.001;
-    const top1 = top20Scores[0];
-    const top10ScoreVal = top20Scores[9];
+    const topWindowCount = Math.min(allWeightedScores.length, DRAW_PICK_SIZE * 4);
+    const top20Scores = allWeightedScores.slice(0, topWindowCount);
+    const top20Mean = top20Scores.reduce((a, b) => a + b, 0) / Math.max(1, top20Scores.length);
+    const top20Variance = top20Scores.reduce((sum, s) => sum + Math.pow(s - top20Mean, 2), 0) / Math.max(1, top20Scores.length);
+    const scoreStd = Math.sqrt(top20Variance) || 1e-6;
+    const top1 = top20Scores[0] ?? 0;
+    const midWindowIdx = Math.min(top20Scores.length - 1, DRAW_PICK_SIZE * 2 - 1);
+    const top10ScoreVal = top20Scores[midWindowIdx] ?? top1;
     const scoreGap = top1 - top10ScoreVal;
-    const sumTop5 = top20Scores.slice(0, 5).reduce((a, b) => a + b, 0);
+    const sumTop5 = top20Scores.slice(0, DRAW_PICK_SIZE).reduce((a, b) => a + b, 0);
     const sumTop20 = top20Scores.reduce((a, b) => a + b, 0) || 1.0;
     const concentration = sumTop5 / sumTop20;
 
-    const concentrationPenalty = Math.max(0, concentration - 0.28) * 1.5;
-    const instabilityPenalty = Math.max(0, scoreStd - 0.12) * 1.0 + Math.max(0, scoreGap - 0.15) * 1.0;
+    const uniformTopShare = DRAW_PICK_SIZE / Math.max(DRAW_PICK_SIZE + 1, top20Scores.length);
+    const excessConcentration = Math.max(0, concentration - uniformTopShare) / (1.0 - uniformTopShare);
+    const scoreCV = scoreStd / Math.max(1e-6, Math.abs(top20Mean));
+    const relativeGap = Math.max(0, scoreGap) / Math.max(1e-6, Math.abs(top20Mean));
+    const instabilityPenalty = excessConcentration + scoreCV + relativeGap;
 
     // Calcul de contradiction des signaux
     const top5NumsForContradiction = Object.entries(weightedScores)
       .sort((a, b) => b[1] - a[1])
-      .slice(0, 5)
+      .slice(0, DRAW_PICK_SIZE)
       .map(e => Number(e[0]));
 
     let totalTop5FeatureVariance = 0;
@@ -853,16 +862,17 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       const fVar = fVals.reduce((sum, val) => sum + Math.pow(val - fMean, 2), 0) / fVals.length;
       totalTop5FeatureVariance += fVar;
     });
-    const contradictionPenalty = (totalTop5FeatureVariance / 5.0) * 1.5;
+    const contradictionPenalty = totalTop5FeatureVariance / DRAW_PICK_SIZE;
 
     const clamp = (min: number, max: number, val: number) => Math.max(min, Math.min(max, val));
-    const shrinkage = 1.0 - clamp(0.0, 0.35, concentrationPenalty + instabilityPenalty + contradictionPenalty);
+    const maxShrinkAmplitude = DRAW_PICK_SIZE / SAMPLE_CYCLE_SCALE; // 5/18 ≈ 0.2778
+    const shrinkage = 1.0 - maxShrinkAmplitude * Math.tanh(instabilityPenalty + contradictionPenalty);
 
     const calibratedScores: Record<number, number> = {};
-    const globalMean = Object.values(weightedScores).reduce((a, b) => a + b, 0) / 90;
-    const alpha = 1.0 + 3.0 * thermoState.chaotic;
+    const globalMean = Object.values(weightedScores).reduce((a, b) => a + b, 0) / DOMAIN_SIZE;
+    const alpha = 1.0 + (SAMPLE_CYCLE_SCALE / DRAW_PICK_SIZE) * thermoState.chaotic;
 
-    for (let num = 1; num <= 90; num++) {
+    for (let num = 1; num <= DOMAIN_SIZE; num++) {
       const f = normalizedSignals[num];
       const fVals = hasMachine
         ? [f.repeatShort, f.machineTransfer, f.neighbor, f.mirror, f.markov, f.trend, f.seasonal, f.structuralCoherence]
@@ -894,7 +904,11 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       seasonal: 0
     };
 
-    for (let step = 0; step < 5; step++) {
+    const decadeDecayFactor = 1.0 - 1.0 / DRAW_PICK_SIZE; // 4/5 = 0.80 par collision de dizaine
+    const lastDigitDecayFactor = 1.0 - (2.0 * DRAW_PICK_SIZE) / DOMAIN_SIZE; // 1 - 10/90 ≈ 0.8889
+    const mirrorDecayFactor = 1.0 - DRAW_PICK_SIZE / SAMPLE_CYCLE_SCALE; // 1 - 5/18 ≈ 0.7222
+
+    for (let step = 0; step < DRAW_PICK_SIZE; step++) {
       let bestNum = 1;
       let bestSelectionScore = -Infinity;
 
@@ -903,7 +917,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
         selected.some(other => other !== sel && Math.abs(sel - other) === 1)
       ).length / 2;
 
-      for (let num = 1; num <= 90; num++) {
+      for (let num = 1; num <= DOMAIN_SIZE; num++) {
         if (selected.includes(num)) continue;
 
         const score = calibratedScores[num];
@@ -920,7 +934,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
 
         // Pénalisation gaussienne continue de sur-concentration par famille
         const curFamCount = familyCounts[dominantFamily] || 0;
-        const familyPenalty = Math.exp(-0.25 * curFamCount * curFamCount);
+        const familyPenalty = Math.exp(-(curFamCount * curFamCount) / DRAW_PICK_SIZE);
 
         let decadePenalty = 1.0;
         let lastDigitPenalty = 1.0;
@@ -935,23 +949,22 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
           const selLastDigit = sel % 10;
 
           if (numDecade === selDecade) {
-            decadePenalty -= 0.25;
+            decadePenalty *= decadeDecayFactor;
           }
           if (numLastDigit === selLastDigit) {
-            lastDigitPenalty -= 0.15;
+            lastDigitPenalty *= lastDigitDecayFactor;
           }
           if (Math.abs(num - sel) === 1) {
-            consecutivePenalty *= Math.exp(-0.8 - 0.6 * neighborsCount);
+            consecutivePenalty *= Math.exp(-((1.0 + neighborsCount) * DRAW_PICK_SIZE) / SAMPLE_CYCLE_SCALE);
           }
-          if (num === 91 - sel) {
-            mirrorPenalty *= 0.6;
+          if (num === (DOMAIN_SIZE + 1) - sel) {
+            mirrorPenalty *= mirrorDecayFactor;
           }
         });
 
-        decadePenalty = Math.max(0.2, decadePenalty);
-        lastDigitPenalty = Math.max(0.2, lastDigitPenalty);
-
-        const t1Penalty = t1Winners.includes(num) ? Math.exp(-0.35 * t1Count) : 1.0;
+        const t1Penalty = t1Winners.includes(num)
+          ? Math.exp(-(t1Count * DRAW_PICK_SIZE) / SAMPLE_CYCLE_SCALE)
+          : 1.0;
 
         const totalPenalty = familyPenalty * decadePenalty * lastDigitPenalty * consecutivePenalty * mirrorPenalty * t1Penalty;
         const selectionScore = score * totalPenalty;
@@ -985,7 +998,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
 
     const candidates = candidatesList.slice(0, 10);
 
-    // --- CALIBRATION DE CONFIANCE ---
+    // --- CALIBRATION DE CONFIANCE HARMONISÉE AVEC predictionFinalize.ts ---
     const allScoresList = Object.values(calibratedScores);
     const globalMeanScore = allScoresList.reduce((a, b) => a + b, 0) / (allScoresList.length || 1);
     const globalVar = allScoresList.reduce((sum, s) => sum + Math.pow(s - globalMeanScore, 2), 0) / (allScoresList.length || 1);
@@ -999,11 +1012,20 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
     const contradictionFactor = 1.0 / (1.0 + Math.exp(contradictionPenalty));
     const stabilityScore = Math.max(0.1, Math.min(1.0, snrStability * contradictionFactor));
 
-    const confidenceScore = Math.round(stabilityScore * 100);
+    const uniformMarginal = DRAW_PICK_SIZE / DOMAIN_SIZE; // 5/90 ≈ 0.055556
+    const sumSelectedProbs = selected.reduce(
+      (sum, num) => sum + (numberProbabilities[num] ?? uniformMarginal),
+      0
+    );
+    const meanSelectedProb = selected.length > 0 ? sumSelectedProbs / selected.length : uniformMarginal;
+    const expectedLift = parseFloat((meanSelectedProb / uniformMarginal).toFixed(3));
+    const confidenceScore = Math.max(1, Math.min(99, Math.round(meanSelectedProb * 100)));
+
+    const stabilityPct = Math.round(stabilityScore * 100);
     let confidenceBand: "faible" | "moderee" | "structuree" | "elevee" = "moderee";
-    if (confidenceScore >= 80) confidenceBand = "elevee";
-    else if (confidenceScore >= 60) confidenceBand = "structuree";
-    else if (confidenceScore >= 40) confidenceBand = "moderee";
+    if (stabilityPct >= 80) confidenceBand = "elevee";
+    else if (stabilityPct >= 60) confidenceBand = "structuree";
+    else if (stabilityPct >= 40) confidenceBand = "moderee";
     else confidenceBand = "faible";
 
     const dominantFamilies = Object.entries(familyCounts)
@@ -1012,11 +1034,11 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       .map(e => e[0]);
 
     const activeRegimeProb = Math.round(maxProb * 100);
-    const analysisMessage = `Prédiction calculée via l'architecture Deno Edge predict-elite-v2 (${CANONICAL_GENE_KEYS.length} gènes canoniques). Régime détecté : ${regime.toUpperCase()} (${activeRegimeProb}% de confiance). Cohérence structurelle optimisée avec diversification par familles : ${dominantFamilies.join(', ')}.`;
+    const analysisMessage = `Prédiction calculée via l'architecture Deno Edge predict-elite-v2 (${CANONICAL_GENE_KEYS.length} gènes canoniques). Régime détecté : ${regime.toUpperCase()} (${activeRegimeProb}% de confiance régime). Stabilité SNR=${stabilityPct}%, lift marginal=${expectedLift.toFixed(2)}x, familles : ${dominantFamilies.join(', ')}.`;
 
     // Breakdown hybride complet 90 boules : 24 gènes canoniques [0..100] + 8 clés résumé + score
     const finalBreakdown: Record<number, Record<string, number>> = {};
-    for (let num = 1; num <= 90; num++) {
+    for (let num = 1; num <= DOMAIN_SIZE; num++) {
       const f = normalizedSignals[num];
       const geneEntries: Record<string, number> = {};
       for (const gKey of CANONICAL_GENE_KEYS) {
@@ -1050,6 +1072,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       candidates: candidates,
       confidenceBand,
       stabilityScore: parseFloat(stabilityScore.toFixed(3)),
+      expectedLift,
       regime,
       dominantFamilies,
       warnings,
@@ -1061,6 +1084,7 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       analysis: analysisMessage,
       timestamp: Date.now(),
       confidence: confidenceScore,
+      confidenceNote: `Indique la probabilité marginale projetée (${(meanSelectedProb * 100).toFixed(2)}% vs référence uniforme 5/90, lift=${expectedLift.toFixed(2)}x) — ne constitue pas une garantie de gain.`,
       realityAlignment: Math.max(10, Math.min(99, Math.round(stabilityScore * 50 + calculateCoherence(selected, selectedMoments) * 0.5))),
       realityAlignmentNote: "Indicateur interne de cohérence du moteur — ne reflète PAS une probabilité de gain."
     };
@@ -1070,10 +1094,10 @@ export async function handlePredictElite(req: Request, reqBody?: any): Promise<R
       status: 200,
     });
 
-  } catch (error) {
-    const err = error as Error;
-    console.error("[EDGE ERROR]", err);
-    return new Response(JSON.stringify({ error: err.message || "Unknown Error" }), {
+  } catch (error: unknown) {
+    const errMessage = error instanceof Error ? error.message : "Erreur interne Edge";
+    console.error("[EDGE ERROR]", error);
+    return new Response(JSON.stringify({ error: errMessage }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       status: 400,
     });

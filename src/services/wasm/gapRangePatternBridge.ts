@@ -805,11 +805,16 @@ function computeGapRangeCoreFallback(
   const decDiv = (decUsed.reduce((a, b) => a + b, 0) / 5) * 100;
   const maxTZ = Math.max(...Array.from(binZScores).map((z) => Math.abs(z)));
   const intCoh = 0.55 * meanComp + 0.25 * qFid + 0.2 * decDiv;
+  const baselineH0Conf =
+    (1 - (85 * 84 * 83 * 82 * 81) / (90 * 89 * 88 * 87 * 86)) * 100;
   const zEv = Math.max(0, Math.min(1, (maxTZ - 1.96) / 2.5));
-  const selectionConfidence = Math.min(98.5, 25.4 + (Math.min(95, intCoh) - 25.4) * zEv);
+  const selectionConfidence = Math.min(
+    98.5,
+    baselineH0Conf + (Math.min(95, intCoh) - baselineH0Conf) * zEv
+  );
 
   const recN = Math.min(10, nFp);
-  let recAvg = 12.5;
+  let recAvg = (1 - P_SINGLE_5_90) / P_SINGLE_5_90;
   if (recN > 0) {
     let s = 0;
     for (let i = nFp - recN; i < nFp; i++) s += footprints[i].meanGap;
@@ -825,7 +830,8 @@ function computeGapRangeCoreFallback(
         : (GAP_BOUNDS_MIN[b] + GAP_BOUNDS_MAX[b]) / 2;
     expFromBins += blendedProbs[b] * mid;
   }
-  const expectedNextMean = 0.62 * expFromBins + 0.38 * recAvg;
+  const wRecent = recN / (recN + GAP_BIN_COUNT);
+  const expectedNextMean = (1 - wRecent) * expFromBins + wRecent * recAvg;
 
   return {
     totalAnalyzedDraws: nFp,
@@ -869,34 +875,37 @@ export function computeGapRangeAnalysisHpc(
   if (isLotoEngineWasmReady() && wasmModuleInstance?.compute_gap_range_analysis_wasm) {
     try {
       const res = wasmModuleInstance.compute_gap_range_analysis_wasm(flat, numDraws, winCols);
-      const out: GapRangeAnalysisHpcResult = {
-        totalAnalyzedDraws: res.total_analyzed_draws,
-        klM1: res.kl_m1,
-        klM2: res.kl_m2,
-        wassersteinBandwidth: res.wasserstein_bandwidth,
-        ticketStoufferZ: res.ticket_stouffer_z,
-        selectionConfidence: res.selection_confidence,
-        expectedNextMean: res.expected_next_mean,
-        poolBaselineProbs: new Float64Array(res.pool_baseline_probs),
-        blendedProbs: new Float64Array(res.blended_probs),
-        binZScores: new Float64Array(res.bin_z_scores),
-        transitionMatrixOrder1: new Float64Array(res.transition_matrix_order1),
-        droughtDraws: new Int32Array(res.drought_draws),
-        droughtPressure: new Float64Array(res.drought_pressure),
-        droughtZScores: new Float64Array(res.drought_z_scores),
-        modelWeights: new Float64Array(res.model_weights),
-        ballCurrentGaps: new Int32Array(res.ball_current_gaps),
-        ballStoufferZ: new Float64Array(res.ball_stouffer_z),
-        ballStoufferP: new Float64Array(res.ball_stouffer_p),
-        ballChannelZFlat: new Float64Array(res.ball_channel_z_flat),
-        ballActiveChannels: new Uint8Array(res.ball_active_channels),
-        topPredictedBins: new Uint8Array(res.top_predicted_bins),
-        optimalFive: new Uint8Array(res.optimal_five),
-        reserveTwo: new Uint8Array(res.reserve_two),
-        trancheQuotas: new Uint8Array(res.tranche_quotas),
-      };
-      if (typeof res.free === 'function') res.free();
-      return out;
+      try {
+        const out: GapRangeAnalysisHpcResult = {
+          totalAnalyzedDraws: res.total_analyzed_draws,
+          klM1: res.kl_m1,
+          klM2: res.kl_m2,
+          wassersteinBandwidth: res.wasserstein_bandwidth,
+          ticketStoufferZ: res.ticket_stouffer_z,
+          selectionConfidence: res.selection_confidence,
+          expectedNextMean: res.expected_next_mean,
+          poolBaselineProbs: new Float64Array(res.pool_baseline_probs),
+          blendedProbs: new Float64Array(res.blended_probs),
+          binZScores: new Float64Array(res.bin_z_scores),
+          transitionMatrixOrder1: new Float64Array(res.transition_matrix_order1),
+          droughtDraws: new Int32Array(res.drought_draws),
+          droughtPressure: new Float64Array(res.drought_pressure),
+          droughtZScores: new Float64Array(res.drought_z_scores),
+          modelWeights: new Float64Array(res.model_weights),
+          ballCurrentGaps: new Int32Array(res.ball_current_gaps),
+          ballStoufferZ: new Float64Array(res.ball_stouffer_z),
+          ballStoufferP: new Float64Array(res.ball_stouffer_p),
+          ballChannelZFlat: new Float64Array(res.ball_channel_z_flat),
+          ballActiveChannels: new Uint8Array(res.ball_active_channels),
+          topPredictedBins: new Uint8Array(res.top_predicted_bins),
+          optimalFive: new Uint8Array(res.optimal_five),
+          reserveTwo: new Uint8Array(res.reserve_two),
+          trancheQuotas: new Uint8Array(res.tranche_quotas),
+        };
+        return out;
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('compute_gap_range_analysis_wasm', e);
     }
@@ -920,27 +929,30 @@ export function computeGapRangeWalkForwardHpc(
   if (isLotoEngineWasmReady() && wasmModuleInstance?.compute_gap_range_walk_forward_wasm) {
     try {
       const res = wasmModuleInstance.compute_gap_range_walk_forward_wasm(flat, numDraws, winCols, windowSize);
-      const out: GapRangeWalkForwardHpcResult = {
-        evalCount: res.eval_count,
-        minTrainDraws: res.min_train_draws,
-        top1SuccessRate: res.top1_success_rate,
-        top1H0ChanceRate: res.top1_h0_chance_rate,
-        top3BallCoverageRate: res.top3_ball_coverage_rate,
-        top3H0ChanceRate: res.top3_h0_chance_rate,
-        avgBallsCoveredPerDraw: res.avg_balls_covered_per_draw,
-        avgSelectionHitsPerDraw: res.avg_selection_hits_per_draw,
-        selectionAtLeastOneHitRate: res.selection_at_least_one_hit_rate,
-        meanBrierScore: res.mean_brier_score,
-        h0BrierScore: res.h0_brier_score,
-        brierSkillScore: res.brier_skill_score,
-        stepDrawIndices: new Int32Array(res.step_draw_indices),
-        stepPredictedTop3: new Uint8Array(res.step_predicted_top3),
-        stepActualCounts: new Uint8Array(res.step_actual_counts),
-        stepOptimalFiveHits: new Uint8Array(res.step_optimal_five_hits),
-        stepBrierScores: new Float64Array(res.step_brier_scores),
-      };
-      if (typeof res.free === 'function') res.free();
-      return out;
+      try {
+        const out: GapRangeWalkForwardHpcResult = {
+          evalCount: res.eval_count,
+          minTrainDraws: res.min_train_draws,
+          top1SuccessRate: res.top1_success_rate,
+          top1H0ChanceRate: res.top1_h0_chance_rate,
+          top3BallCoverageRate: res.top3_ball_coverage_rate,
+          top3H0ChanceRate: res.top3_h0_chance_rate,
+          avgBallsCoveredPerDraw: res.avg_balls_covered_per_draw,
+          avgSelectionHitsPerDraw: res.avg_selection_hits_per_draw,
+          selectionAtLeastOneHitRate: res.selection_at_least_one_hit_rate,
+          meanBrierScore: res.mean_brier_score,
+          h0BrierScore: res.h0_brier_score,
+          brierSkillScore: res.brier_skill_score,
+          stepDrawIndices: new Int32Array(res.step_draw_indices),
+          stepPredictedTop3: new Uint8Array(res.step_predicted_top3),
+          stepActualCounts: new Uint8Array(res.step_actual_counts),
+          stepOptimalFiveHits: new Uint8Array(res.step_optimal_five_hits),
+          stepBrierScores: new Float64Array(res.step_brier_scores),
+        };
+        return out;
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('compute_gap_range_walk_forward_wasm', e);
     }
@@ -1107,30 +1119,33 @@ export function mineCyclePatternsHpc(
         minSupportOverride,
         includeTransitions
       );
-      const out: PatternMiningHpcResult = {
-        totalCycles: res.total_cycles,
-        completedCyclesCount: res.completed_cycles_count,
-        activeCycleIndex: res.active_cycle_index,
-        activeCycleDrawsCount: res.active_cycle_draws_count,
-        overallCycleEntropy: res.overall_cycle_entropy,
-        minPairCyclesThreshold: res.min_pair_cycles_threshold,
-        activeCycleNumbers: new Uint8Array(res.active_cycle_numbers),
-        ballCycleCounts: new Uint32Array(res.ball_cycle_counts),
-        sourceBallCounts: new Uint32Array(res.source_ball_counts),
-        sameDrawPairCounts: new Uint32Array(res.same_draw_pair_counts),
-        pairCycleSupports: new Uint32Array(res.pair_cycle_supports),
-        pairTuples: new Uint32Array(res.pair_tuples),
-        pairCycleOffsets: new Uint32Array(res.pair_cycle_offsets),
-        pairCycleIndicesFlat: new Uint32Array(res.pair_cycle_indices_flat),
-        tripletTuples: new Uint32Array(res.triplet_tuples),
-        tripletCycleOffsets: new Uint32Array(res.triplet_cycle_offsets),
-        tripletCycleIndicesFlat: new Uint32Array(res.triplet_cycle_indices_flat),
-        transitionTuples: new Uint32Array(res.transition_tuples),
-        transitionCycleOffsets: new Uint32Array(res.transition_cycle_offsets),
-        transitionCycleIndicesFlat: new Uint32Array(res.transition_cycle_indices_flat),
-      };
-      if (typeof res.free === 'function') res.free();
-      return out;
+      try {
+        const out: PatternMiningHpcResult = {
+          totalCycles: res.total_cycles,
+          completedCyclesCount: res.completed_cycles_count,
+          activeCycleIndex: res.active_cycle_index,
+          activeCycleDrawsCount: res.active_cycle_draws_count,
+          overallCycleEntropy: res.overall_cycle_entropy,
+          minPairCyclesThreshold: res.min_pair_cycles_threshold,
+          activeCycleNumbers: new Uint8Array(res.active_cycle_numbers),
+          ballCycleCounts: new Uint32Array(res.ball_cycle_counts),
+          sourceBallCounts: new Uint32Array(res.source_ball_counts),
+          sameDrawPairCounts: new Uint32Array(res.same_draw_pair_counts),
+          pairCycleSupports: new Uint32Array(res.pair_cycle_supports),
+          pairTuples: new Uint32Array(res.pair_tuples),
+          pairCycleOffsets: new Uint32Array(res.pair_cycle_offsets),
+          pairCycleIndicesFlat: new Uint32Array(res.pair_cycle_indices_flat),
+          tripletTuples: new Uint32Array(res.triplet_tuples),
+          tripletCycleOffsets: new Uint32Array(res.triplet_cycle_offsets),
+          tripletCycleIndicesFlat: new Uint32Array(res.triplet_cycle_indices_flat),
+          transitionTuples: new Uint32Array(res.transition_tuples),
+          transitionCycleOffsets: new Uint32Array(res.transition_cycle_offsets),
+          transitionCycleIndicesFlat: new Uint32Array(res.transition_cycle_indices_flat),
+        };
+        return out;
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('mine_cycle_patterns_wasm', e);
     }

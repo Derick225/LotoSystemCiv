@@ -58,13 +58,17 @@ export function runAntColonyOptimizationHpc(params: {
         bias,
         BigInt(Math.max(1, Math.floor(Number(params.seed) || 99991)))
       );
-      return {
-        bestNumbers: Array.from(res.best_numbers),
-        bestScore: res.best_score,
-        confidence: res.confidence,
-        pheromoneDensity: res.pheromone_density,
-        generationsRun: res.generations_run,
-      };
+      try {
+        return {
+          bestNumbers: Array.from(res.best_numbers),
+          bestScore: res.best_score,
+          confidence: res.confidence,
+          pheromoneDensity: res.pheromone_density,
+          generationsRun: res.generations_run,
+        };
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('run_aco_swarm_wasm', e);
     }
@@ -310,11 +314,15 @@ export function computeHybridRegimeWeightsHpc(params: {
         params.volatilityNorm,
         params.historyDepth
       );
-      return {
-        optimizedWeights: new Float64Array(res.optimized_weights),
-        confidence: res.confidence,
-        stabilityIndex: res.stability_index,
-      };
+      try {
+        return {
+          optimizedWeights: new Float64Array(res.optimized_weights),
+          confidence: res.confidence,
+          stabilityIndex: res.stability_index,
+        };
+      } finally {
+        if (typeof res?.free === 'function') res.free();
+      }
     } catch (e) {
       recordWasmFallback('compute_hybrid_regime_weights_wasm', e);
     }

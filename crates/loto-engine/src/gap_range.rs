@@ -1143,14 +1143,14 @@ fn analyze_chronological_core(
         .iter()
         .map(|z| z.abs())
         .fold(0.0f64, f64::max);
-    let baseline_h0_conf = 25.4;
+    let baseline_h0_conf = loto_core::combinatorics::ticket_prob_at_least_one() * 100.0;
     let internal_coherence = 0.55 * mean_comp + 0.25 * quota_fidelity + 0.20 * decade_diversity;
     let z_evidence = ((max_tranche_z - 1.96) / 2.5).clamp(0.0, 1.0);
     let selection_confidence = (baseline_h0_conf
         + (internal_coherence.min(95.0) - baseline_h0_conf) * z_evidence)
         .min(98.5);
 
-    // 12. Écart moyen projeté T+1
+    // 12. Écart moyen projeté T+1 (pondération continue par crédibilité d'échantillon)
     let recent_n = n_fp.min(10);
     let recent_avg_mean = if recent_n > 0 {
         footprints[n_fp - recent_n..n_fp]
@@ -1159,7 +1159,7 @@ fn analyze_chronological_core(
             .sum::<f64>()
             / (recent_n as f64)
     } else {
-        12.5
+        (1.0 - P_SINGLE) / P_SINGLE
     };
     let mut exp_mean_from_bins = 0.0;
     for b in 0..NUM_BINS {
@@ -1174,7 +1174,8 @@ fn analyze_chronological_core(
         };
         exp_mean_from_bins += blended_probs[b] * mid;
     }
-    let expected_next_mean = 0.62 * exp_mean_from_bins + 0.38 * recent_avg_mean;
+    let w_recent = (recent_n as f64) / ((recent_n as f64) + (NUM_BINS as f64));
+    let expected_next_mean = (1.0 - w_recent) * exp_mean_from_bins + w_recent * recent_avg_mean;
     let _ = (Z_GAUSS_75, candidates.iter().map(|c| (c.stouffer_p, c.z_tranche, c.z_drought, c.z_hazard, c.z_affinity, c.z_echo, c.active_channels)).count());
 
     GapRangeCoreResult {

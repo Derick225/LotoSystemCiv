@@ -9,11 +9,18 @@ interface ApiOptions extends RequestInit {
 export const apiClient = {
   async post<T>(endpoint: string, body: unknown, options: ApiOptions = {}): Promise<T> {
     try {
-      // Route toutes les requêtes vers la gateway unique 'nexus-api'
-      const requestPayload =
-        typeof body === 'object' && body !== null
-          ? { action: endpoint, ...(body as Record<string, unknown>) }
-          : { action: endpoint, payload: body };
+      // Route toutes les requêtes vers la gateway unique 'nexus-api' sans écraser l'action de routage
+      let requestPayload: Record<string, unknown>;
+      if (typeof body === 'object' && body !== null) {
+        const bodyRecord = body as Record<string, unknown>;
+        const { action: subAction, ...rest } = bodyRecord;
+        requestPayload =
+          subAction !== undefined
+            ? { ...rest, action: endpoint, subAction }
+            : { action: endpoint, ...rest };
+      } else {
+        requestPayload = { action: endpoint, payload: body };
+      }
 
       const { data, error } = await supabase.functions.invoke('nexus-api', {
         body: requestPayload,

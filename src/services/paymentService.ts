@@ -125,12 +125,18 @@ export const initiateRealPayment = async (config: PaymentConfig, request: Paymen
 };
 
 export const verifyTransaction = async (transactionId: string): Promise<boolean> => {
+    const trimmedId = transactionId.trim();
+    if (!trimmedId) {
+        return false;
+    }
+
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmedId);
     const { data, error } = await supabase
         .from('transactions')
         .select('status')
-        .eq('id', transactionId)
-        .single();
-        
+        .eq(isUuid ? 'id' : 'transaction_id', trimmedId)
+        .maybeSingle();
+
     if (error || !data) {
         console.error("Erreur lors de la vérification de la transaction:", error);
         return false;

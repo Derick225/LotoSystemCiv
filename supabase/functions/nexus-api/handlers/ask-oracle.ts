@@ -1,4 +1,5 @@
 import { GoogleGenAI, Type } from 'genai';
+import { createClient } from 'supabase';
 import { z } from "zod";
 import { corsHeaders } from "../../_shared/cors.ts";
 
@@ -88,7 +89,33 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
     }
 
     try {
-        const body = reqBody || await req.json();
+        const supabaseUrl = Deno.env.get('SUPABASE_URL');
+        const supabaseKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
+        if (!supabaseUrl || !supabaseKey) {
+            throw new Error("Configuration Supabase manquante.");
+        }
+
+        const authHeader = req.headers.get('Authorization');
+        const token = (authHeader || '').replace(/^Bearer\s+/i, '').trim();
+        if (!token) {
+            return new Response(JSON.stringify({ error: "Non autorisé." }), {
+                headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                status: 401
+            });
+        }
+
+        if (token !== supabaseKey) {
+            const supabase = createClient(supabaseUrl, supabaseKey);
+            const { data: { user }, error: authErr } = await supabase.auth.getUser(token);
+            if (authErr || !user || user.is_anonymous) {
+                return new Response(JSON.stringify({ error: "Non autorisé." }), {
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    status: 401
+                });
+            }
+        }
+
+        const body = reqBody !== undefined ? reqBody : await req.json().catch(() => ({}));
         const validation = RequestSchema.safeParse(body);
         
         if (!validation.success) {
@@ -108,13 +135,26 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
 
         if (task === 'analyzeDrawLogic') {
             const { drawName, historyPayload, metrics, structuredContext } = payload;
-            const hurstVal = typeof metrics?.hurst === 'number' ? metrics.hurst : (typeof structuredContext?.hurst === 'number' ? structuredContext.hurst : 0.50);
-            const brierScore = typeof metrics?.brierScore === 'number' ? metrics.brierScore : 0.18;
-            const volatility = typeof metrics?.volatility === 'number' ? metrics.volatility : 0.20;
-            const spectralEntropy = typeof metrics?.spectralEntropy === 'number' ? metrics.spectralEntropy : 0.82;
+            const hurstVal = typeof metrics?.hurst === 'number' && Number.isFinite(metrics.hurst)
+                ? metrics.hurst
+                : (typeof structuredContext?.hurst === 'number' && Number.isFinite(structuredContext.hurst) ? structuredContext.hurst : 0.50);
+
+            const metricTerms: number[] = [];
+            if (typeof metrics?.brierScore === 'number' && Number.isFinite(metrics.brierScore)) {
+                metricTerms.push(1.0 - Math.max(0, Math.min(1, metrics.brierScore)));
+            }
+            if (typeof metrics?.volatility === 'number' && Number.isFinite(metrics.volatility)) {
+                metricTerms.push(1.0 - Math.max(0, Math.min(1, metrics.volatility)));
+            }
+            if (typeof metrics?.spectralEntropy === 'number' && Number.isFinite(metrics.spectralEntropy)) {
+                metricTerms.push(1.0 - Math.max(0, Math.min(1, metrics.spectralEntropy)));
+            }
 
             const temp = Math.max(0.10, Math.min(0.95, 0.10 + (0.85 / (1.0 + Math.exp(12.0 * (hurstVal - 0.50))))));
-            const calculatedBayesianScore = Math.round(Math.max(1, Math.min(99, 100 * (0.40 * (1 - Math.min(1, brierScore)) + 0.35 * (1 - Math.min(1, volatility)) + 0.25 * (1 - Math.min(1, spectralEntropy))))));
+            const compositeBay = metricTerms.length > 0
+                ? metricTerms.reduce((a, b) => a + b, 0) / metricTerms.length
+                : 0.5;
+            const calculatedBayesianScore = Math.round(Math.max(1, Math.min(99, 100 * compositeBay)));
 
             const prompt = `Agis comme l'Agent Tactique Nexus Apex v14.0, une IA experte en analyse stochastique pour la loterie (5/90).
             Analyse les 15 derniers tirages de "${drawName}" :
@@ -297,15 +337,22 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
         }
         else if (task === 'scanTicket') {
             const { imageBase64 } = payload;
+            if (typeof imageBase64 !== 'string' || imageBase64.trim().length < 16 || imageBase64.length > 8_000_000) {
+                return new Response(JSON.stringify({ error: "Payload imageBase64 invalide ou trop volumineux." }), {
+                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+                    status: 400
+                });
+            }
+            const cleanedBase64 = imageBase64.replace(/^data:image\/[a-zA-Z+]+;base64,/, '');
             const response = await generateWithFallback(ai, 'gemini-3.5-flash', {
                 contents: {
                     parts: [
-                        { inlineData: { mimeType: "image/jpeg", data: imageBase64 } },
+                        { inlineData: { mimeType: "image/jpeg", data: cleanedBase64 } },
                         { text: "ANALYSE OCR LOTO. Extrais les données de ce ticket ou résultat. Format strict: Date (YYYY-MM-DD), 5 Numéros Gagnants, 5 Numéros Machine (si présents). Si illisible, renvoie des tableaux vides. Retourne uniquement un objet JSON valide avec les clés 'date', 'gagnants' et 'machine'." }
                     ]
                 }
             });
-            const jsonStr = response.text;
+            const jsonStr = response?.text || '{}';
             result = JSON.parse(jsonStr.replace(/```json\n?|\n?```/g, '').trim());
         }
         else if (task === 'getStrategistAdvice') {
@@ -543,9 +590,9 @@ export async function handleAskOracle(req: Request, reqBody?: any): Promise<Resp
 
     } catch (error) {
         const err = error as Error;
-        console.error("Ask Oracle Error:", err)
+        console.error("Ask Oracle Error:", err);
         return new Response(JSON.stringify({ success: false, error: err.message || "Unknown error" }), {
-            status: 200,
+            status: 500,
             headers: { ...corsHeaders, 'Content-Type': 'application/json' },
         });
     }

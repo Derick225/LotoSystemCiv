@@ -1,5 +1,6 @@
 
 import express from "express";
+import crypto from "crypto";
 import { createServer as createViteServer } from "vite";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -19,7 +20,79 @@ interface ResultsCacheEntry {
 }
 
 const RESULTS_CACHE_TTL_MS = 60 * 1000;
+const MAX_RESULTS_CACHE_ENTRIES = 64;
 const resultsApiCache = new Map<string, ResultsCacheEntry>();
+
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX_REQUESTS = 60;
+const MAX_RATE_LIMIT_KEYS = 1024;
+const ipRateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function checkApiRateLimit(ip: string): boolean {
+  const now = Date.now();
+  if (ipRateBuckets.size >= MAX_RATE_LIMIT_KEYS) {
+    for (const [k, v] of ipRateBuckets.entries()) {
+      if (v.resetAt <= now) ipRateBuckets.delete(k);
+    }
+    if (ipRateBuckets.size >= MAX_RATE_LIMIT_KEYS) {
+      const oldestKey = ipRateBuckets.keys().next().value;
+      if (oldestKey) ipRateBuckets.delete(oldestKey);
+    }
+  }
+  const bucket = ipRateBuckets.get(ip);
+  if (!bucket || bucket.resetAt <= now) {
+    ipRateBuckets.set(ip, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+    return true;
+  }
+  if (bucket.count >= RATE_LIMIT_MAX_REQUESTS) {
+    return false;
+  }
+  bucket.count += 1;
+  return true;
+}
+
+function sanitizeDrawNameInput(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const cleaned = raw.replace(/[\r\n\t]/g, " ").trim().slice(0, 64);
+  if (!cleaned) return undefined;
+  return /^[a-zA-Z0-9À-ÿ\s\-']+$/.test(cleaned) ? cleaned : undefined;
+}
+
+function clampMonthsBack(raw: unknown, fallback = 1): number {
+  const n = typeof raw === "number" ? raw : Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(6, Math.floor(n)));
+}
+
+function verifyOptionalSyncSecret(req: express.Request): boolean {
+  const configured = (process.env.SYNC_API_SECRET || "").trim();
+  if (!configured) return true;
+  const headerVal =
+    req.header("x-sync-secret") ||
+    (req.header("authorization") || "").replace(/^Bearer\s+/i, "").trim();
+  if (!headerVal) return false;
+  const expectedBuf = Buffer.from(configured, "utf8");
+  const actualBuf = Buffer.from(headerVal, "utf8");
+  if (expectedBuf.length !== actualBuf.length) return false;
+  return crypto.timingSafeEqual(expectedBuf, actualBuf);
+}
+
+function setBoundedCacheEntry(key: string, payload: unknown): void {
+  const now = Date.now();
+  if (resultsApiCache.size >= MAX_RESULTS_CACHE_ENTRIES) {
+    for (const [k, entry] of resultsApiCache.entries()) {
+      if (entry.expiresAt <= now) resultsApiCache.delete(k);
+    }
+    if (resultsApiCache.size >= MAX_RESULTS_CACHE_ENTRIES) {
+      const oldestKey = resultsApiCache.keys().next().value;
+      if (oldestKey) resultsApiCache.delete(oldestKey);
+    }
+  }
+  resultsApiCache.set(key, {
+    expiresAt: now + RESULTS_CACHE_TTL_MS,
+    payload,
+  });
+}
 
 async function fetchOfficialLotobonheurResults(options: {
   months: string[];
@@ -95,10 +168,7 @@ async function fetchOfficialLotobonheurResults(options: {
   };
 
   if (allDraws.length > 0 || httpErrors.length === 0) {
-    resultsApiCache.set(cacheKey, {
-      expiresAt: Date.now() + RESULTS_CACHE_TTL_MS,
-      payload,
-    });
+    setBoundedCacheEntry(cacheKey, payload);
   }
 
   return payload;
@@ -212,15 +282,22 @@ async function startServer() {
 
   app.get("/api/results", async (req, res) => {
     try {
-      const monthQuery = typeof req.query.month === "string" ? req.query.month.trim() : "";
-      const monthsBackQuery = req.query.monthsBack !== undefined ? Number(req.query.monthsBack) : 1;
-      const drawName = typeof req.query.drawName === "string" ? req.query.drawName.trim() : undefined;
-      const limit = req.query.limit !== undefined ? Math.max(1, Math.min(2000, Number(req.query.limit) || 2000)) : 2000;
+      const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+      if (!checkApiRateLimit(clientIp)) {
+        res.status(429).json({ success: false, error: "Trop de requêtes sur /api/results. Réessayez dans une minute." });
+        return;
+      }
+
+      const monthQuery = typeof req.query.month === "string" ? req.query.month.trim().slice(0, 128) : "";
+      const monthsBack = clampMonthsBack(req.query.monthsBack, 1);
+      const drawName = sanitizeDrawNameInput(req.query.drawName);
+      const limitRaw = Number(req.query.limit);
+      const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(2000, Math.floor(limitRaw))) : 2000;
       const bypassCache = req.query.refresh === "1" || req.query.refresh === "true";
 
       const months = monthQuery
         ? monthQuery.split(",").map((m) => normalizeMonthParam(m)).filter(Boolean).slice(0, 6)
-        : buildRecentFrenchMonths(Number.isFinite(monthsBackQuery) ? monthsBackQuery : 1);
+        : buildRecentFrenchMonths(monthsBack);
 
       const result = await fetchOfficialLotobonheurResults({ months, drawName, bypassCache });
       const limitedDraws = result.draws.slice(0, limit);
@@ -240,14 +317,27 @@ async function startServer() {
 
   app.post("/api/results/sync", async (req, res) => {
     try {
+      const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+      if (!checkApiRateLimit(clientIp)) {
+        res.status(429).json({ success: false, error: "Trop de requêtes sur /api/results/sync." });
+        return;
+      }
+
+      if (!verifyOptionalSyncSecret(req)) {
+        res.status(401).json({ success: false, error: "Non autorisé pour la synchronisation." });
+        return;
+      }
+
       const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
-      const drawName = typeof body.drawName === "string" ? body.drawName.trim() : undefined;
-      const requestedMonths = Array.isArray(body.months) ? body.months.map(String) : [];
-      const monthsBack = typeof body.monthsBack === "number" ? body.monthsBack : 1;
+      const drawName = sanitizeDrawNameInput(body.drawName);
+      const requestedMonths = Array.isArray(body.months)
+        ? body.months.slice(0, 6).map((m) => String(m).slice(0, 32))
+        : [];
+      const monthsBack = clampMonthsBack(body.monthsBack, 1);
       const persist = body.persist !== false;
 
       const months = requestedMonths.length > 0
-        ? requestedMonths.slice(0, 6).map((m) => normalizeMonthParam(m))
+        ? requestedMonths.map((m) => normalizeMonthParam(m)).filter(Boolean)
         : buildRecentFrenchMonths(monthsBack);
 
       const fetched = await fetchOfficialLotobonheurResults({

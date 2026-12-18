@@ -1,11 +1,29 @@
 import { createClient } from 'supabase';
 import { GoogleGenAI, Type } from 'genai';
+import { z } from 'zod';
 import { corsHeaders } from '../../_shared/cors.ts';
 import {
   CANONICAL_GENE_KEYS,
   canonicalizeGeneWeights,
   isDrawWithoutMachineCanonical,
 } from '../../_shared/forensic-learning-engine.ts';
+
+const HybridPredictionRequestSchema = z.object({
+  drawName: z.string().trim().min(1).max(80),
+  history: z
+    .array(
+      z.object({
+        date: z.string().max(40).optional().nullable(),
+        gagnants: z.array(z.number().int().min(1).max(90)).length(5),
+        machine: z.array(z.unknown()).optional().nullable(),
+      })
+    )
+    .min(1, 'Au moins 1 tirage requis dans history.')
+    .max(200, 'Maximum 200 tirages autorisés.'),
+  regime: z.string().trim().max(40).optional(),
+  hurst: z.number().finite().min(0).max(1).optional(),
+  entropy: z.number().finite().min(0).max(1).optional(),
+});
 
 export async function handleHybridPrediction(req: Request, reqBody?: any): Promise<Response> {
   if (req.method === 'OPTIONS') {
@@ -42,15 +60,22 @@ export async function handleHybridPrediction(req: Request, reqBody?: any): Promi
       }
     }
 
-    const body = reqBody || (await req.json().catch(() => ({})));
-    const { drawName, history, regime, hurst, entropy } = body;
-
-    if (!drawName || !history || !Array.isArray(history)) {
-      return new Response(JSON.stringify({ error: "Paramètres 'drawName' et 'history' requis." }), {
-        status: 400,
-        headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-      });
+    const rawBody = reqBody !== undefined ? reqBody : await req.json().catch(() => ({}));
+    const parsedRequest = HybridPredictionRequestSchema.safeParse(rawBody);
+    if (!parsedRequest.success) {
+      return new Response(
+        JSON.stringify({
+          error: "Paramètres 'drawName' et 'history' invalides ou manquants.",
+          details: parsedRequest.error.flatten(),
+        }),
+        {
+          status: 400,
+          headers: { ...corsHeaders, 'Content-Type': 'application/json' },
+        }
+      );
     }
+
+    const { drawName, history, regime, hurst, entropy } = parsedRequest.data;
 
     const apiKey = Deno.env.get('GEMINI_API_KEY');
     if (!apiKey) {
@@ -80,7 +105,7 @@ Données du tirage actuel (CALCULÉES EMPIRIQUEMENT PAR LE CŒUR STATISTIQUE LOC
 
 Historique récent (les 15 derniers tirages réels) :
 ${JSON.stringify(
-  history.slice(0, 15).map((h: any) => ({ date: h.date, gagnants: h.gagnants })),
+  history.slice(0, 15).map((h) => ({ date: h.date ?? null, gagnants: h.gagnants })),
   null,
   2
 )}
@@ -151,13 +176,22 @@ Générez la meilleure configuration de poids dans le schéma JSON spécifié.`;
 
     const parsedData = JSON.parse(responseText.trim());
     parsedData.weights = canonicalizeGeneWeights(parsedData.weights, { drawName, history });
+    if (typeof parsedData.confidence !== 'number' || !Number.isFinite(parsedData.confidence)) {
+      parsedData.confidence = 0;
+    } else {
+      parsedData.confidence = Math.max(0, Math.min(100, parsedData.confidence));
+    }
 
     return new Response(JSON.stringify(parsedData), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Erreur dans hybrid-prediction:', error);
-    return new Response(JSON.stringify({ error: error.message || 'Internal Error' }), {
+    const safeMsg =
+      error instanceof Error && error.message === 'Réponse vide de Gemini'
+        ? error.message
+        : 'Erreur interne du moteur hybride.';
+    return new Response(JSON.stringify({ error: safeMsg }), {
       status: 500,
       headers: { ...corsHeaders, 'Content-Type': 'application/json' },
     });
