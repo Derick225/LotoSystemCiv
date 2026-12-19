@@ -133,7 +133,9 @@ export const applyOnlineLearningCore = async (
     const proofMetric = empiricalProofMap[algo];
     const proofCredibility = computeEmpiricalBayesProofCredibility(proofMetric);
 
-    const rawStep = algoUpdateSignal * learningRate * Math.sign(totalSignal);
+    // Crédit causal direct : ne pas inverser le signe d'un algorithme performant
+    // simplement parce que l'ensemble a raté ce tirage (totalSignal < 0).
+    const rawStep = algoUpdateSignal * learningRate;
     // Boost positif modulé en continu par la crédibilité Empirical-Bayes
     const gatedStep = rawStep > 0 ? rawStep * proofCredibility : rawStep;
 

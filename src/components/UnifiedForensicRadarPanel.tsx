@@ -100,17 +100,26 @@ export const UnifiedForensicRadarPanel: React.FC<
           };
 
     // 3. Entropie — normalisée par l'entropie maximale de la grille, log2(90) bits.
+    //    Défensif : certains snapshots historiques stockent déjà l'entropie normalisée dans [0, 1].
     //    Référence : entropie maximale d'une combinaison de 5 numéros équiprobables (log2 5).
     const maxEntropyBits = Math.log2(90);
     const entropyRaw = report.shannon_entropy;
-    const entropyAxis: MacroAxis =
+    const entropyIsNormalized =
+      typeof entropyRaw === "number" && Number.isFinite(entropyRaw) && entropyRaw >= 0 && entropyRaw <= 1.0;
+    const entropyNorm =
       typeof entropyRaw === "number" && Number.isFinite(entropyRaw)
+        ? Math.min(1, Math.max(0, entropyIsNormalized ? entropyRaw : entropyRaw / maxEntropyBits))
+        : null;
+    const entropyAxis: MacroAxis =
+      entropyNorm !== null && typeof entropyRaw === "number"
         ? {
             subject: "Entropie",
-            value: 100 * Math.min(1, Math.max(0, entropyRaw / maxEntropyBits)),
+            value: 100 * entropyNorm,
             reference: 100 * (Math.log2(5) / maxEntropyBits),
             referenceLabel: "combinaison 5/90 uniforme",
-            sample: `${entropyRaw.toFixed(3)} / ${maxEntropyBits.toFixed(3)} bits`,
+            sample: entropyIsNormalized
+              ? `${entropyRaw.toFixed(3)} (norm.)`
+              : `${entropyRaw.toFixed(3)} / ${maxEntropyBits.toFixed(3)} bits`,
           }
         : {
             subject: "Entropie",

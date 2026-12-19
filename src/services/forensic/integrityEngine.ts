@@ -101,10 +101,12 @@ export const analyzeForManipulation = (
   validateInputs(rawNumbers, history);
   const numbers = new Uint8Array(rawNumbers.map((n) => Number(n)));
 
-  // Generate a deterministic audit ID
+  // Generate a deterministic collision-resistant audit ID
+  const headSig = history[0] ? `${history[0].date || ""}:${(history[0].gagnants || []).join(",")}` : "";
+  const tailSig = history.length > 0 ? `${history[history.length - 1]?.date || ""}` : "";
   let dataStr = "";
   for (let i = 0; i < numbers.length; i++) dataStr += numbers[i] + "-";
-  dataStr += history.length;
+  dataStr += `${history.length}|${headSig}|${tailSig}`;
   let hash = 0;
   for (let i = 0; i < dataStr.length; i++) {
     hash = (hash << 5) - hash + dataStr.charCodeAt(i);
@@ -202,21 +204,28 @@ export const analyzeForManipulation = (
     return Math.max(0, Math.min(100, Math.round(meanImpact)));
   };
 
-  // --- Correction pour Tests Multiples (Fisher's Method & Benjamini-Hochberg) ---
-  // Au lieu d'agréger aveuglément 16 tests indépendants (ce qui gonfle les faux positifs),
-  // Nous combinons les pseudo p-values continues via la méthode de Fisher.
-  // Le nombre de degrés de liberté suit les indicateurs réellement produits.
-  // Chaque impact est normalisé sur [0, 100] pour remplacer l'échelle implicite par
-  // une pseudo p-value continue dérivée uniquement des données observées.
-  const totalImpact = indicators.reduce((sum, ind) => sum + ind.impact, 0);
-  const k_tests = Math.max(1, indicators.length);
-  const meanImpact = k_tests > 0 ? totalImpact / k_tests : 0;
-  const impactScale = Math.max(1, meanImpact);
-  const fisherChiSquare = (2.0 / impactScale) * totalImpact;
-  
+  // --- Correction pour Tests Multiples (Fisher's Combined Probability Test par famille de détecteur) ---
+  // Un même détecteur (ex. CORRELATION, CYCLE) peut émettre plusieurs indicateurs pour un même tirage.
+  // On agrège donc l'impact maximal par type unique afin d'éviter qu'une rafale d'alertes corrélées
+  // ne gonfle artificiellement k_tests et n'inverse le score Z de Fisher.
+  const maxImpactByType = new Map<string, number>();
+  indicators.forEach((ind) => {
+    const clampedImpact = Math.max(0, Math.min(99.99, Number.isFinite(ind.impact) ? ind.impact : 0));
+    const prev = maxImpactByType.get(ind.type) ?? 0;
+    if (clampedImpact > prev) {
+      maxImpactByType.set(ind.type, clampedImpact);
+    }
+  });
+  const k_tests = Math.max(1, maxImpactByType.size);
+  let fisherChiSquare = 0;
+  maxImpactByType.forEach((impactVal) => {
+    const pseudoP = Math.max(1e-6, 1.0 - impactVal / 100.0);
+    fisherChiSquare += -2.0 * Math.log(pseudoP);
+  });
+
   // Approximation Normale de la loi du Chi-Deux (mu = 2k, sigma = sqrt(4k))
-  const expectedChiSquare = 2 * k_tests; // 32
-  const stdChiSquare = Math.sqrt(4 * k_tests); // 8
+  const expectedChiSquare = 2 * k_tests;
+  const stdChiSquare = Math.sqrt(4 * k_tests);
   const fisherZ = (fisherChiSquare - expectedChiSquare) / stdChiSquare;
 
   // L'Indice de Suspicion unifié est calibré sous H0 (Tirage honnête) :

@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { ForensicReport } from "../../types";
 import { audioEngine } from "../../utils/audioEngine";
-import { formatDateSafely } from "../../utils/dateUtils";
+import { formatDateSafely, parseDateSafely } from "../../utils/dateUtils";
 
 export type SortOption = "date_desc" | "date_asc" | "hits_desc" | "hits_asc" | "drift_desc";
 export type StatusFilterOption = "all" | "perfect" | "elite" | "partial" | "drift";
@@ -30,10 +30,23 @@ const getReportHits = (rep: ForensicReport): number => {
   return 0;
 };
 
+const getReportTimestampMs = (rep: ForensicReport): number => {
+  if (rep.timestamp) {
+    const ts = new Date(rep.timestamp).getTime();
+    if (Number.isFinite(ts)) return ts;
+  }
+  if (rep.date) {
+    const parsed = parseDateSafely(rep.date).getTime();
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  return 0;
+};
+
+// `forensicScore` mesure une ANOMALIE (polarité inversée) : ne jamais l'utiliser comme repli de stabilité.
 const getDisplayStability = (rep: ForensicReport): string => {
-  const val = rep.postMortemStabilityScore ?? rep.forensicScore;
-  if (val === undefined || val === null) return "n/d";
-  return `${val}`;
+  const val = rep.postMortemStabilityScore;
+  if (typeof val !== "number" || !Number.isFinite(val)) return "n/d";
+  return `${val}%`;
 };
 
 export interface ForensicAutopsyTableProps {
@@ -102,14 +115,10 @@ export const ForensicAutopsyTable: React.FC<ForensicAutopsyTableProps> = memo(
       // Sorting
       list.sort((a, b) => {
         if (sortBy === "date_desc") {
-          const dateA = new Date(a.date || a.timestamp || 0).getTime();
-          const dateB = new Date(b.date || b.timestamp || 0).getTime();
-          return dateB - dateA;
+          return getReportTimestampMs(b) - getReportTimestampMs(a);
         }
         if (sortBy === "date_asc") {
-          const dateA = new Date(a.date || a.timestamp || 0).getTime();
-          const dateB = new Date(b.date || b.timestamp || 0).getTime();
-          return dateA - dateB;
+          return getReportTimestampMs(a) - getReportTimestampMs(b);
         }
         if (sortBy === "hits_desc") {
           return getReportHits(b) - getReportHits(a);
@@ -403,7 +412,7 @@ export const ForensicAutopsyTable: React.FC<ForensicAutopsyTableProps> = memo(
                         <div>
                           <span className="block text-slate-500 uppercase tracking-wider text-[9px]">Stabilité</span>
                           <span className="font-bold text-slate-200 font-mono">
-                            {getDisplayStability(rep)}%
+                            {getDisplayStability(rep)}
                           </span>
                         </div>
                         <div>

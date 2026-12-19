@@ -3,6 +3,7 @@ import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from '../../shared/prediction.types
 import { normalizeWeights, getDefaultWeights } from './weightsManager';
 import { calculateShannonEntropy, calculateVariance } from './deterministicCore';
 import { drawHasMachineNumbers } from '../../constants';
+import { normalizeDrawName } from '../../config/networks';
 
 export interface KalmanFilterState {
   drawName: string;
@@ -97,6 +98,7 @@ function getRollingStats(values: number[], fallback: number): { mean: number; va
  * Initialise un état de Kalman canonique
  */
 export function initializeKalmanState(drawName: string, initialWeights?: AlgoWeights): KalmanFilterState {
+  const canonicalName = normalizeDrawName(drawName);
   const safeWeights = initialWeights ? normalizeWeights(initialWeights) : getDefaultWeights();
   const keys = Object.keys(safeWeights);
   const K = keys.length;
@@ -109,11 +111,17 @@ export function initializeKalmanState(drawName: string, initialWeights?: AlgoWei
 
   const stateVector: Record<string, number> = {};
   for (const k of keys) {
-    stateVector[k] = safeWeights[k as AlgoKey] || 1.0 / K;
+    const algoKey = k as AlgoKey;
+    const rawVal = safeWeights[algoKey];
+    stateVector[k] = RETIRED_ALGO_WEIGHT_KEYS.has(algoKey)
+      ? 0
+      : typeof rawVal === 'number' && Number.isFinite(rawVal)
+        ? rawVal
+        : 0;
   }
 
   const state: KalmanFilterState = {
-    drawName,
+    drawName: canonicalName,
     stateVector,
     covarianceMatrix: cov,
     stepCount: 0,
@@ -123,7 +131,7 @@ export function initializeKalmanState(drawName: string, initialWeights?: AlgoWei
     innovationVectorsHistory: [],
   };
 
-  KALMAN_CACHE[drawName] = state;
+  KALMAN_CACHE[canonicalName] = state;
   return state;
 }
 
@@ -147,11 +155,13 @@ export function updateWeightsWithKalmanFilter(params: {
   predictionError?: number; // Score de Brier ou perte topologique
   empiricalVariance?: number;
 }): KalmanUpdateResult {
-  const { drawName, measuredWeights, predictionError = 0.2, empiricalVariance: customVar } = params;
+  const UNIFORM_BRIER_5_90 = (5.0 / 90.0) * (85.0 / 90.0);
+  const { drawName, measuredWeights, predictionError = UNIFORM_BRIER_5_90, empiricalVariance: customVar } = params;
+  const canonicalName = normalizeDrawName(drawName);
 
-  let state = KALMAN_CACHE[drawName];
+  let state = KALMAN_CACHE[canonicalName];
   if (!state) {
-    state = initializeKalmanState(drawName, measuredWeights);
+    state = initializeKalmanState(canonicalName, measuredWeights);
   }
 
   const keys = Object.keys(measuredWeights) as AlgoKey[];
@@ -159,7 +169,7 @@ export function updateWeightsWithKalmanFilter(params: {
 
   // Redimensionnement défensif si le nombre de clés a évolué
   if (!state.covarianceMatrix || state.covarianceMatrix.length !== K) {
-    state = initializeKalmanState(drawName, measuredWeights);
+    state = initializeKalmanState(canonicalName, measuredWeights);
   }
 
   // Initialisation garantie des tableaux historiques

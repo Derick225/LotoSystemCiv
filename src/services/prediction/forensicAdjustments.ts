@@ -1,11 +1,13 @@
 import { DrawResult, ForensicReport } from "../../types";
-import { AlgoKey } from "../../shared/prediction.types";
+import { AlgoKey, RETIRED_ALGO_WEIGHT_KEYS } from "../../shared/prediction.types";
 import { logger } from "../../utils/logger";
 import { getLocalForensicReports } from "../postPredictionAnalysisService";
 import { detectGameRegime } from "../mathService";
 import { ScoredNumber } from "./scoringEngine";
 import { getMedian, getStdDev } from "./microSgd";
 import { parseStrictTimestampMs } from "../../utils/dateUtils";
+import { normalizeDrawName } from "../../config/networks";
+import { drawHasMachineNumbers } from "../../constants";
 import type { PredictionRuntimeContext } from "./predictionOrchestratorCore";
 
 /**
@@ -66,9 +68,10 @@ export const applyForensicAdjustments = async (
     ? Math.max(...validHistoryTimestamps)
     : 0;
 
+  const canonicalDrawName = normalizeDrawName(drawName);
   const recentReports = causalCutoff > 0
     ? (reports || []).filter(r => {
-        if (!r || r.drawName !== drawName) return false;
+        if (!r || normalizeDrawName(r.drawName) !== canonicalDrawName) return false;
         const repTs = parseStrictTimestampMs(r.date);
         return repTs !== null && repTs <= causalCutoff;
       })
@@ -86,10 +89,27 @@ export const applyForensicAdjustments = async (
     };
   }
 
+  const hasMachine = drawHasMachineNumbers(drawName, history);
+  const isEligibleAlgo = (algo: string): algo is AlgoKey => {
+    const key = algo as AlgoKey;
+    if (RETIRED_ALGO_WEIGHT_KEYS.has(key)) return false;
+    if (key === AlgoKey.MACHINE_TRANSFER && !hasMachine) return false;
+    return true;
+  };
+
+  const getReportTimeMs = (r: ForensicReport): number => {
+    const dateMs = parseStrictTimestampMs(r.date);
+    if (dateMs !== null) return dateMs;
+    const tsMs = r.timestamp ? new Date(r.timestamp).getTime() : NaN;
+    return Number.isFinite(tsMs) ? tsMs : 0;
+  };
+
   const sortedReports = [...recentReports].sort((a, b) => {
+    const diff = getReportTimeMs(b) - getReportTimeMs(a);
+    if (diff !== 0) return diff;
     const tA = a.timestamp ? new Date(a.timestamp).getTime() : 0;
     const tB = b.timestamp ? new Date(b.timestamp).getTime() : 0;
-    return tB - tA;
+    return (Number.isFinite(tB) ? tB : 0) - (Number.isFinite(tA) ? tA : 0);
   }).slice(0, 5);
 
   const entropy = gameRegimeInfo?.entropy || 0.5;
@@ -111,8 +131,8 @@ export const applyForensicAdjustments = async (
           const w = opp.continuousWeight !== undefined ? opp.continuousWeight : 0.5;
           missedScores[num] = (missedScores[num] || 0) + w * ageDecay;
           
-          if (opp.bestAlgo) {
-            const algoKey = opp.bestAlgo as AlgoKey;
+          if (opp.bestAlgo && isEligibleAlgo(opp.bestAlgo)) {
+            const algoKey = opp.bestAlgo;
             if (!dynamicWeightModifiers[num]) dynamicWeightModifiers[num] = {};
             const numAlgos = Object.keys(AlgoKey).length || 1;
             dynamicWeightModifiers[num][algoKey] = (dynamicWeightModifiers[num][algoKey] || 0) + (1.0 / numAlgos) * ageDecay;
@@ -143,8 +163,8 @@ export const applyForensicAdjustments = async (
 
               // Si un algorithme précis est identifié à l'origine du quasi-succès (near-miss),
               // modulation continue de ses poids sur les zones d'onde de résonance
-              if (miss.algo) {
-                const algoKey = miss.algo as AlgoKey;
+              if (miss.algo && isEligibleAlgo(miss.algo)) {
+                const algoKey = miss.algo;
                 if (!dynamicWeightModifiers[n]) dynamicWeightModifiers[n] = {};
                 dynamicWeightModifiers[n][algoKey] =
                   (dynamicWeightModifiers[n][algoKey] || 0) + (continuousBoost / numAlgos);
@@ -157,18 +177,23 @@ export const applyForensicAdjustments = async (
 
     if (report.algorithmicDrift) {
       report.algorithmicDrift.forEach(drift => {
-        const algo = drift.algo as AlgoKey;
-        const score = drift.driftScore || 0.1;
+        if (!drift.algo || !isEligibleAlgo(drift.algo)) return;
+        const algo = drift.algo;
+        const rawScore = Number.isFinite(drift.driftScore) ? Math.max(0, drift.driftScore) : 0;
+        if (rawScore === 0) return;
+        // Normalisation continue de l'échelle [0..100] d'autopsyEngine vers [0, 1)
+        // afin d'éviter l'explosion exponentielle dans scoringEngine (exp(weightModifier)).
+        const score = Math.tanh(rawScore / 100.0);
         const factor = drift.direction === 'underestimating' ? 1.0 : -1.0;
-        
+
         oracleDriftMap[algo] = (oracleDriftMap[algo] || 0) + factor * score * ageDecay;
-        
+
         const breakdownNums = Object.keys(algoBreakdowns).map(Number);
         if (breakdownNums.length > 0) {
           for (const num of breakdownNums) {
             const breakdownVal = algoBreakdowns[num]?.[algo] || 0;
             if (breakdownVal > 0) {
-              driftScores[num] = (driftScores[num] || 0) + factor * score * breakdownVal * ageDecay;
+              driftScores[num] = (driftScores[num] || 0) + factor * score * (breakdownVal / 100.0) * ageDecay;
             }
             if (!dynamicWeightModifiers[num]) dynamicWeightModifiers[num] = {};
             const numAlgos2 = Object.keys(AlgoKey).length || 1;

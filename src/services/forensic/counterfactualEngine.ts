@@ -208,12 +208,17 @@ export const runCounterfactualSimulation = (
     (n) => !actualWinners.includes(n),
   );
 
+  const isTrackableAlgo = (k: string, v: unknown) =>
+    typeof v === "number" &&
+    !isSyntheticBreakdownKey(k) &&
+    !RETIRED_ALGO_WEIGHT_KEYS.has(k as AlgoKey);
+
   const missedResponsibleAlgos = new Set<string>();
   missedByCurrent.forEach((win) => {
     const bd = breakdown[win];
     if (bd) {
       const best = Object.entries(bd)
-        .filter(([k, v]) => typeof v === "number" && k !== "total")
+        .filter(([k, v]) => isTrackableAlgo(k, v))
         .sort((a: [string, number], b: [string, number]) => b[1] - a[1])[0];
       if (best) missedResponsibleAlgos.add(best[0]);
     }
@@ -224,7 +229,7 @@ export const runCounterfactualSimulation = (
     const bd = breakdown[fp];
     if (bd) {
       const mostResponsible = Object.entries(bd)
-        .filter(([k, v]) => typeof v === "number" && k !== "total")
+        .filter(([k, v]) => isTrackableAlgo(k, v))
         .sort((a: [string, number], b: [string, number]) => b[1] - a[1])[0];
       if (mostResponsible)
         falsePositiveResponsibleAlgos.add(mostResponsible[0]);
@@ -419,8 +424,9 @@ export const runCounterfactualSimulation = (
         scoreOnWinners += (bd as Record<string, number>)[algo];
       }
     });
-    optimalWeights[algo] = scoreOnWinners;
-    sumContributions += scoreOnWinners;
+    const clampedScore = Math.max(0, scoreOnWinners);
+    optimalWeights[algo] = clampedScore;
+    sumContributions += clampedScore;
   });
 
   if (sumContributions > 0) {

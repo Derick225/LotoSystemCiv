@@ -1974,24 +1974,29 @@ export const applyForensicCalibration = (
   if (!hasMachine) {
     newWeights[AlgoKey.MACHINE_TRANSFER] = 0;
   }
+  RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
+    newWeights[rk] = 0;
+  });
   const numAlgos = Object.keys(currentWeights).length || 1;
   
   // CORRECTION : Damping dérivé de l'inverse de la racine de la taille de l'historique (loi des grands nombres)
   // Plus l'historique est long, plus on fait confiance aux données réelles, moins on damp les ajustements.
   const dampingMin = 1.0 / numAlgos;
   const dampingMax = 1.0 / Math.sqrt(numAlgos);
-  const damping = Math.max(dampingMin, Math.min(dampingMax, 1.0 / Math.sqrt(historyLength)));
+  const damping = Math.max(dampingMin, Math.min(dampingMax, 1.0 / Math.sqrt(Math.max(1, historyLength))));
 
   suggestions.forEach(s => {
     const change = (s.improvement / 100.0) * damping;
-    if (s.action === 'SYNERGY') {
+    if (s.action === 'SYNERGY' || s.action.startsWith('SYNERGY (')) {
       const parts = s.algo.split('+').map(p => p.trim() as AlgoKey);
       parts.forEach(p => {
+        if (RETIRED_ALGO_WEIGHT_KEYS.has(p)) return;
         if (p === AlgoKey.MACHINE_TRANSFER && !hasMachine) return;
         if (newWeights[p] !== undefined) newWeights[p] = (newWeights[p] || 0) * (1.0 + (change / parts.length));
       });
     } else {
       const key = s.algo as AlgoKey;
+      if (RETIRED_ALGO_WEIGHT_KEYS.has(key)) return;
       if (key === AlgoKey.MACHINE_TRANSFER && !hasMachine) return;
       if (newWeights[key] === undefined) return;
       if (s.action === 'BOOST' || s.action === 'ISOLATE') {
@@ -2004,6 +2009,9 @@ export const applyForensicCalibration = (
   if (!hasMachine) {
     newWeights[AlgoKey.MACHINE_TRANSFER] = 0;
   }
+  RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
+    newWeights[rk] = 0;
+  });
   return normalizeWeights(newWeights);
 };
 
@@ -2023,6 +2031,9 @@ export const applyBayesianForensicFeedback = async (
   if (!hasMachine) {
     newWeights[AlgoKey.MACHINE_TRANSFER] = 0;
   }
+  RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
+    newWeights[rk] = 0;
+  });
   
   // Facteur de feedback : 1.0 (Visionnaire), 0.0 (Standard), -1.0 (Incohérente)
   const feedbackScore = userRating === "Visionnaire" ? 1.0 : (userRating === "Incohérente" ? -1.0 : 0.0);
@@ -2030,7 +2041,7 @@ export const applyBayesianForensicFeedback = async (
   // Si le feedback est neutre (Standard), pas de modification requise
   if (feedbackScore === 0.0) return hasMachine ? currentWeights : normalizeWeights(newWeights);
 
-  const validKeys = Object.values(AlgoKey);
+  const validKeys = Object.values(AlgoKey).filter((k) => !RETIRED_ALGO_WEIGHT_KEYS.has(k));
   const numAlgos = validKeys.length || 1;
   // Coefficient d'apprentissage bayésien dérivé pour préserver l'entropie
   const baseLR = 1.0 / (2.0 * numAlgos);
@@ -2038,6 +2049,7 @@ export const applyBayesianForensicFeedback = async (
   if (report.proposedAdjustments && report.proposedAdjustments.length > 0) {
     report.proposedAdjustments.forEach((adj) => {
       const key = adj.algo as AlgoKey;
+      if (RETIRED_ALGO_WEIGHT_KEYS.has(key)) return;
       if (key === AlgoKey.MACHINE_TRANSFER && !hasMachine) return;
       if (!validKeys.includes(key) || newWeights[key] === undefined) return;
       
@@ -2054,6 +2066,7 @@ export const applyBayesianForensicFeedback = async (
     report.counterfactuals.forEach((cf) => {
       if (cf.algo) {
         const key = cf.algo as AlgoKey;
+        if (RETIRED_ALGO_WEIGHT_KEYS.has(key)) return;
         if (key === AlgoKey.MACHINE_TRANSFER && !hasMachine) return;
         if (!validKeys.includes(key) || newWeights[key] === undefined) return;
         const change = (cf.rankImprovement || 1.0) / 100.0;
@@ -2066,6 +2079,9 @@ export const applyBayesianForensicFeedback = async (
   if (!hasMachine) {
     newWeights[AlgoKey.MACHINE_TRANSFER] = 0;
   }
+  RETIRED_ALGO_WEIGHT_KEYS.forEach((rk) => {
+    newWeights[rk] = 0;
+  });
   const finalNormalized = normalizeWeights(newWeights);
   const { applyOptimizedWeights } = await import('./optimizationController');
   const optRes = await applyOptimizedWeights({

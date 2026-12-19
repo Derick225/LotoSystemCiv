@@ -457,7 +457,12 @@ export const PredictionForensics: React.FC<PredictionForensicsProps> = ({
                 },
                 {
                   label: "Entropie Shannon",
-                  val: report.shannon_entropy?.toFixed(2) ?? "N/A",
+                  val:
+                    typeof report.shannon_entropy === "number" && Number.isFinite(report.shannon_entropy)
+                      ? report.shannon_entropy <= 1.0
+                        ? `${report.shannon_entropy.toFixed(2)} (norm.)`
+                        : `${report.shannon_entropy.toFixed(2)} bits`
+                      : "N/A",
                 },
                 {
                   label: "Topologie (Loss)",

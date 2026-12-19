@@ -19,14 +19,41 @@ import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { reconcileDnaLogsWithDrawResult } from '../services/prediction/dnaAuditLogService';
 import { parseDateSafely } from '../utils/dateUtils';
 import { logger } from '../utils/logger';
+import { normalizeDrawName } from '../config/networks';
 
-const normalizeDrawStr = (s?: string): string => {
-    return (s || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/^(loto|ghana)\s+/i, "");
+export const resolveReportTime = (report?: ForensicReport | null): number => {
+    if (!report) return 0;
+    if (report.timestamp !== undefined && report.timestamp !== null) {
+        const ts = typeof report.timestamp === 'number'
+            ? report.timestamp
+            : new Date(report.timestamp).getTime();
+        if (Number.isFinite(ts) && ts > 0) return ts;
+    }
+    if (report.date) {
+        const parsed = parseDateSafely(report.date).getTime();
+        if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+};
+
+export const isolateSortAndHealReports = (list: ForensicReport[], targetDrawName: string): ForensicReport[] => {
+    const normalizedTarget = normalizeDrawName(targetDrawName);
+    const filtered = (list || []).filter(
+        (r) => r && normalizeDrawName(r.drawName) === normalizedTarget
+    );
+    const sorted = [...filtered].sort((a, b) => resolveReportTime(b) - resolveReportTime(a));
+    // Safeguard against duplicate forensic report IDs in React render key
+    const uniqueSortedMap = new Map<string, ForensicReport>();
+    sorted.forEach((r) => {
+        if (r && r.id) {
+            uniqueSortedMap.set(r.id, r);
+        }
+    });
+    return Array.from(uniqueSortedMap.values()).map(healForensicReport);
 };
 
 export const useForensicData = (drawName: string) => {
     const history = useNexusStore((state) => state.history);
-    const storeDrawName = useNexusStore((state) => state.drawName);
     const { showToast } = useToast();
     const [reports, setReports] = useState<ForensicReport[]>([]);
     const [pendingPredictions, setPendingPredictions] = useState<PredictionHistoryItem[]>([]);
@@ -44,7 +71,7 @@ export const useForensicData = (drawName: string) => {
         try {
             // 1. Charger les rapports locaux
             let currentReports = await getLocalForensicReports();
-            currentReports = currentReports.filter((r) => normalizeDrawStr(r.drawName) === normalizeDrawStr(drawName));
+            currentReports = currentReports.filter((r) => normalizeDrawName(r.drawName) === normalizeDrawName(drawName));
 
             // Charger depuis Cloud si possible
             if (isSupabaseConfigured() && navigator.onLine) {
@@ -60,7 +87,12 @@ export const useForensicData = (drawName: string) => {
                         if (cloudReports && cloudReports.length > 0) {
                             for (const cr of cloudReports as any[]) {
                                 const existingIdx = currentReports.findIndex((r) => r.id === cr.id || r.predictionId === cr.prediction_id);
-                                const mappedReport: ForensicReport = { ...cr.report_data, id: cr.id, date: cr.draw_date };
+                                const mappedReport: ForensicReport = {
+                                    ...cr.report_data,
+                                    id: cr.id,
+                                    date: cr.draw_date,
+                                    drawName: cr.report_data?.drawName || cr.draw_name || drawName,
+                                };
                                 if (existingIdx >= 0) {
                                     currentReports[existingIdx] = { ...currentReports[existingIdx], ...mappedReport };
                                 } else {
@@ -152,16 +184,13 @@ export const useForensicData = (drawName: string) => {
             
             (platHistory || []).forEach(pred => {
                 if (!pred) return;
-                const actualResult = (history || []).find(h => {
+                const actualResult = (cleanHistory || []).find(h => {
                     if (!h) return false;
                     if (h.id === pred.id) return true;
-                    if (!h.date) return false;
-                    const dParts = h.date.split("/");
-                    if (dParts.length === 3) {
-                        const hTime = new Date(`${dParts[2]}-${dParts[1]}-${dParts[0]}`).getTime();
-                        return Math.abs(hTime - pred.timestamp) < 24 * 3600 * 1000 * 2;
-                    }
-                    return false;
+                    if (!h.date || !Number.isFinite(pred.timestamp)) return false;
+                    const hTime = parseDateSafely(h.date).getTime();
+                    if (!Number.isFinite(hTime)) return false;
+                    return Math.abs(hTime - pred.timestamp) < 24 * 3600 * 1000 * 2;
                 });
                 
                 if (actualResult) {
@@ -169,20 +198,7 @@ export const useForensicData = (drawName: string) => {
                 }
             });
 
-            const sortedReports = [...currentReports].sort((a, b) => {
-                const tA = a && a.timestamp ? new Date(a.timestamp).getTime() : 0;
-                const tB = b && b.timestamp ? new Date(b.timestamp).getTime() : 0;
-                return tB - tA;
-            });
-
-            // Safeguard against duplicate forensic report IDs in React render key
-            const uniqueSortedMap = new Map<string, ForensicReport>();
-            (sortedReports || []).forEach((r) => {
-                if (r && r.id) {
-                    uniqueSortedMap.set(r.id, r);
-                }
-            });
-            const uniqueSortedList = Array.from(uniqueSortedMap.values()).map(healForensicReport);
+            const uniqueSortedList = isolateSortAndHealReports(currentReports, drawName);
 
             setReports(uniqueSortedList);
             setPendingPredictions(pending);
@@ -193,7 +209,7 @@ export const useForensicData = (drawName: string) => {
         } finally {
             setLoading(false);
         }
-    }, [drawName, storeDrawName, history, showToast]);
+    }, [drawName, history, showToast]);
 
     useEffect(() => {
         loadData();
@@ -203,7 +219,7 @@ export const useForensicData = (drawName: string) => {
         if (typeof window === 'undefined' || !drawName) return;
         const handleRealtimeAutopsyUpdate = (event: Event) => {
             const detail = (event as CustomEvent)?.detail as { drawName?: string } | undefined;
-            if (!detail?.drawName || normalizeDrawStr(detail.drawName) === normalizeDrawStr(drawName)) {
+            if (!detail?.drawName || normalizeDrawName(detail.drawName) === normalizeDrawName(drawName)) {
                 setRefreshKey((prev) => prev + 1);
             }
         };
@@ -225,9 +241,10 @@ export const useForensicData = (drawName: string) => {
             return;
         }
         const synced = await syncForensicReports(reports);
-        setReports(synced);
-        return synced;
-    }, [reports, showToast]);
+        const isolatedSynced = isolateSortAndHealReports(synced, drawName);
+        setReports(isolatedSynced);
+        return isolatedSynced;
+    }, [reports, drawName, showToast]);
 
     const deleteReport = useCallback(async (id: string, predictionId?: string) => {
         // Optimistic UI update
@@ -242,7 +259,7 @@ export const useForensicData = (drawName: string) => {
             showToast("Erreur lors de la suppression du rapport", "error");
             refreshData();
         }
-    }, [refreshData, showToast]);
+    }, [drawName, refreshData, showToast]);
 
     const deleteReports = useCallback(async (items: { id: string; predictionId?: string }[]) => {
         if (!items || items.length === 0) return;
@@ -259,7 +276,7 @@ export const useForensicData = (drawName: string) => {
             showToast("Erreur lors de la suppression multiple", "error");
             refreshData();
         }
-    }, [refreshData, showToast]);
+    }, [drawName, refreshData, showToast]);
 
     return {
         reports,

@@ -2,6 +2,7 @@ import { DrawResult } from '../types';
 import { globalCache, CACHE_TTL } from './cache/CacheService';
 import { purifyHistoryForDraw } from '../utils/arrayUtils';
 import { gaussianCDF } from './prediction/deterministicCore';
+import { hashHistoryContent } from './prediction/microSgd';
 
 export interface NumberFrequencyStat {
   number: number;
@@ -54,18 +55,19 @@ export const advancedStatsService = {
    */
   async computeAdvancedStats(drawName: string, history: DrawResult[], forceRefresh = false): Promise<AdvancedStatsReport> {
     const activeDraw = drawName || "Reveil";
-    const cacheKey = globalCache.generateKey('advanced_stats', activeDraw, `${history.length}`);
+    // Filter history once to enforce TIRAGE ISOLATION and hash exact purified content
+    const filteredHistory = purifyHistoryForDraw(activeDraw, history);
+    const contentHash = hashHistoryContent(filteredHistory);
+    const cacheKey = globalCache.generateKey('advanced_stats', activeDraw, `${filteredHistory.length}_${contentHash}`);
 
     if (!forceRefresh) {
       const cached = await globalCache.get<AdvancedStatsReport>(cacheKey, activeDraw);
-      if (cached && cached.totalDraws === history.length) {
+      if (cached && cached.totalDraws === filteredHistory.length) {
         return cached;
       }
     }
 
     return globalCache.getOrCompute<AdvancedStatsReport>(cacheKey, async () => {
-      // Filter history to handle isolation and ensure order is chronological for transitions (oldest to newest)
-      const filteredHistory = purifyHistoryForDraw(activeDraw, history);
       const n = filteredHistory.length;
       if (n === 0) {
         return this.emptyReport(activeDraw);

@@ -270,7 +270,7 @@ export function runFinancialSimulationHpc(params: {
       if (bet > cap) bet = Math.floor(cap);
     } else if (params.strategyCode === 2) {
       const conf = (confs[i] || 50.0) / 100.0;
-      const mult = mults[i] || 1.0;
+      const mult = i < mults.length && Number.isFinite(mults[i]) ? mults[i] : 0;
       const b = Math.max(0.1, mult - 1.0);
       const p = conf;
       const q = 1.0 - p;
@@ -289,7 +289,8 @@ export function runFinancialSimulationHpc(params: {
     if (isWin) {
       wins++;
       consecutiveLosses = 0;
-      const mult = mults[i] || 2.0;
+      const rawMult = i < mults.length ? mults[i] : 0;
+      const mult = Number.isFinite(rawMult) ? rawMult : 0;
       profit = bet * (mult - 1.0);
       grossWins += profit;
     } else {
@@ -318,13 +319,13 @@ export function runFinancialSimulationHpc(params: {
       ? returns.reduce((acc, r) => acc + (r - meanReturn) ** 2, 0) / (returns.length - 1)
       : 0;
   const stdReturn = Math.sqrt(varReturn);
-  const sharpe = stdReturn > 0 ? (meanReturn / stdReturn) * Math.sqrt(252) : 0;
+  const sharpe = stdReturn > 0 ? meanReturn / stdReturn : 0;
   const downsideReturns = returns.filter((r) => r < 0);
   const downsideVar =
     downsideReturns.length > 0
       ? downsideReturns.reduce((acc, r) => acc + r ** 2, 0) / downsideReturns.length
       : 0;
-  const sortino = Math.sqrt(downsideVar) > 0 ? (meanReturn / Math.sqrt(downsideVar)) * Math.sqrt(252) : 0;
+  const sortino = Math.sqrt(downsideVar) > 0 ? meanReturn / Math.sqrt(downsideVar) : 0;
   const profitFactor = grossLosses > 0 ? grossWins / grossLosses : grossWins > 0 ? 10.0 : 0.0;
   const recoveryFactor = maxDd > 0 ? netProfit / (params.initialBankroll * maxDd) : 0.0;
 

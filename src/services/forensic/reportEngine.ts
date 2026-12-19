@@ -12,6 +12,7 @@ import {
   DEFAULT_ALGO_WEIGHTS,
   EmpiricalCalibration,
   FALLBACK_CALIBRATION,
+  RETIRED_ALGO_WEIGHT_KEYS,
 } from "../../shared/prediction.types";
 import { analyzeForManipulation } from "./integrityEngine";
 import { DOMAIN_SIZE } from "./detectors";
@@ -99,13 +100,17 @@ export const generateForensicReport = (
     calibration.lambdaConsecutives || 0.5,
   );
 
-  const parityProbExact =
-    (factorial(n) / (factorial(odds) * factorial(n - odds))) * Math.pow(0.5, n);
-  const parityExtremeProb =
-    parityProbExact + (odds === 0 || odds === 5 ? 0 : parityProbExact);
+  const minTail = Math.min(odds, n - odds);
+  const twoPowN = Math.pow(0.5, n);
+  let tailProb = 0;
+  for (let k = 0; k <= minTail; k++) {
+    tailProb += (factorial(n) / (factorial(k) * factorial(n - k))) * twoPowN;
+  }
+  const parityExtremeProb = Math.min(1.0, 2.0 * tailProb);
 
   // --- KL / CROSS-ENTROPY FORENSIC DECOMPOSITION ---
   const pPred = new Float64Array(DOMAIN_SIZE + 1);
+  const rawLogits = new Float64Array(DOMAIN_SIZE + 1);
   let sumExp = 0;
 
   const shannonResult = calculateShannonEntropy(history.slice(0, 50));
@@ -115,16 +120,24 @@ export const generateForensicReport = (
       : 0.95;
   const temp = Math.max(0.1, historyEntropy * 1.5);
 
+  let maxScore = -Infinity;
   for (let i = 1; i <= DOMAIN_SIZE; i++) {
     let score = 0;
     if (predictionMatrix && predictionMatrix[i]) {
       const bd = predictionMatrix[i];
       Object.keys(resolvedAlgoWeights).forEach((kKey) => {
         const k = kKey as AlgoKey;
+        if (RETIRED_ALGO_WEIGHT_KEYS.has(k)) return;
         score += (resolvedAlgoWeights[k] || 0) * (bd[k] || 0);
       });
     }
-    pPred[i] = Math.exp(score / temp);
+    rawLogits[i] = score;
+    if (score > maxScore) maxScore = score;
+  }
+  if (!Number.isFinite(maxScore)) maxScore = 0;
+
+  for (let i = 1; i <= DOMAIN_SIZE; i++) {
+    pPred[i] = Math.exp((rawLogits[i] - maxScore) / temp);
     sumExp += pPred[i];
   }
   for (let i = 1; i <= DOMAIN_SIZE; i++) {
@@ -244,9 +257,10 @@ export const generateForensicReport = (
   }
 
   // F. OTHER GENERAL ALGO DIRECT GRADIENTS
-  Object.keys(algoWeights).forEach((kKey) => {
+  Object.keys(resolvedAlgoWeights).forEach((kKey) => {
     const k = kKey as AlgoKey;
     if (
+      !RETIRED_ALGO_WEIGHT_KEYS.has(k) &&
       k !== AlgoKey.SPECTRAL &&
       k !== AlgoKey.GAPS &&
       k !== AlgoKey.FREQUENCY &&
@@ -291,7 +305,13 @@ export const generateForensicReport = (
     (acc, val, idx) => acc + val * Math.pow(DOMAIN_SIZE, idx),
     0,
   );
-  const id = `rep_${comboHash}_${history.length}`;
+  const idSignature = `${history[0]?.drawName || "Loto"}|${history[0]?.date || ""}|${(history[0]?.gagnants || []).join(",")}|${history[history.length - 1]?.date || ""}|${history.length}`;
+  let histHash = 0x811c9dc5;
+  for (let i = 0; i < idSignature.length; i++) {
+    histHash ^= idSignature.charCodeAt(i);
+    histHash = Math.imul(histHash, 0x01000193);
+  }
+  const id = `rep_${comboHash}_${history.length}_${(histHash >>> 0).toString(36)}`;
 
   // Run full forensic analysis of the actual draw (to compute drawAnomalyScore)
   const drawForensic = analyzeForManipulation(combo, history);
@@ -303,9 +323,10 @@ export const generateForensicReport = (
     let score = 0;
     if (predictionMatrix && predictionMatrix[i]) {
       const bd = predictionMatrix[i];
-      Object.keys(algoWeights).forEach((kKey) => {
+      Object.keys(resolvedAlgoWeights).forEach((kKey) => {
         const k = kKey as AlgoKey;
-        score += (algoWeights[k] || 0) * (bd[k] || 0);
+        if (RETIRED_ALGO_WEIGHT_KEYS.has(k)) return;
+        score += (resolvedAlgoWeights[k] || 0) * (bd[k] || 0);
       });
     }
     predictedScores.push({ num: i, score });
@@ -577,16 +598,32 @@ export const calibrateAlgorithmicDNA = (
   learningRate?: number,
 ): Record<AlgoKey, number> => {
   const adjusted = { ...currentWeights };
+  const keysAll = Object.keys(adjusted) as AlgoKey[];
+  const disabledKeys = new Set<AlgoKey>(
+    keysAll.filter(
+      (k) =>
+        RETIRED_ALGO_WEIGHT_KEYS.has(k) ||
+        !Number.isFinite(currentWeights[k]) ||
+        currentWeights[k] === 0,
+    ),
+  );
+  disabledKeys.forEach((k) => {
+    adjusted[k] = 0;
+  });
+
   const historySize = 50;
 
+  const rawEntropy = forensicReport.shannon_entropy;
+  const normalizedEntropy =
+    typeof rawEntropy === "number" && Number.isFinite(rawEntropy) && rawEntropy > 0
+      ? rawEntropy > 1.0
+        ? Math.min(1.0, rawEntropy / Math.log2(90))
+        : Math.min(1.0, rawEntropy)
+      : 0.5;
   const lr =
     learningRate !== undefined
       ? learningRate
-      : (0.1 / Math.sqrt(historySize)) *
-        (1.0 -
-          (forensicReport.shannon_entropy
-            ? (forensicReport.shannon_entropy / Math.log2(90)) * 0.5
-            : 0.25));
+      : (0.1 / Math.sqrt(historySize)) * (1.0 - normalizedEntropy * 0.5);
 
   if (
     forensicReport.proposedAdjustments &&
@@ -594,15 +631,19 @@ export const calibrateAlgorithmicDNA = (
   ) {
     forensicReport.proposedAdjustments.forEach((adj) => {
       const key = adj.algo as AlgoKey;
-      if (adjusted[key] !== undefined) {
+      if (disabledKeys.has(key) || RETIRED_ALGO_WEIGHT_KEYS.has(key)) return;
+      if (adjusted[key] !== undefined && Number.isFinite(adj.proposedWeightChange)) {
         adjusted[key] = adjusted[key] + lr * adj.proposedWeightChange;
       }
     });
   }
 
   if (forensicReport.isBlackSwan) {
-    const keysAll = Object.keys(adjusted) as AlgoKey[];
     keysAll.forEach((k) => {
+      if (disabledKeys.has(k)) {
+        adjusted[k] = 0;
+        return;
+      }
       if (
         k === AlgoKey.GAPS ||
         k === AlgoKey.SPECTRAL ||
@@ -618,13 +659,17 @@ export const calibrateAlgorithmicDNA = (
   }
 
   let total = 0;
-  Object.keys(adjusted).forEach((k) => {
-    adjusted[k as AlgoKey] = Math.max(0.01, adjusted[k as AlgoKey]);
-    total += adjusted[k as AlgoKey];
+  keysAll.forEach((k) => {
+    if (disabledKeys.has(k)) {
+      adjusted[k] = 0;
+      return;
+    }
+    adjusted[k] = Math.max(0.01, adjusted[k]);
+    total += adjusted[k];
   });
   if (total > 0) {
-    Object.keys(adjusted).forEach((k) => {
-      adjusted[k as AlgoKey] = adjusted[k as AlgoKey] / total;
+    keysAll.forEach((k) => {
+      adjusted[k] = disabledKeys.has(k) ? 0 : adjusted[k] / total;
     });
   }
 

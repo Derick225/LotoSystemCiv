@@ -36,7 +36,7 @@ import { ForensicReport } from "../../types";
 import { useForensicData } from "../../hooks/useForensicData";
 import { useToast } from "../ui/Toast";
 import { audioEngine } from "../../utils/audioEngine";
-import { formatDateSafely } from "../../utils/dateUtils";
+import { formatDateSafely, parseDateSafely } from "../../utils/dateUtils";
 import { runUnifiedDnaGeneSequencer } from "../../services/prediction/dnaGeneSequenceService";
 import { generateMasterPrediction } from "../../services/prediction/predictionFacade";
 import { purifyHistoryForDraw } from "../../utils/arrayUtils";
@@ -345,11 +345,18 @@ export const ForensicHub: React.FC<{
     const sortedHits = [...allHits].sort((a, b) => a - b);
     const medianHits = computeMedian(sortedHits);
     const stdDevHits = computeStdDev(allHits, avgHits);
-    const chronoReports = [...reports].sort((a, b) => {
-      const tA = a.timestamp ? new Date(a.timestamp).getTime() : 0;
-      const tB = b.timestamp ? new Date(b.timestamp).getTime() : 0;
-      return tA - tB;
-    });
+    const resolveReportTime = (r: ForensicReport): number => {
+      if (r.timestamp) {
+        const ts = new Date(r.timestamp).getTime();
+        if (Number.isFinite(ts)) return ts;
+      }
+      if (r.date) {
+        const parsed = parseDateSafely(r.date).getTime();
+        if (Number.isFinite(parsed)) return parsed;
+      }
+      return 0;
+    };
+    const chronoReports = [...reports].sort((a, b) => resolveReportTime(a) - resolveReportTime(b));
     const trend = computeHitsTrend(chronoReports, getReportHits);
 
     return {
@@ -394,12 +401,23 @@ export const ForensicHub: React.FC<{
           ? rep.matches.filter((m) => m.errorType === "Voisin").map((m) => m.predicted)
           : [];
 
+        const rawTs = rep.timestamp ? new Date(rep.timestamp).getTime() : NaN;
+        const deterministicTs = Number.isFinite(rawTs)
+          ? rawTs
+          : rep.date
+            ? parseDateSafely(rep.date).getTime()
+            : 0;
+        const stabilityConfidence =
+          typeof rep.postMortemStabilityScore === "number" && Number.isFinite(rep.postMortemStabilityScore)
+            ? rep.postMortemStabilityScore
+            : typeof rep.suspicionScore === "number" && Number.isFinite(rep.suspicionScore)
+              ? Math.max(0, Math.min(100, 100 - rep.suspicionScore))
+              : undefined;
+
         return {
-          timestamp: rep.timestamp ? new Date(rep.timestamp).getTime() : Date.now(),
+          timestamp: Number.isFinite(deterministicTs) ? deterministicTs : 0,
           suggestedNumbers: suggested,
-          confidence:
-            rep.forensicScore ??
-            (rep.suspicionScore !== undefined ? 100 - rep.suspicionScore : undefined),
+          confidence: stabilityConfidence,
           result:
             actualGagnants.length > 0
               ? {

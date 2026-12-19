@@ -4,11 +4,11 @@ import { ExtractedFeatures } from "./featureExtractor";
 import { EnhancedMetrics } from "./metrics.types";
 import { calculateScores, ScoredNumber } from "./scoringEngine";
 import { normalizeWeights, getCalibratedHyperparameters } from "./weightsManager";
-import { calculateShannonEntropy, calculateTemporalDriftLearningRate } from "../mathService";
+import { calculateShannonEntropy, calculateTemporalDriftLearningRate, calculateThermodynamicRegime } from "../mathService";
 import { calculateGeneticDiversityIndex } from "./diversityService";
 import { evaluateAdversarialSurvival } from "./adversarialProxy";
 import { calculateCyclicPhaseProfileMatrix } from "./dynamicProfileMatrix";
-import { TUNING } from "./microSgd";
+import { TUNING, hashHistoryContent } from "./microSgd";
 import {
   HONEST_NOTE,
   buildTicketCoherenceScorer,
@@ -186,6 +186,25 @@ export const evaluatePredictionStability = (
     Math.pow(S_sharpness, STABILITY_POLYHARMONIC_WEIGHTS.SHARPNESS);
 
   return Math.round(Math.max(1, Math.min(99, combinedStability * 100)));
+};
+
+/**
+ * Mesure continue de l'excursion de régime thermodynamique ∈ [0, 1) à partir de
+ * l'exposant de Hurst, de l'entropie de Shannon normalisée et de la volatilité.
+ * Zéro nombre magique, 100% déterministe et différentiable.
+ */
+export const computeContinuousRegimeExcursion = (
+  boundedHistory: DrawResult[],
+  thermoInput?: { hurst: number; entropy: number; volatility: number }
+): { hurst: number; entropy: number; volatility: number; excursion: number } => {
+  const thermo = thermoInput || calculateThermodynamicRegime(boundedHistory);
+  const hurst = Number.isFinite(thermo.hurst) ? Math.max(0.05, Math.min(0.95, thermo.hurst)) : 0.5;
+  const entropy = Number.isFinite(thermo.entropy) ? Math.max(0.0, Math.min(1.0, thermo.entropy)) : 0.5;
+  const volatility = Number.isFinite(thermo.volatility) ? Math.max(0.0, thermo.volatility) : 0.0;
+  const excursion = Math.tanh(
+    Math.hypot(2.0 * (hurst - 0.5), entropy, Math.min(1.0, volatility / 100.0))
+  );
+  return { hurst, entropy, volatility, excursion };
 };
 
 export const createStabilityPerturbedWeights = (weights: AlgoWeights): AlgoWeights => {
@@ -1080,7 +1099,7 @@ export const refinalizePredictionSelection = async (params: {
     useCloudEngine: Boolean(resolvedCloud),
     predictionStrategy: resolvedStrategy,
     pipelineMode: basePrediction?.pipeline || 'full',
-    contentHash: `refinalize_${drawName}_${boundedHistory.length}`,
+    contentHash: `refinalize_${drawName}_${boundedHistory.length}_${hashHistoryContent(boundedHistory)}`,
   };
 
   const baseScores = calculateScores(
@@ -1132,7 +1151,17 @@ export const refinalizePredictionSelection = async (params: {
         0.90,
         drawName
       );
-  const denoisedScores = await applyPCADenoising(rescored, effectiveWeights, enrichedMetrics, 0.90);
+  const regimePreservationFactor =
+    resolvedStrategy === 'hybrid_inference'
+      ? computeContinuousRegimeExcursion(boundedHistory).excursion / Math.SQRT2
+      : 0.0;
+  const denoisedScores = await applyPCADenoising(
+    rescored,
+    effectiveWeights,
+    enrichedMetrics,
+    0.90,
+    regimePreservationFactor
+  );
   const preSelectionCalibration = await calibrateAndShrinkBeforeSelection(
     syntheticContext,
     denoisedScores,

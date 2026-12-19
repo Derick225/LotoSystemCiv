@@ -20,6 +20,7 @@ import {
 } from "./backtest/service";
 import { globalCache, CACHE_TTL } from "./cache/CacheService";
 import { purifyHistoryForDraw } from "../utils/arrayUtils";
+import { hashHistoryContent } from "./prediction/microSgd";
 
 // Import modules refactorisés
 import {
@@ -640,11 +641,12 @@ export const evolveNeuralDNA = async (
     ? `td=${cfg.temporalDepth ?? 100}_fo=${cfg.isForensicOptimized ? 1 : 0}_hw=${cfg.useSpatioTemporalHawkes ? 1 : 0}_adv=${cfg.adversarialMode ? 1 : 0}_out=${cfg.forcedOutsiderCount ?? "auto"}`
     : "default";
 
-  // Clé de cache robuste intégrant le tirage, sa taille, les options, le hash des poids initiaux et le contexte moteur
+  const historyHash = hashHistoryContent(fullHistory);
+  // Clé de cache robuste intégrant le tirage, son empreinte de contenu complète, les options, le hash des poids initiaux et le contexte moteur
   const cacheKey = globalCache.generateKey(
     "neural_dna",
     drawName,
-    `${options.generations}_${options.sampleSize}_${optType}_${fullHistory.length}_${fullHistory[0]?.id || ""}_${weightsHash}_${cfgSig}`
+    `${options.generations}_${options.sampleSize}_${optType}_${fullHistory.length}_${fullHistory[0]?.id || ""}_${historyHash}_${weightsHash}_${cfgSig}`
   );
 
   if (!options.bypassCache) {
@@ -738,10 +740,11 @@ export const runLoopSimulation = async (
 
   // Gestion du cache de boucle
   const weightsHash = hashWeights(originalWeights);
+  const historyHash = hashHistoryContent(purifiedHistory);
   const cacheKey = globalCache.generateKey(
     "loop_simulation",
     drawName,
-    `${loopSize}_${purifiedHistory.length}_${purifiedHistory[0]?.id || ""}_${weightsHash}`
+    `${loopSize}_${purifiedHistory.length}_${purifiedHistory[0]?.id || ""}_${historyHash}_${weightsHash}`
   );
 
   const cachedResult = await globalCache.get<LoopSimulationSummary>(cacheKey, drawName);

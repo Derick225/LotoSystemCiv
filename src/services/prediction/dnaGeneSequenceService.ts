@@ -595,11 +595,12 @@ export function synthesizeDnaGeneSequenceAndWeights(
     return timestamp !== null && timestamp <= causalCutoff;
   };
 
+  const canonicalDrawName = normalizeDrawName(drawName);
   const usableForensics = !hasValidCausalCutoff
     ? []
     : [...forensicReports]
         .filter((r) => {
-          if (!r || r.drawName?.trim().toLowerCase() !== drawName.trim().toLowerCase()) {
+          if (!r || normalizeDrawName(r.drawName) !== canonicalDrawName) {
             return false;
           }
           if (pureHistory.length > 0) {
@@ -676,7 +677,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
     if (Array.isArray(rep.proposedAdjustments)) {
       rep.proposedAdjustments.forEach((adj) => {
         const k = adj.algo as AlgoKey;
-        if (keyToIdx.has(k) && Number.isFinite(adj.proposedWeightChange)) {
+        if (keyToIdx.has(k) && !forcedZeroKeys.has(k) && Number.isFinite(adj.proposedWeightChange)) {
           forensicAcc[k] += Math.tanh(adj.proposedWeightChange * activeCount) * wRep;
           forensicW[k] += wRep;
         }
@@ -686,9 +687,10 @@ export function synthesizeDnaGeneSequenceAndWeights(
     if (Array.isArray(rep.algorithmicDrift)) {
       rep.algorithmicDrift.forEach((drift) => {
         const k = drift.algo as AlgoKey;
-        if (keyToIdx.has(k) && Number.isFinite(drift.driftScore)) {
+        if (keyToIdx.has(k) && !forcedZeroKeys.has(k) && Number.isFinite(drift.driftScore) && drift.driftScore > 0) {
           const dir = drift.direction === 'underestimating' ? 1.0 : -1.0;
-          forensicAcc[k] += dir * Math.tanh(drift.driftScore) * wRep;
+          // Normalisation de l'échelle [0..100] d'autopsyEngine avant tanh pour éviter la saturation à ±1
+          forensicAcc[k] += dir * Math.tanh(drift.driftScore / 100.0) * wRep;
           forensicW[k] += wRep;
         }
       });
@@ -698,6 +700,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
       rep.counterfactuals.forEach((cf) => {
         if (cf.action === 'OPTIMAL_DNA' && cf.optimalWeightsDistribution) {
           validKeys.forEach((k) => {
+            if (forcedZeroKeys.has(k)) return;
             const optW = cf.optimalWeightsDistribution?.[k];
             const curW = initialWeights[k] || 1 / activeCount;
             if (typeof optW === 'number' && Number.isFinite(optW)) {
@@ -706,11 +709,14 @@ export function synthesizeDnaGeneSequenceAndWeights(
               forensicW[k] += wRep;
             }
           });
-        } else if (cf.action === 'SYNERGY' && cf.algo) {
+        } else if (
+          (cf.action === 'SYNERGY' || (typeof cf.action === 'string' && cf.action.startsWith('SYNERGY ('))) &&
+          cf.algo
+        ) {
           const parts = cf.algo
             .split('+')
             .map((s) => s.trim() as AlgoKey)
-            .filter((s) => keyToIdx.has(s));
+            .filter((s) => keyToIdx.has(s) && !forcedZeroKeys.has(s));
           const gain = Math.tanh((cf.rankImprovement || 0) / Math.max(1, R));
           parts.forEach((k) => {
             forensicAcc[k] += gain * wRep;
@@ -728,7 +734,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
               epistasisSamples[ib][ia] += wRep;
             }
           }
-        } else if (cf.algo && keyToIdx.has(cf.algo as AlgoKey)) {
+        } else if (cf.algo && keyToIdx.has(cf.algo as AlgoKey) && !forcedZeroKeys.has(cf.algo as AlgoKey)) {
           const k = cf.algo as AlgoKey;
           const sign = cf.action === 'BOOST' || cf.action === 'ISOLATE' ? 1.0 : -1.0;
           const mag = Math.tanh(Math.abs(cf.rankImprovement || 0) / Math.max(1, R + 1));
@@ -818,7 +824,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
     ...(batchAutopsy?.reports || []),
   ].filter(
     (r) =>
-      r?.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
+      normalizeDrawName(r?.drawName) === canonicalDrawName &&
       isAtOrBeforeCausalCutoff(r.targetDrawDate)
   ).sort((a, b) => {
     const timestampA = parseStrictTimestampMs(a.targetDrawDate) ?? 0;
@@ -880,8 +886,8 @@ export function synthesizeDnaGeneSequenceAndWeights(
   // 4.c Audit Génomique (GenomicAuditReport)
   let genomicEvaluatedCount = 0;
   const usableGenomicAudit =
-    genomicAudit?.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
-    isAtOrBeforeCausalCutoff(genomicAudit.dataCutoff)
+    normalizeDrawName(genomicAudit?.drawName) === canonicalDrawName &&
+    isAtOrBeforeCausalCutoff(genomicAudit?.dataCutoff)
       ? genomicAudit
       : null;
   if (usableGenomicAudit && Array.isArray(usableGenomicAudit.allGenes)) {
@@ -922,8 +928,8 @@ export function synthesizeDnaGeneSequenceAndWeights(
 
   // 4.d Dérive ADN (DnaPerformanceDriftReport)
   const usableDnaDriftReport =
-    dnaDriftReport?.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
-    isAtOrBeforeCausalCutoff(dnaDriftReport.lastDrawDate)
+    normalizeDrawName(dnaDriftReport?.drawName) === canonicalDrawName &&
+    isAtOrBeforeCausalCutoff(dnaDriftReport?.lastDrawDate)
       ? dnaDriftReport
       : null;
   if (usableDnaDriftReport && Array.isArray(usableDnaDriftReport.algorithmDriftBreakdown)) {
@@ -940,7 +946,7 @@ export function synthesizeDnaGeneSequenceAndWeights(
   const cleanLineage = dnaLineage
     .filter(
       (rec) =>
-        rec.drawName?.trim().toLowerCase() === drawName.trim().toLowerCase() &&
+        normalizeDrawName(rec.drawName) === canonicalDrawName &&
         isAtOrBeforeCausalCutoff(rec.dataCutoff ?? rec.timestamp)
     )
     .sort((a, b) =>

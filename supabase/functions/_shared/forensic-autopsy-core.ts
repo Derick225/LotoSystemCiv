@@ -658,7 +658,7 @@ export async function runForensicAutopsyCore(
   const hasExplicitEntropy = typeof rawEntropy === 'number' && Number.isFinite(rawEntropy);
   if (!hasExplicitEntropy) telemetryGaps.push('shannon_entropy_missing');
   const currentEntropy = hasExplicitEntropy
-    ? Math.max(0, Math.min(1, rawEntropy))
+    ? Math.max(0, Math.min(1, rawEntropy > 1.0 ? rawEntropy / Math.log2(DOMAIN_SIZE) : rawEntropy))
     : computePriorEmpiricalEntropyNormalized(normalizedPriorDraws);
 
   const rawHurst = snapData.metrics_snapshot?.hurst_exponent;

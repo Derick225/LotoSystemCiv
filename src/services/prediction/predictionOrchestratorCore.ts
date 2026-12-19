@@ -1,6 +1,6 @@
 import { packHistory } from '../workers/zeroCopy';
 import { DrawResult, Prediction, AlgoWeights, SymbioticContext, ForensicReport, MarginalRuptureVector, ConformalRuptureMeta } from "../../types";
-import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, classifyAlgoChannelType, ScoreBreakdown } from "../../shared/prediction.types";
+import { AlgoKey, DEFAULT_ALGO_WEIGHTS, PredictionStrategy, RETIRED_ALGO_WEIGHT_KEYS, classifyAlgoChannelType, ScoreBreakdown } from "../../shared/prediction.types";
 import { getAlgoWeights, normalizeWeights, computeChronologicalAlgoReinforcement } from "./weightsManager";
 import { extractFeatures, ExtractedFeatures } from "./featureExtractor";
 import { calculateScores, applyPCADenoising, ScoredNumber } from "./scoringEngine";
@@ -33,11 +33,13 @@ import {
 import { getStoreStateSafely, handleScenarioADegradedPrediction, tryCloudPrediction } from "./predictionScenarios";
 import {
   calibrateAndShrinkBeforeSelection,
+  computeContinuousRegimeExcursion,
   finalizePredictionPayload,
   precalibrateWeightsWithOofStacking,
   blendRankingScoresWithCalibratedProbability,
   type PreSelectionCalibrationResult,
 } from "./predictionFinalize";
+export { computeContinuousRegimeExcursion };
 import { SHRINKAGE_CALIBRATION } from "./calibrationConstants";
 import { calculatePoissonScores, calculateBayesianScore, calculateTemporalScores, calculateDigitalRootAnalysis, calculateResistanceScores, calculateGapVelocityScores, calculateLeaderSuccession, calculateAiIntuition, calculateFractalResonance, calculateSpatialHotSpots, calculateCoOccurrenceScores, calculateAnomalyScores, calculateHawkesExcitation, calculateTopologicalLyapunov } from '../advancedMathService';
 import { calculateSpatioTemporalHawkes } from '../../utils/engine/hawkesEngine';
@@ -77,25 +79,6 @@ export interface PredictionRuntimeContext {
   epigenomeGuidance?: LiveEpigenomeGuidance | null;
   contentHash: string;
 }
-
-/**
- * Mesure continue de l'excursion de régime thermodynamique ∈ [0, 1) à partir de
- * l'exposant de Hurst, de l'entropie de Shannon normalisée et de la volatilité.
- * Zéro nombre magique, 100% déterministe et différentiable.
- */
-export const computeContinuousRegimeExcursion = (
-  boundedHistory: DrawResult[],
-  thermoInput?: { hurst: number; entropy: number; volatility: number }
-): { hurst: number; entropy: number; volatility: number; excursion: number } => {
-  const thermo = thermoInput || calculateThermodynamicRegime(boundedHistory);
-  const hurst = Number.isFinite(thermo.hurst) ? Math.max(0.05, Math.min(0.95, thermo.hurst)) : 0.5;
-  const entropy = Number.isFinite(thermo.entropy) ? Math.max(0.0, Math.min(1.0, thermo.entropy)) : 0.5;
-  const volatility = Number.isFinite(thermo.volatility) ? Math.max(0.0, thermo.volatility) : 0.0;
-  const excursion = Math.tanh(
-    Math.hypot(2.0 * (hurst - 0.5), entropy, Math.min(1.0, volatility / 100.0))
-  );
-  return { hurst, entropy, volatility, excursion };
-};
 
 /**
  * Construit le contexte d'exécution d'une prédiction
@@ -334,14 +317,36 @@ export const resolvePredictionWeights = async (context: PredictionRuntimeContext
     );
   }
 
-  // 3bis. Stratégie Inférence Hybride : couplage continu aux poids de régime fractal/spectral HPC
+  // 3bis. Règle d'or vérifiée AVANT l'allocation de régime hybride :
+  // exclure les clés retirées et MACHINE_TRANSFER (si tirage sans machine) pour éviter
+  // toute résurrection via floorW ou distorsion de l'horizon effectif k * ln(90).
+  const hasMachine = drawHasMachineNumbers(context.drawName, boundedHistory);
+
+  // 3ter. Stratégie Inférence Hybride : couplage continu aux poids de régime fractal/spectral HPC
   if (context.predictionStrategy === 'hybrid_inference' && boundedHistory.length >= 5) {
     const regimeStats = computeContinuousRegimeExcursion(boundedHistory);
-    const weightKeys = Object.keys(initialWeights) as AlgoKey[];
-    const baseArr = new Float64Array(
-      weightKeys.map((k) => Number((initialWeights as Record<string, number>)[k]) || 0)
+    const retiredSet = new Set<string>(RETIRED_ALGO_WEIGHT_KEYS);
+    const rawChronFiltered = { ...weights } as Record<string, number>;
+    for (const rk of RETIRED_ALGO_WEIGHT_KEYS) rawChronFiltered[rk] = 0.0;
+    if (!hasMachine) rawChronFiltered[AlgoKey.MACHINE_TRANSFER] = 0.0;
+    const normalizedChron = normalizeWeights(rawChronFiltered as AlgoWeights);
+
+    const activeWeightKeys = (Object.keys(initialWeights) as AlgoKey[]).filter(
+      (k) => !retiredSet.has(k) && (hasMachine || k !== AlgoKey.MACHINE_TRANSFER)
     );
-    const channelTypes = new Int32Array(weightKeys.map((k) => classifyAlgoChannelType(k)));
+    const rawBaseSum = activeWeightKeys.reduce(
+      (acc, k) => acc + Math.max(0, Number((initialWeights as Record<string, number>)[k]) || 0),
+      0
+    );
+    const baseArr = new Float64Array(
+      activeWeightKeys.map((k) => {
+        if (rawBaseSum > 0) {
+          return Math.max(0, Number((initialWeights as Record<string, number>)[k]) || 0) / rawBaseSum;
+        }
+        return Math.max(0, Number((normalizedChron as Record<string, number>)[k]) || 0);
+      })
+    );
+    const channelTypes = new Int32Array(activeWeightKeys.map((k) => classifyAlgoChannelType(k)));
     const hpcRes = computeHybridRegimeWeightsHpc({
       baseWeights: baseArr,
       channelTypes,
@@ -351,20 +356,20 @@ export const resolvePredictionWeights = async (context: PredictionRuntimeContext
       historyDepth: boundedHistory.length,
     });
 
-    const normalizedChron = normalizeWeights(weights);
     const blended = { ...normalizedChron } as AlgoWeights;
     const alpha = regimeStats.excursion;
-    weightKeys.forEach((k, idx) => {
+    activeWeightKeys.forEach((k, idx) => {
       const chronW = Number((normalizedChron as Record<string, number>)[k]) || 0;
       const hybridW = Number(hpcRes.optimizedWeights[idx]);
       const safeHybridW = Number.isFinite(hybridW) ? hybridW : chronW;
       (blended as Record<string, number>)[k] = (1.0 - alpha) * chronW + alpha * safeHybridW;
     });
+    for (const rk of RETIRED_ALGO_WEIGHT_KEYS) (blended as Record<string, number>)[rk] = 0.0;
+    if (!hasMachine) (blended as Record<string, number>)[AlgoKey.MACHINE_TRANSFER] = 0.0;
     weights = blended;
   }
 
   // 4. Règle d'or : Les noms de tirage qui n'ont pas de numéro machines ne doivent pas avoir l'algorithme "Transfert Machine"
-  const hasMachine = drawHasMachineNumbers(context.drawName, boundedHistory);
   if (!hasMachine) {
     weights = { ...weights, [AlgoKey.MACHINE_TRANSFER]: 0.0 };
   }

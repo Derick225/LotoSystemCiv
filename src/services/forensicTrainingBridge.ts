@@ -78,8 +78,9 @@ export const generateLearningSession = async (
     const oldWeight = currentWeights[algoKey] ?? 0.1;
     let proposedDelta = proposedMap.get(algo) ?? 0.0;
 
-    // Continuous adjustments for Black Swan or chaotic regimes using continuous intensity (Math.tanh)
-    const blackSwanIntensity = forensicReport.isBlackSwan ? 1.0 : Math.tanh((forensicReport.suspicionScore || 0) / 100.0);
+    // Réallocation vers les familles résilientes uniquement lors d'un véritable Black Swan ;
+    // hors Black Swan, aucune dérive asymétrique n'est injectée sur des tirages normaux.
+    const blackSwanIntensity = forensicReport.isBlackSwan ? 1.0 : 0.0;
     const isResilientAlgo = [
       AlgoKey.GAPS,
       AlgoKey.SPECTRAL,
@@ -87,9 +88,11 @@ export const generateLearningSession = async (
       AlgoKey.SPATIAL,
       AlgoKey.BAYES
     ].includes(algoKey);
-    
-    const blackSwanBoost = 0.3 * (isResilientAlgo ? 1.0 : -0.6) * blackSwanIntensity;
-    proposedDelta = proposedDelta * (1.0 - 0.5 * blackSwanIntensity) + blackSwanBoost;
+
+    if (blackSwanIntensity > 0) {
+      const blackSwanBoost = 0.3 * (isResilientAlgo ? 1.0 : -0.6) * blackSwanIntensity;
+      proposedDelta = proposedDelta * (1.0 - 0.5 * blackSwanIntensity) + blackSwanBoost;
+    }
 
     const delta = proposedDelta * learningRate;
     const rawNewWeight = oldWeight + delta;
@@ -114,10 +117,13 @@ export const generateLearningSession = async (
     missedNumber = forensicReport.combo[idx];
   }
 
+  const parsedReportTs = forensicReport.timestamp ? new Date(forensicReport.timestamp).getTime() : NaN;
+  const deterministicTimestamp = Number.isFinite(parsedReportTs) ? parsedReportTs : 0;
+
   return {
     id: `session_${forensicReport.id || 'unknown'}_${history.length}`,
     drawName,
-    timestamp: Date.now(),
+    timestamp: deterministicTimestamp,
     adjustments,
     missedNumber,
   };
@@ -155,9 +161,9 @@ export const applyForensicAdjustments = async (
       updatedWeights[algo] = 0;
       return;
     }
-    if (updatedWeights[algo] !== undefined) {
+    if (updatedWeights[algo] !== undefined && Number.isFinite(adj.newWeight)) {
       const oldVal = updatedWeights[algo];
-      const newVal = adj.newWeight;
+      const newVal = Math.max(0, adj.newWeight);
       // Mélange sigmoïdal continu
       updatedWeights[algo] = oldVal * (1.0 - alpha) + newVal * alpha;
     }
@@ -271,6 +277,7 @@ export const getTrainingRecommendations = (
 
     if (report.proposedAdjustments) {
       report.proposedAdjustments.forEach((adj) => {
+        if (RETIRED_ALGO_WEIGHT_KEYS.has(adj.algo as AlgoKey)) return;
         if (!aggregates[adj.algo]) {
           aggregates[adj.algo] = { sumChange: 0, count: 0, reasons: [] };
         }

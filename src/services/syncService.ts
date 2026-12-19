@@ -369,6 +369,7 @@ export const syncForensicReports = async (localReports: ForensicReport[], force:
             mergedMap.set(meta.id, {
                 ...reportData,
                 id: meta.id,
+                drawName: reportData.drawName || meta.draw_name,
                 date: meta.draw_date
             });
         });

@@ -59,8 +59,19 @@ const getMAD = (arr: number[], median: number): number => {
   return mad * 1.4826; // Facteur de consistance pour distribution normale
 };
 
-const getModifiedZScore = (val: number, median: number, mad: number): number => {
-  return (0.6745 * (val - median)) / (mad + Number.EPSILON);
+const getModifiedZScore = (
+  val: number,
+  median: number,
+  mad: number,
+  fallbackScale: number = 0
+): number => {
+  if (mad > 1e-6) {
+    return (0.6745 * (val - median)) / mad;
+  }
+  if (fallbackScale > 1e-6) {
+    return (val - median) / fallbackScale;
+  }
+  return 0;
 };
 
 /**
@@ -317,12 +328,20 @@ export const applyLogLinearSimplexProbabilities = (masterScores: ScoredNumber[])
     Object.keys(m.explainability?.effectiveWeights || {}).forEach((k) => activeChannels.add(k));
   });
 
-  const robustStats: Record<string, { median: number; mad: number }> = {};
+  const robustStats: Record<string, { median: number; mad: number; std: number }> = {};
   activeChannels.forEach((k) => {
     const vals = masterScores.map((m) => Number(m.breakdown[k as AlgoKey]) || 0);
     const median = getMedian(vals);
-    robustStats[k] = { median, mad: getMAD(vals, median) };
+    const mean = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
+    const variance = vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, vals.length);
+    robustStats[k] = { median, mad: getMAD(vals, median), std: Math.sqrt(variance) };
   });
+
+  // Bornage symétrique dérivé du domaine combinatoire N = 90 (eps = 1/90) :
+  // garantit un log-odds strictement symétrique ∈ (-ln(89), +ln(89)) sans falaise à -27.63
+  // lorsqu'un canal isolé diverge fortement ou présente un MAD nul.
+  const domainEps = 1.0 / 90.0;
+  const domainSpan = 1.0 - 2.0 * domainEps;
 
   const logits = new Float64Array(masterScores.length);
   let maxLogit = -Infinity;
@@ -336,10 +355,10 @@ export const applyLogLinearSimplexProbabilities = (masterScores: ScoredNumber[])
       const stats = robustStats[k];
       if (w > 0 && stats) {
         const val = Number(m.breakdown[k as AlgoKey]) || 0;
-        const robustZ = getModifiedZScore(val, stats.median, stats.mad);
+        const robustZ = getModifiedZScore(val, stats.median, stats.mad, stats.std);
         const squashed = 1.0 / (1.0 + Math.exp(-LOGISTIC_APPROX_FACTOR * robustZ));
-        const odds = Math.max(1e-12, squashed / uniformBaseRate);
-        weightedLogOdds += w * Math.log(odds);
+        const pSym = domainEps + domainSpan * squashed;
+        weightedLogOdds += w * Math.log(pSym / (1.0 - pSym));
         totalWeight += w;
       }
     });
@@ -582,10 +601,11 @@ export const precomputeScoringStepData = (
     const mad = getMAD(vals, median);
     algoRobustStats[k] = { median, mad };
 
+    const stdC = channelBreakdownStats[k].std;
     const squashedVec = new Float64Array(N + 1);
     for (let num = 1; num <= N; num++) {
       const val = Number(rawBreakdowns[num][k]) || 0;
-      const robustZ = getModifiedZScore(val, median, mad);
+      const robustZ = getModifiedZScore(val, median, mad, stdC);
       squashedVec[num] = 1.0 / (1.0 + Math.exp(-LOGISTIC_APPROX_FACTOR * robustZ));
     }
     squashedByAlgo[k] = squashedVec;
@@ -970,6 +990,8 @@ export const applyPCADenoising = async (
         const vals = masterScores.map((m) => Number(m.breakdown[k]) || 0);
         const median = getMedian(vals);
         const mad = getMAD(vals, median);
+        const mean = vals.reduce((a, b) => a + b, 0) / Math.max(1, vals.length);
+        const std = Math.sqrt(vals.reduce((a, b) => a + (b - mean) * (b - mean), 0) / Math.max(1, vals.length));
         const actVec = new Float64Array(masterScores.length);
 
         masterScores.forEach((m, mIdx) => {
@@ -982,7 +1004,7 @@ export const applyPCADenoising = async (
           const weight = m.explainability?.effectiveWeights?.[k] ?? (Number(weights[k]) || 0);
 
           if (weight > 0) {
-            const robustZ = getModifiedZScore(val, median, mad);
+            const robustZ = getModifiedZScore(val, median, mad, std);
             // Approximation Logistique Continue de la CDF (sans if/else binaires)
             const squashed = 1.0 / (1.0 + Math.exp(-LOGISTIC_APPROX_FACTOR * robustZ));
             const contribution = squashed * weight;
